@@ -287,6 +287,8 @@ SUBAGENT_TOOLS = ("Agent", "Task")  # the tool that runs a sub-agent (Task in ol
 SUBAGENT_KEEP = 8  # finished sub-agents kept for the panel
 REPORT_MAX = 8000  # characters of a finished sub-agent's report that the pages get
 ASYNC_LAUNCHED = "Async agent launched"  # a background run's result: it hasn't finished yet
+RESUME_TOOL = "SendMessage"  # a message to a finished sub-agent resumes it, under its first run's tool_use id
+RESUMED = re.compile(r'"resumedAgentId"\s*:\s*"([0-9a-f]+)"')  # in that call's result, when it did resume one
 
 
 def _json(line):
@@ -346,6 +348,7 @@ class Subagents:
         self.runs = {}  # tool_use id -> a run (see _parent); "agent" is its agentId, once it's known
         self.tails = {}  # tool_use id -> how far the run's own transcript has been read
         self.settled = set()  # finished runs whose own transcript has been read to the end
+        self.messages = {}  # SendMessage tool_use id -> its summary, until its result says whether it resumed a run
 
     def poll(self, file):
         """The sub-agents of the session whose transcript is file, for the panel: the running ones, then the last
@@ -395,8 +398,14 @@ class Subagents:
                         "background": args.get("run_in_background") in (True, "true"),
                         "status": "running", "started": ts, "ended": None, "doing": "", "calls": 0, "agent": None,
                         "report": None}
+                elif isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == RESUME_TOOL:
+                    args = b.get("input") or {}
+                    self.messages[b.get("id")] = args.get("summary") or args.get("message") or ""
         elif kind == "user" and isinstance(content, list):
             for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in self.messages:
+                    self._resume(self.messages.pop(b["tool_use_id"]), _result_text(b.get("content")), ts)
+                    continue
                 run = self.runs.get(b.get("tool_use_id")) if isinstance(b, dict) and b.get("type") == "tool_result" else None
                 if run:
                     text = _result_text(b.get("content"))
@@ -412,6 +421,15 @@ class Subagents:
                 if run:
                     run["agent"] = run["agent"] or _tag(body, "task-id")
                     self._finish(run, "completed" if _tag(body, "status") == "completed" else "failed", ts)
+
+    def _resume(self, summary, text, ts):
+        """A SendMessage's result: if it resumed a finished sub-agent, that run is running again, from ts, on summary.
+        Its own transcript carries on in the same file, and its next task notification finishes it as before."""
+        found = RESUMED.search(text)
+        run = next((r for r in self.runs.values() if found and r["agent"] == found[1]), None)
+        if run:
+            run.update(status="running", started=ts, ended=None, report=None, description=_clip(summary, 200) or run["description"])
+            self.settled.discard(run["id"])
 
     @staticmethod
     def _finish(run, status, ts):

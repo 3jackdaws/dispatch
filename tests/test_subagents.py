@@ -100,6 +100,43 @@ class SubagentsTest(unittest.TestCase):
         self.assertEqual(run["report"], "Found 3 issues.")  # the sub-agent's last text is its report
         self.assertEqual(run["doing"], "Found 3 issues.")  # its last words stay as what it was doing
 
+    def test_a_finished_run_resumed_by_send_message_is_running_again(self):
+        sub = os.path.join(self.folder, "agent-a1b2c3.jsonl")
+        self.append(self.session, launch("2026-12-23T17:00:00.000Z", "toolu_bg", "Build transcripts", run_in_background="true")
+                    + async_result("2026-12-23T17:00:01.000Z", "toolu_bg", "a1b2c3"))
+        self.append(sub, sub_line("2026-12-23T17:04:59.000Z", text("Done.")))
+        self.append(self.session, notification("2026-12-23T17:05:00.000Z", "toolu_bg", "a1b2c3"))
+        subs = agent.Subagents()
+        self.assertEqual(subs.poll(self.session)[0]["status"], "completed")
+
+        send = {"type": "tool_use", "id": "toolu_msg", "name": "SendMessage",
+                "input": {"to": "a1b2c3", "summary": "Add Parakeet", "message": "New task: add Parakeet."}}
+        self.append(self.session, line({"type": "assistant", "timestamp": "2026-12-23T17:10:00.000Z",
+                                        "message": {"role": "assistant", "content": [send]}})
+                    + result("2026-12-23T17:10:01.000Z", "toolu_msg",
+                             '{"success":true,"message":"Resuming agent a1b2c3","resumedAgentId":"a1b2c3"}'))
+        self.append(sub, sub_line("2026-12-23T17:10:02.000Z", tool_use("Read", file_path="/x/parakeet.py")))
+        [run] = subs.poll(self.session)
+        self.assertEqual({k: run[k] for k in ("id", "description", "status", "started", "ended", "doing", "report")},
+                         {"id": "toolu_bg", "description": "Add Parakeet", "status": "running", "started": "2026-12-23T17:10:01.000Z",
+                          "ended": None, "doing": "Read /x/parakeet.py", "report": None})
+
+        self.append(sub, sub_line("2026-12-23T17:20:00.000Z", text("Parakeet added.")))
+        self.append(self.session, notification("2026-12-23T17:20:01.000Z", "toolu_bg", "a1b2c3"))
+        [run] = subs.poll(self.session)
+        self.assertEqual((run["status"], run["report"]), ("completed", "Parakeet added."))
+
+    def test_a_message_that_resumes_nothing_changes_nothing(self):
+        self.append(self.session, launch("2026-12-23T17:00:00.000Z", "toolu_bg", "Build transcripts", run_in_background="true")
+                    + async_result("2026-12-23T17:00:01.000Z", "toolu_bg", "a1b2c3")
+                    + notification("2026-12-23T17:05:00.000Z", "toolu_bg", "a1b2c3"))
+        send = {"type": "tool_use", "id": "toolu_msg", "name": "SendMessage", "input": {"to": "voice-mode-38", "message": "hi"}}
+        self.append(self.session, line({"type": "assistant", "timestamp": "2026-12-23T17:10:00.000Z",
+                                        "message": {"role": "assistant", "content": [send]}})
+                    + result("2026-12-23T17:10:01.000Z", "toolu_msg", '{"success":true,"message":"Delivered"}'))
+        [run] = agent.Subagents().poll(self.session)
+        self.assertEqual((run["status"], run["description"]), ("completed", "Build transcripts"))
+
     def test_a_line_still_being_written_waits_for_the_rest(self):
         data = launch("2026-12-23T17:00:00.000Z", "toolu_bg", "Half written")
         self.append(self.session, data[:40])
