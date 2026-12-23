@@ -17,6 +17,7 @@ DIR = os.environ.get("VOICE_AGENT_TRANSCRIPTS") or os.path.expanduser("~/.config
 RETAIN_DAYS = 30
 DAY = 86400
 GROUP_GAP_SEC = 10.0  # phrases from one endpoint this close together (each to the last) are one entry (group)
+WEAK = 0.5  # a part of a group that agrees with Parakeet less than this, on its own, is counted as weak
 
 
 def _file_name(eid):
@@ -46,19 +47,25 @@ def group(rows, gap=GROUP_GAP_SEC):
         g["outcomes"] = {}
         for p in parts:
             g["outcomes"][p["outcome"]] = g["outcomes"].get(p["outcome"], 0) + 1
-        agreements = [(p.get("check") or {}).get("agreement") for p in parts]
-        agreements = [a for a in agreements if a is not None]
-        g["agreement"] = min(agreements) if agreements else None  # the worst of its parts
+        # the agreement over the whole group (Canary's texts against Parakeet's, where it checked), and how many
+        # parts disagree badly on their own, so one short miss doesn't make the whole group look wrong
+        checked = [p for p in parts if "text" in (p.get("check") or {})]
+        g["agreement"] = round(compare.agreement(" ".join(p.get("text") or "" for p in checked),
+                                                 " ".join(p["check"]["text"] for p in checked)), 3) if checked else None
+        g["weak"] = sum(1 for p in checked if not p["check"].get("heard_nothing")
+                        and compare.agreement(p.get("text"), p["check"]["text"]) < WEAK)
         g["silent"] = sum(1 for p in parts if (p.get("check") or {}).get("heard_nothing") and p.get("text", "").strip())
     return out
 
 
 def _shown(r):
-    """A record as the page shows it: its check with the word diff against Canary's text (check.diff)."""
+    """A record as the page shows it: its check with the word diff against Canary's text (check.diff), and the
+    agreement worked out again, so records stored before a change to how it's scored show the current score."""
     c = r.get("check")
     if not isinstance(c, dict) or "text" not in c:
         return r
-    return {**r, "check": {**c, "diff": compare.diff(r.get("text"), c["text"])}}
+    return {**r, "check": {**c, "agreement": round(compare.agreement(r.get("text"), c["text"]), 3),
+                           "diff": compare.diff(r.get("text"), c["text"])}}
 
 
 class History:

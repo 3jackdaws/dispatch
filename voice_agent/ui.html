@@ -945,8 +945,9 @@ function trGroup(g) {
     return `<span class="pill ${tone}">${n > 1 ? n + " × " : ""}${esc(label)}</span>`;
   }).join("");
   const quiet = Object.keys(g.outcomes).every(o => o === "ignored") ? " quiet" : "";
-  // the worst agreement of its parts, and how many of them Parakeet heard nothing in
-  const checks = (g.silent ? trBadge(null, true, g.silent) : "") + (g.agreement != null ? trBadge(g.agreement, false) : "");
+  // the agreement over the whole group, how many parts disagree badly on their own, and how many Parakeet heard nothing in
+  const checks = (g.agreement != null ? trBadge(g.agreement, false) : "")
+    + (g.weak ? `<span class="pill warn">${g.weak} × differs</span>` : "") + (g.silent ? trBadge(null, true, g.silent) : "");
   return `<li class="row${quiet}">
     <div class="top"><time>${time(g.start)}${span}</time>
       <span class="pill">${esc(g.endpoint_name)}</span><span class="pill">${g.targets.map(a => esc(trTarget(a))).join(", ")}</span>${pills}${checks}

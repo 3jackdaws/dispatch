@@ -2,8 +2,10 @@
 Canary-Qwen heard. Stdlib only, so tests/ can import it.
 
 Parakeet only writes what it hears, so where the two disagree, Canary is the one to doubt (it can invent fluent text
-from noise). The agreement is 1 minus the word error rate between the two texts, both normalised (lowercase, no
-punctuation), so 1.0 is the same words and 0.0 is nothing in common.
+from noise). The agreement is a word error rate between the two texts, both normalised (lowercase, no punctuation),
+that gives part credit for a near-miss: a word spelled or sounding nearly the same ("Lee" and "Lane", "requests" and
+"request", "okay" and "ok") costs less than a whole word. It's over the longer of the two, so 1.0 is the same words
+and 0.0 is nothing in common.
 """
 import difflib
 import re
@@ -28,12 +30,55 @@ def wer(ref, hyp):
     return prev[-1] / len(ref)
 
 
-def agreement(canary, parakeet):
-    """1 minus the word error rate between the two texts, from 0.0 to 1.0 (see the module)."""
-    ref, hyp = normalise(canary), normalise(parakeet)
-    if not ref and not hyp:
+_SOUNDS = (("tch", "ch"), ("ph", "f"), ("th", "0"), ("sh", "x"), ("ch", "x"), ("ck", "k"), ("gh", ""), ("wr", "r"),
+           ("kn", "n"), ("wh", "w"), ("qu", "kw"), ("x", "ks"))
+NEAR = 0.5  # a pair of words less alike than this gets no part credit: it's just a different word
+
+
+def sounds(word):
+    """A rough phonetic key for a word (a simplified metaphone): its consonant sounds after the first letter, so words
+    that sound alike share a key ("there", "their"; "lights", "lites")."""
+    w = re.sub(r"[^a-z]", "", word.lower())
+    for a, b in _SOUNDS:
+        w = w.replace(a, b)
+    w = re.sub(r"c(?=[eiy])", "s", w).replace("c", "k").replace("z", "s").replace("q", "k")
+    w = w[:1] + re.sub(r"[aeiouy]", "", w[1:])
+    return re.sub(r"(.)\1+", r"\1", w)
+
+
+def _edits(a, b):
+    """Levenshtein distance between two strings."""
+    prev = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        cur = [i]
+        for j, y in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x != y)))
+        prev = cur
+    return prev[-1]
+
+
+def similar(a, b):
+    """How alike two normalised words are, 0.0 to 1.0: by spelling or by sound, whichever is closer; under NEAR is 0."""
+    if a == b:
         return 1.0
-    return max(0.0, 1.0 - wer(ref, hyp))
+    sa, sb = sounds(a), sounds(b)
+    s = max(1 - _edits(a, b) / max(len(a), len(b)), 1 - _edits(sa, sb) / max(len(sa), len(sb), 1))
+    return s if s >= NEAR else 0.0
+
+
+def agreement(canary, parakeet):
+    """How far the two texts agree, from 0.0 to 1.0 (see the module): 1 minus their word edit distance, where
+    substituting a near-miss costs only what the words differ by, over the longer text's word count."""
+    a, b = normalise(canary), normalise(parakeet)
+    if not a and not b:
+        return 1.0
+    prev = [float(j) for j in range(len(b) + 1)]
+    for i, x in enumerate(a, 1):
+        cur = [float(i)]
+        for j, y in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + 1 - similar(x, y)))
+        prev = cur
+    return max(0.0, 1.0 - prev[-1] / max(len(a), len(b)))
 
 
 def diff(canary, parakeet):

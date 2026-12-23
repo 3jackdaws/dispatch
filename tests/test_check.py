@@ -36,7 +36,12 @@ class Agreement(unittest.TestCase):
         self.assertEqual(check.agreement("Hello, world.", "hello world"), 1.0)
 
     def test_one_wrong_word_in_four_is_three_quarters(self):
-        self.assertAlmostEqual(check.agreement("turn on the lights", "turn on the light"), 0.75)
+        self.assertAlmostEqual(check.agreement("turn on the lights", "turn off the lights"), 0.875)  # "on"/"off" half alike
+
+    def test_a_near_miss_costs_less_than_a_whole_word(self):
+        self.assertGreater(check.agreement("go to Peacock Lee", "go to Peacock Lane"), 0.8)
+        self.assertGreater(check.agreement("list the pull requests", "list the poll request"), 0.85)
+        self.assertEqual(check.agreement("okay", "ok"), 1.0)  # they sound the same
 
     def test_nothing_in_common_is_zero_and_silence_against_words_is_zero(self):
         self.assertEqual(check.agreement("a b c d", "w x y z"), 0.0)
@@ -45,8 +50,8 @@ class Agreement(unittest.TestCase):
     def test_two_silences_agree(self):
         self.assertEqual(check.agreement("", ""), 1.0)
 
-    def test_more_words_than_the_reference_clamps_at_zero(self):
-        self.assertEqual(check.agreement("one", "one two three four five"), 0.0)
+    def test_it_is_over_the_longer_text(self):
+        self.assertAlmostEqual(check.agreement("one", "one two three four five"), 0.2)
 
     def test_wer_counts_insertions_deletions_and_substitutions(self):
         self.assertEqual(check.wer(["a", "b", "c"], ["a", "c"]), 1 / 3)  # deletion
@@ -170,17 +175,24 @@ class StoredCheck(unittest.TestCase):
         self.record(0, "turn on the lights", "turn on the light")
         r = self.h.query()["transcripts"][0]
         self.assertEqual(r["check"]["text"], "turn on the light")
-        self.assertAlmostEqual(r["check"]["agreement"], 0.75)
+        self.assertAlmostEqual(r["check"]["agreement"], round(check.agreement("turn on the lights", "turn on the light"), 3))
         self.assertEqual(r["check"]["diff"]["canary"][3], ["lights", False])
 
-    def test_a_group_shows_its_worst_agreement_and_how_often_parakeet_heard_nothing(self):
-        self.record(0, "turn on the lights", "turn on the lights")  # 1.0
-        self.record(3, "thanks for watching", "")  # heard nothing
-        self.record(6, "turn on the lights", "turn off the lights")  # 0.75
+    def test_a_group_is_scored_over_its_whole_text_and_counts_its_weak_parts(self):
+        self.record(0, "Thank you", "We're starting to.")  # nothing alike on its own
+        self.record(3, "What are you talking about", "What are you talking about?")
         g = self.h.query(grouped=True)["transcripts"][0]
-        self.assertEqual(len(g["parts"]), 3)
-        self.assertAlmostEqual(g["agreement"], 0.0)  # the heard-nothing part is the worst
-        self.assertEqual(g["silent"], 1)
+        self.assertEqual(len(g["parts"]), 2)
+        self.assertAlmostEqual(g["agreement"], round(check.agreement("Thank you What are you talking about",
+                                                                     "We're starting to. What are you talking about?"), 3))
+        self.assertGreater(g["agreement"], 0.5)  # not 0, as the worst part alone would make it
+        self.assertEqual((g["weak"], g["silent"]), (1, 0))
+
+    def test_a_group_counts_the_parts_parakeet_heard_nothing_in(self):
+        self.record(0, "turn on the lights", "turn on the lights")
+        self.record(3, "thanks for watching", "")
+        g = self.h.query(grouped=True)["transcripts"][0]
+        self.assertEqual((g["silent"], g["weak"]), (1, 0))  # heard nothing is counted on its own, not as weak
 
     def test_a_skipped_check_has_nothing_to_show(self):
         self.h.add("office", "Office", {"ts": self.now, "outcome": "dictated", "text": "hi", "wake": "",
