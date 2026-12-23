@@ -21,14 +21,14 @@ from . import __version__, endpoints
 from .audio import AudioEngine
 from .config import Config
 from .log import get
-from . import house
+from . import house, transcripts
 from .home import ask
 from .tts import TTS, Job
 from .voice.targets import AgentRegistry, HomeTarget, Targets
 
 log = get("service")
 VOICE_EVENTS = {"voice", "transcript", "submitted", "auto-submit", "hold", "agent", "blocked", "error", "refused", "home",
-                "agent-transcript", "subagents", "settings"}
+                "agent-transcript", "subagents", "settings", "history"}
 AGENT_POLL_SEC = 1.0  # how often the agents' transcripts are read
 AGENT_KEEP = 300  # messages kept per agent, for a page opened later
 # Commands that start or act on dictation: ignored while voice input is switched off (the dial still sends them).
@@ -81,6 +81,7 @@ class Service:
         self.ep_voice = {}  # endpoint id -> the voice state its pipeline last reported
         self.voice_state = {"state": "loading", "reason": "starting"}  # what the pages show: one state for all endpoints
         self.agent_targets = AgentRegistry()  # the agent sessions, shared by every endpoint
+        self.history = transcripts.History()  # what each endpoint heard, and what became of it (the Transcripts tab)
         self.audio = AudioEngine(self.config, self._emit_audio, input_file=os.environ.get("VOICE_AGENT_INPUT_FILE"))
         self.tts = TTS(self.config, self.audio, mute=os.environ.get("KOKORO_MUTE") == "1")
         self.tts.start()
@@ -217,13 +218,18 @@ class Service:
             cur = self.endpoint(eid)
             return endpoints.check(cur, action) if cur else (False, endpoints.capability(action))
 
+        def keep(entry):
+            cur = self.endpoint(eid)
+            self.history.add(eid, cur["name"] if cur else ep["name"], entry)
+            self._emit_voice({"event": "history", "endpoint": eid})  # the Transcripts tab reloads
+
         args = SimpleNamespace(name=ep["name"], partial_every=0.6, end_silence=0.8, idle_timeout=20, vad_threshold=0.5,
                                device=None, wake=[], submit_word="submit", terminal=None, agent_window=30,
                                on_wake="", auto_submit="smart")
         target = Targets(emit, v.get("terminal") or None, float(v["agent_window"]) * 60, registry=self.agent_targets,
                          home=HomeTarget(emit, say, self.ask_home))
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
-                                   permit=permit)
+                                   permit=permit, keep=keep)
         pipe.muted = bool(self.config.get()["muted"])
         pipe.apply(v)
         return pipe

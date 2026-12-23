@@ -86,15 +86,22 @@ class Models:
 
 
 class VoiceInput:
-    def __init__(self, args, emit, mic, models, target=None, play=None, say=None, permit=None):
+    # Set by __init__; the class defaults let a pipeline built without it (the tests) run with nothing kept.
+    keep = None  # keep(record) saves a finished phrase's record (the transcript history, see record)
+    action = None  # the action of the wake phrase dictation is going to (None: the app in front)
+    wake_said = ""  # the wake phrase last heard, as said
+    refusal = None  # (said, action, capability) of the wake phrase refused in the phrase being finished
+
+    def __init__(self, args, emit, mic, models, target=None, play=None, say=None, permit=None, keep=None):
         """One endpoint's voice input. args: its voice settings (see Service.voice_for); mic: the endpoint's microphone
         (audio.Mic); models: the shared Models; play(sound) plays a system sound on the endpoint's speaker (None: silent);
-        say(text) speaks a reply there; permit(action) -> (allowed, capability) for what the endpoint may start.
-        Nothing is allowed unless permit says so."""
+        say(text) speaks a reply there; permit(action) -> (allowed, capability) for what the endpoint may start; keep(record)
+        saves each finished phrase (see record). Nothing is allowed unless permit says so."""
         self.np, self.torch = models.np, models.torch
         self.args, self.emit, self.mic = args, emit, mic
         self.name = args.name
         self.say = say or (lambda text: None)
+        self.keep = keep
         self.permit = permit or (lambda action: (False, endpoints.capability(action)))
         self.sounds = dict(SOUNDS)
         self.chime = (lambda name: play(self.sounds[name])) if play else (lambda name: None)
@@ -128,6 +135,7 @@ class VoiceInput:
         """Start listening, typing where action says (see AppTarget.aim)."""
         if not self.permit(action)[0]:  # every caller checks first (for_prompt, allowed_dial); this is the last check
             return
+        self.action = action
         if self.target.aim(action):
             self.dictation.forget()
         self.listening = True
@@ -168,6 +176,7 @@ class VoiceInput:
         self.last_partial_len = 0
         self.has_wake = False  # the phrase contains the wake phrase: drop it and what came before
         self.refused = False  # the phrase held a wake phrase this endpoint may not use (refused once, see for_prompt)
+        self.refusal = None  # that wake phrase, as (said, action, capability), for the record (see finish_phrase)
         self.ignored = False  # wake is off: don't transcribe the utterance
         self.vad_peak = 0.0  # the highest VAD probability heard in this utterance (for the wake log)
 
@@ -193,10 +202,12 @@ class VoiceInput:
             action, said, rest = found
             ok, cap = self.permit(action)
             if not ok:  # nothing runs: no hook, no typing, no session; said once per phrase, as above
+                self.refusal = (said, action, cap or "an action nothing knows")
                 if not self.refused:
                     self.refused = True
                     self.refuse(said, action, cap)
                 return None
+            self.wake_said, self.action = said, action
             if not self.has_wake:  # once per phrase: partials that repeat it don't run the hook again
                 secs, level, peak = stats or self.stats()
                 log.info("wake on %s: %r as %r, phrase ends at character %d of %d, %.1f s of speech, "
@@ -227,20 +238,30 @@ class VoiceInput:
         return ok
 
     def finish_phrase(self):
-        ignored, has_wake, refused = self.ignored, self.has_wake, self.refused
+        ignored, has_wake, refused, refusal = self.ignored, self.has_wake, self.refused, self.refusal
         text = None if ignored or not self.phrase else self.transcribe()
         stats = self.stats() if text is not None else None
         self.new_phrase()
         self.vad.reset_states()
         if text is None:
             return
-        self.has_wake, self.refused = has_wake, refused
+        self.has_wake, self.refused, self.refusal = has_wake, refused, refusal
         heard = text
         text = self.for_prompt(heard, final=True, stats=stats)
+        # what the record of this phrase says (see record): read before has_wake is cleared
+        info = {"text": heard, "wake": self.wake_said if self.has_wake else "", "action": self.action,
+                "seconds": round(stats[0], 2)}
+        refusal, self.refusal = self.refusal or refusal, None  # (a partial may have seen the refused phrase)
         self.has_wake = self.refused = False
+        if refusal is not None:
+            said, action, cap = refusal
+            self.record("refused", {**info, "wake": said, "action": action}, reason=cap)
+            return
         if text is None:
             if not self.listening and (near := self.commands.near_wake(heard)):
                 log.info("not a wake: heard %s near a wake phrase, transcript %r", sorted(set(near)), heard[:300])
+            if heard.strip():  # (a blip that transcribed to nothing isn't worth a record)
+                self.record("ignored", {**info, "action": None}, reason="no wake phrase")
             return
         self.last_activity = time.monotonic()
         said = text
@@ -248,29 +269,51 @@ class VoiceInput:
         if kind in ("clear", "new"):
             if self.target.session(kind):
                 self.chime("submit")
+                self.record(kind, info)
                 self.show()
                 return
             kind, text = "text", said  # only words, unless dictating to an agent
         if kind == "cancel":
+            self.record("cancelled", info, prompt=self.dictation.committed())
             self.cancel()
         elif kind == "scratch":
-            self.dictation.scratch()
+            dropped = self.dictation.scratch()
+            self.record("scratched", info, prompt=dropped or "")
             self.show()
         elif kind == "hold":
             self.held = True
             self.chime("hold")
             self.emit({"event": "hold"})
+            self.record("held", info)
             self.show()
         elif kind == "submit":
             self.dictation.phrases.append(text)
-            self.submit()
+            self.submit(info)
         elif text.strip():
             self.dictation.phrases.append(text)
+            self.record("dictated", info)
             self.show()
         else:
+            self.record("woke" if info["wake"] else "empty", info)
             self.show()
 
-    def submit(self):
+    def record(self, outcome, info=None, reason="", prompt=""):
+        """Keep one finished phrase and what became of it, for the transcript history (transcripts.py). info: what was
+        heard (text, wake, action, seconds); the current target when None. prompt: the text involved, e.g. what was sent
+        or what was cancelled. Keeping never stops listening: a failure is logged."""
+        if self.keep is None:
+            return
+        info = info or {"text": "", "wake": "", "action": self.action, "seconds": None}
+        entry = {"ts": round(time.time(), 2), "outcome": outcome, **info, "action": info["action"] or "type",
+                 "reason": reason, "prompt": prompt}
+        try:
+            self.keep(entry)
+        except Exception:  # noqa: BLE001 -- the history is best effort
+            log.exception("keeping a transcript on %s", self.name)
+
+    def submit(self, info=None, how=""):
+        """Send what's dictated. info: the finished phrase that asked for it (the submit word), kept with what was sent;
+        how: what else asked, e.g. the auto-submit."""
         if self.in_speech:  # e.g. the dial's submit while still talking: keep what was said
             text = self.for_prompt(self.transcribe()) if self.listening else None
             self.new_phrase()
@@ -279,10 +322,13 @@ class VoiceInput:
         text = self.dictation.committed()
         if not self.dictation.submit():
             self.emit({"event": "error", "message": "not sent: bring the app you dictated into to the front"})
+            self.record("dropped", info, reason="the app in front isn't the one dictated into", prompt=text)
             return
         if text:
             self.chime("submit")
             self.emit({"event": "submitted", "text": text})
+        if text or info:
+            self.record("sent" if text else "empty", info, reason=how, prompt=text)
         self.show()
         # The submit chime already says it's done. With afplay the two chimes overlapped and sounded like one; on a
         # single output stream they play one after the other, so a submit no longer adds the sleep chime.
@@ -332,7 +378,7 @@ class VoiceInput:
         quiet = time.monotonic() - self.last_speech
         if quiet >= wait:
             self.counting = False
-            self.submit()
+            self.submit(how="auto-submit")
         elif quiet >= wait - self.auto.COUNTDOWN and not self.counting:
             self.counting = True
             self.emit({"event": "auto-submit", "in": round(wait - quiet, 1)})

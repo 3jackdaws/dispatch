@@ -63,8 +63,14 @@ mic muted, ⚠️ a device missing or reconnecting (the menu says which), ⭕ th
 state, the current input and output, Mute mic, Voice input, Input and Output device (System default, then each
 device), Stop speaking, Start or Restart service, Open web UI, Open log and Quit Dispatch.
 
-The **web UI** is at http://127.0.0.1:8881/, in four tabs: Voice input, Agent, Audio and Activity (status, devices,
-the mic test, restart buttons, recent events and log). Light, dark or Auto (follows macOS).
+The **web UI** is at http://127.0.0.1:8881/, in five tabs: Agent, Transcripts, Voice input, Audio and Activity (status,
+devices, the mic test, restart buttons, recent events and log). Light, dark or Auto (follows macOS). The menu bar's
+"Open web UI" opens it; Transcripts is at http://127.0.0.1:8881/#transcripts.
+
+**Transcripts** are kept for each endpoint, one record per finished phrase: when, what was heard, the wake phrase and
+its target, what became of it (sent, not sent, refused, not for us, ...), what was sent, and the speech's length. They
+are in `~/.config/voice-agent/transcripts/<endpoint id>.jsonl` (`VOICE_AGENT_TRANSCRIPTS` moves them), and records older
+than 30 days are dropped. Speech with no wake phrase is kept too, as "not for us": delete the files to forget it.
 
 ## Voice input
 
@@ -189,9 +195,11 @@ Voice:
   return `{ok: false, ignored}`.
 - `GET /v1/agents` (each agent's directory, screen name and messages), `GET /v1/subagents` (the Agent tool's runs in
   each agent's session).
+- `GET /v1/transcripts?endpoint=all|<id or name>&since=<epoch>&until=<epoch>&before=<next>&limit=50`: what the endpoints
+  heard, newest first; `next` is the `before` for the next page (see transcripts.py).
 - `POST /v1/choose-folder`, `POST /v1/open-settings` `{what: microphone|accessibility}`: for the web UI.
 - `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `blocked`,
-  `error`, `refused`, `home`, `agent-transcript`, `subagents`, `settings`). `GET /v1/events` adds the `audio` events.
+  `error`, `refused`, `home`, `agent-transcript`, `subagents`, `settings`, `history`). `GET /v1/events` adds the `audio` events.
 - `GET /`, `GET /ui`, `GET /hud`, `GET /static/<file>`.
 
 `POST /v1/debug/event` exists only when `VOICE_AGENT_DEBUG=1`.
@@ -269,6 +277,7 @@ output in `notes-viewer.stderr.log`), `make notes-uninstall`, `make notes-icons`
 | `voice_agent/config.py` | settings in `~/.config/voice-agent/config.json`, and the migration from before endpoints |
 | `voice_agent/tts.py` | Kokoro generation and playback |
 | `voice_agent/web.py` | the HTTP API and server-sent events |
+| `voice_agent/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
 | `voice_agent/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
 | `voice_agent/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
 | `voice_agent/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |

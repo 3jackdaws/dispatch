@@ -377,6 +377,18 @@ def create_app(svc):
         """Each agent's sub-agents (the Agent tool's runs in its current session), for the Agent panel."""
         return {"subagents": list(svc.subagent_events.values())}
 
+    @app.get("/v1/transcripts")
+    def transcripts(endpoint: str | None = None, since: float | None = None, until: float | None = None,
+                    before: float | None = None, limit: int = 50):
+        """What the endpoints heard, newest first (transcripts.py). endpoint: an id or name, or "all" (the default).
+        since/until: epoch seconds, the time range (since inclusive, until exclusive). before: the "next" of the last
+        page, for the one after it. limit: 1 to 200."""
+        eid = None
+        if endpoint and endpoint != "all":
+            ref = _endpoint_ref(endpoint)
+            eid = ref["id"] if ref else endpoint  # a deleted endpoint's history is still kept
+        return svc.history.query(endpoint=eid, since=since, until=until, before=before, limit=max(1, min(limit, 200)))
+
     @app.post("/v1/audio/chime")
     async def chime(request: Request):
         sound = str((await request.json()).get("sound") or "")

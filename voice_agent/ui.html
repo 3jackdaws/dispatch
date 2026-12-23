@@ -94,6 +94,19 @@
   #subList .top .dot { flex:none; }
   #subList .meta { color:var(--muted); font-size:12px; }
   #subList .doing { margin-top:4px; font:12px/1.4 ui-monospace, Menlo, monospace; white-space:pre-wrap; }
+  /* the Transcripts tab: days as headings, each phrase a row, newest first */
+  #trList { list-style:none; margin:0; padding:0; }
+  #trList li.day { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); font-weight:600; margin:16px 0 6px; }
+  #trList li.day:first-child { margin-top:0; }
+  #trList li.row { padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); margin-bottom:6px; overflow-wrap:anywhere; }
+  #trList li.row.quiet { opacity:.6; }
+  #trList .top { display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:12px; color:var(--muted); }
+  #trList .top time { font-variant-numeric:tabular-nums; color:var(--ink); }
+  #trList .said { margin-top:4px; }
+  #trList .sent { margin-top:4px; color:var(--muted); font-size:13px; }
+  #trList .why { margin-top:2px; color:var(--muted); font-size:12px; }
+  #trList li.note { border:0; background:none; padding:0; color:var(--muted); }
+  #trMore[hidden] { display:none; }
   @media (min-width: 720px) { .agentBody, body[data-tab="agent"] .agentBody { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows:minmax(0, 1fr); } }
   @media (max-width: 480px) {
     main { padding:12px 16px 40px; } .kv { grid-template-columns: 90px 1fr; } .fields { grid-template-columns: 1fr; }
@@ -113,6 +126,7 @@
   <select id="theme" title="Appearance"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
   <nav role="tablist">
     <button role="tab" data-tab="agent">Agent</button>
+    <button role="tab" data-tab="transcripts">Transcripts</button>
     <button role="tab" data-tab="voice">Voice input</button>
     <button role="tab" data-tab="audio">Audio</button>
     <button role="tab" data-tab="activity">Activity</button>
@@ -199,6 +213,23 @@
         <ol id="subList"></ol>
       </aside>
     </div>
+  </section>
+
+  <section class="wide" data-tab="transcripts">
+    <div class="row" style="margin-bottom:10px">
+      <h2 style="margin:0">Transcripts</h2>
+      <select id="trEndpoint" title="Which endpoint's transcripts"><option value="all">All endpoints</option></select>
+      <select id="trRange" title="Time range (kept for 30 days)">
+        <option value="hour">Last hour</option><option value="today" selected>Today</option>
+        <option value="week">Last 7 days</option><option value="all">All kept (30 days)</option>
+      </select>
+      <span id="trCount" class="msg"></span>
+      <span class="spacer"></span>
+      <button id="trRefresh" class="small">Refresh</button>
+    </div>
+    <div id="trMsg" class="msg err"></div>
+    <ol id="trList"></ol>
+    <div class="row"><button id="trMore" class="small" hidden>Load older</button></div>
   </section>
 
   <section data-tab="audio">
@@ -772,6 +803,7 @@ function startEvents() {
     if (e.event === "settings") { if (status) { status.config = e.config; renderVoice(); renderAgent(); } return; }
     if (e.event === "agent-transcript") { onAgentTranscript(e); return; }
     if (e.event === "subagents") { onSubagents(e); return; }
+    if (e.event === "history") { trChanged(); return; }
     if (e.event === "transcript") {
       transcript = e; if (status) renderVoice();
       if (e.text || e.partial) addEvent(`${t} transcript: ${e.text || ""} ${e.partial ? "... " + e.partial : ""}`);
@@ -815,6 +847,103 @@ $("saveTts").onclick = async () => {
   } catch (e) { flash($("ttsMsg"), e.message, true); }
   refresh();
 };
+// -- Transcripts: what each endpoint heard, newest first, by day (GET /v1/transcripts; kept 30 days)
+
+const TR_OUTCOMES = {
+  sent: ["sent", "ok"], dictated: ["dictated", "ok"], woke: ["woke", ""], empty: ["nothing said", ""],
+  dropped: ["not sent", "bad"], refused: ["refused", "bad"], ignored: ["not for us", ""],
+  cancelled: ["cancelled", ""], scratched: ["scratched", ""], held: ["held", ""],
+  clear: ["cleared", ""], new: ["new session", ""],
+};
+const tr = { rows: [], next: null, since: null, shown: false, timer: null };
+
+// "agent:~/notes" -> "Claude Code: ~/notes"; the app in front, the house and the rest in words
+function trTarget(action) {
+  const a = action || "type";
+  if (a === "type") return "app in front";
+  if (a === "home") return "house";
+  const m = /^(claude|agent):(.*)$/i.exec(a);
+  if (m) return (m[1].toLowerCase() === "claude" ? "new Claude Code: " : "Claude Code: ") + (m[2].trim() || "~");
+  return a;
+}
+function trDay(d) {
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()), today = new Date();
+  const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - day) / 86400000);
+  return days === 0 ? "Today" : days === 1 ? "Yesterday" : d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" });
+}
+function trSince(range) {
+  const now = Date.now() / 1000;
+  if (range === "hour") return now - 3600;
+  if (range === "week") return now - 7 * 86400;
+  if (range === "today") return new Date(new Date().setHours(0, 0, 0, 0)).getTime() / 1000;
+  return null;
+}
+const TR_PROMPT = { sent: "sent", dropped: "not sent", cancelled: "cancelled", scratched: "dropped" };
+function trRow(r) {
+  const [label, tone] = TR_OUTCOMES[r.outcome] || [r.outcome, ""];
+  const d = new Date(r.ts * 1000);
+  const quiet = r.outcome === "ignored" ? " quiet" : "";
+  const secs = r.seconds ? `${r.seconds} s` : "";
+  const heard = r.wake ? `<span class="pill">heard “${esc(r.wake)}”</span>` : "";
+  return `<li class="row${quiet}">
+    <div class="top"><time>${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
+      <span class="pill">${esc(r.endpoint_name)}</span><span class="pill">${esc(trTarget(r.action))}</span>${heard}
+      <span class="pill ${tone}">${esc(label)}</span>${secs ? `<span>${secs}</span>` : ""}</div>
+    <div class="said">${esc(r.text) || "<i>no words</i>"}</div>
+    ${r.prompt && TR_PROMPT[r.outcome] ? `<div class="sent">${TR_PROMPT[r.outcome]}: ${esc(r.prompt)}</div>` : ""}
+    ${r.reason ? `<div class="why">${esc(r.reason)}</div>` : ""}
+  </li>`;
+}
+function trRender() {
+  const list = $("trList");
+  let html = "", day = null;
+  for (const r of tr.rows) {
+    const label = trDay(new Date(r.ts * 1000));
+    if (label !== day) { day = label; html += `<li class="day">${esc(label)}</li>`; }
+    html += trRow(r);
+  }
+  if (!tr.rows.length) html = `<li class="note">${tr.loaded ? "Nothing heard in this time range." : "Loading…"}</li>`;
+  list.innerHTML = html;
+  $("trCount").textContent = tr.rows.length ? `${tr.rows.length} shown${tr.next ? ", more" : ""}` : "";
+  $("trMore").hidden = !tr.next;
+}
+function trFillEndpoints() {
+  const sel = $("trEndpoint");
+  const eps = status ? status.endpoints : [];
+  const key = JSON.stringify(eps.map(e => [e.id, e.name]));
+  if (sel.dataset.key === key) return;
+  const chosen = sel.value;
+  sel.dataset.key = key;
+  sel.innerHTML = `<option value="all">All endpoints</option>` + eps.map(e => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join("");
+  sel.value = [...sel.options].some(o => o.value === chosen) ? chosen : "all";
+}
+// A fresh page (more = false) keeps the range it was asked with; "Load older" follows the same range.
+async function loadTranscripts(more) {
+  trFillEndpoints();
+  if (!more) tr.since = trSince($("trRange").value);
+  const params = new URLSearchParams({ endpoint: $("trEndpoint").value, limit: "50" });
+  if (tr.since != null) params.set("since", tr.since.toFixed(3));
+  if (more && tr.next) params.set("before", tr.next);
+  try {
+    const r = await api("/v1/transcripts?" + params);
+    tr.rows = more ? tr.rows.concat(r.transcripts) : r.transcripts;
+    tr.next = r.next;
+    tr.loaded = true;
+    flash($("trMsg"), "");
+  } catch (e) { flash($("trMsg"), e.message, true); }
+  trRender();
+}
+// A phrase was kept while the tab is open: show it, once the burst of them has settled
+function trChanged() {
+  if (document.body.dataset.tab !== "transcripts") return;
+  clearTimeout(tr.timer);
+  tr.timer = setTimeout(() => loadTranscripts(false), 400);
+}
+$("trEndpoint").onchange = () => loadTranscripts(false);
+$("trRange").onchange = () => loadTranscripts(false);
+$("trRefresh").onclick = () => loadTranscripts(false);
+$("trMore").onclick = () => loadTranscripts(true);
+
 refresh(); startEvents(); refreshLog();
 setInterval(refresh, 2000);
 setInterval(refreshLog, 2000);
@@ -827,6 +956,7 @@ function showTab() {
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
   document.querySelectorAll("main > section").forEach(sec => { sec.hidden = sec.dataset.tab !== tab; });
   if (tab === "agent") { const log = $("agentLog"); log.scrollTop = log.scrollHeight; }
+  if (tab === "transcripts") loadTranscripts(false);
 }
 document.querySelectorAll("nav button").forEach(b => { b.onclick = () => { history.replaceState(null, "", "#" + b.dataset.tab); showTab(); }; });
 window.addEventListener("hashchange", showTab);
