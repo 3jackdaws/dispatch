@@ -1,6 +1,6 @@
 /* Notes viewer: a hash-routed, read-only client for /api. No build step; marked, DOMPurify and highlight.js are vendored.
  *   #/files/<enc folder>   folder listing (newest first)
- *   #/view/<enc file>      one file: markdown, html (full screen), image, pdf, text
+ *   #/view/<enc file>      one file: markdown, html (full screen, in a sandboxed frame), image, pdf, text
  *   #/agent                Claude Code sessions for the notes folder
  *   #/agent/<session id>   one session's prompts and replies, refreshed while open
  *   #/voice                the voice agent: its service (start, stop, restart) and each endpoint's mute and devices
@@ -15,6 +15,9 @@
 
   const POLL_MS = 4000;
   const LIVE_FADE_MS = 8000; // the live transcription goes this long after the last words
+  const PASS_RENEW_MS = 5 * 60_000; // an HTML note's pass is renewed this long before it runs out (server.py)
+  // an HTML note runs in a sandbox with no allow-same-origin (server.py, NOTE_SANDBOX): no cookie, no storage, no /api
+  const NOTE_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
   const SHOW_LAST = 150; // turns rendered at once in a session; earlier ones load on request
   const TEXT_LIMIT = 2_000_000;
   const BADGE = { folder: 'DIR', markdown: 'MD', html: 'HTML', image: 'IMG', pdf: 'PDF', text: 'TXT', binary: 'BIN' };
@@ -22,6 +25,9 @@
 
   let pollTimer = null;
   let renderId = 0; // guards against an old async render finishing after a newer route
+  let passTimer = null; // renews the pass of the HTML note on screen
+  let passExpires = 0; // unix seconds
+  let passRenew = null; // renews it now, if it is close to running out (set while an HTML note is open)
 
   // ---- small helpers -------------------------------------------------------------------------------------
 
@@ -127,6 +133,9 @@
   function stopPolling() {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = null;
+    clearTimeout(passTimer);
+    passTimer = null;
+    passRenew = null;
   }
 
   // the voice agent's transcription, live at the top of a conversation (a stream from /api/voice/events)
@@ -265,6 +274,27 @@
     return body;
   }
 
+  // An HTML note's pass runs out after 12 hours (server.py). A fresh one goes into the frame before then: on a timer,
+  // and when the phone wakes, since timers pause in the background. If a pass has run out anyway, the frame says so.
+  function watchPass(frame, path, pass, id) {
+    const renew = async () => {
+      if (id !== renderId || !frame.isConnected) return;
+      try {
+        const next = await (await api(`/api/pass?path=${enc(path)}`)).json();
+        if (id !== renderId) return;
+        frame.src = next.url;
+        schedule(next.expires);
+      } catch (_) { /* the frame shows its notice; reopening the note gets a new pass */ }
+    };
+    const schedule = (expires) => {
+      clearTimeout(passTimer);
+      passExpires = expires;
+      passTimer = setTimeout(renew, Math.max(0, expires * 1000 - Date.now() - PASS_RENEW_MS));
+    };
+    passRenew = () => { if (passExpires * 1000 - Date.now() < PASS_RENEW_MS) renew(); };
+    schedule(pass.expires);
+  }
+
   async function renderFile(path, id) {
     const parent = parentOf(path);
     const name = baseName(path);
@@ -275,8 +305,11 @@
     if (entry.type === 'dir') { location.hash = `#/files/${enc(path)}`; return; }
 
     const back = `#/files/${enc(parent)}`;
+    // an HTML note opens under a pass for its folder (server.py), so its relative links work in the frame and in Raw
+    const pass = entry.kind === 'html' ? await (await api(`/api/pass?path=${enc(path)}`)).json() : null;
+    if (id !== renderId) return;
     const actions = [
-      h('a', { class: 'btn', href: rawUrl(path), target: '_blank', rel: 'noopener' }, 'Raw'),
+      h('a', { class: 'btn', href: pass ? pass.url : rawUrl(path), target: '_blank', rel: 'noopener' }, 'Raw'),
       h('a', { class: 'btn', href: rawUrl(path, true) }, 'Download'),
     ];
     setChrome({ title: name, back, actions, tab: 'files' });
@@ -284,8 +317,9 @@
 
     if (entry.kind === 'html') {
       app.classList.add('full');
-      const frame = h('iframe', { class: 'fill', src: rawUrl(path), title: name });
+      const frame = h('iframe', { class: 'fill', src: pass.url, title: name, sandbox: NOTE_SANDBOX });
       app.replaceChildren(frame);
+      watchPass(frame, path, pass, id);
       return;
     }
     app.classList.remove('full');
@@ -607,6 +641,7 @@
     if (!document.hidden && location.hash.startsWith('#/agent/')) {
       route();
     }
+    if (!document.hidden && passRenew) passRenew();
   });
   if (!location.hash || location.hash === '#') {
     history.replaceState(null, '', '#/files/');

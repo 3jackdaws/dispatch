@@ -4,12 +4,14 @@ Run: .venv/bin/python -m unittest discover -s tests -v
 """
 import http.server
 import json
+import logging
 import os
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -26,7 +28,7 @@ SID = "aaaaaaaa-1111-2222-3333-444444444444"
 os.environ["NOTES_VIEWER_ROOT"] = str(NOTES)
 os.environ["NOTES_VIEWER_PROJECTS"] = str(PROJECTS)
 
-from voice_agent.notes_viewer import agent_view, auth, files, server, voice_control  # noqa: E402
+from voice_agent.notes_viewer import agent_view, auth, files, passes, server, voice_control  # noqa: E402
 
 
 def make_tree():
@@ -36,8 +38,13 @@ def make_tree():
     (NOTES / "doc.md").write_text("# Hello\n\n- [x] done\n")
     (NOTES / "sub" / "page.html").write_text("<h1>Page</h1>")
     (NOTES / "sub" / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    (NOTES / "sub" / "deep").mkdir()
+    (NOTES / "sub" / "deep" / "style.css").write_text("p { color: red }")
+    (NOTES / "sub" / "font.woff").write_bytes(b"wOFF fake")
     (NOTES / "blob.bin").write_bytes(b"\x00\x01\x02")
     os.symlink("/etc/hosts", NOTES / "escape")
+    os.symlink("/etc/hosts", NOTES / "sub" / "escape")  # out of the folder
+    os.symlink("../doc.md", NOTES / "sub" / "up.md")  # inside the folder, but not in sub/
     os.symlink(NOTES / ".claude", NOTES / "hiddenlink")
     PROJECTS.mkdir(exist_ok=True)
     lines = [
@@ -399,6 +406,230 @@ class VoiceControl(unittest.TestCase):
             status, body = self.call("/api/voice/service/restart", headers=self.ok_headers(), body={})
         self.assertEqual(status, 500)
         self.assertFalse(json.loads(body)["ok"])
+
+
+class Passes(unittest.TestCase):
+    """passes.py on its own: the signature, the directory it names, and the expiry."""
+
+    token = "unit-token"
+
+    def test_round_trip_names_the_directory(self):
+        segment, expires = passes.make(self.token, "sub/deep")
+        self.assertEqual(passes.check(segment, self.token), "sub/deep")
+        self.assertAlmostEqual(expires - time.time(), passes.LIFETIME_S, delta=5)
+        self.assertEqual(passes.LIFETIME_S, 12 * 3600)
+
+    def test_the_folder_itself_is_a_directory_too(self):
+        segment, _ = passes.make(self.token, "")
+        self.assertEqual(passes.check(segment, self.token), "")
+
+    def test_another_token_does_not_pass(self):
+        segment, _ = passes.make(self.token, "sub")
+        with self.assertRaises(passes.Invalid):
+            passes.check(segment, "other-token")
+
+    def test_altered_passes_are_refused(self):
+        segment, _ = passes.make(self.token, "sub")
+        other, _ = passes.make(self.token, "")
+        payload, _, _ = segment.partition(".")
+        other_payload, _, _ = other.partition(".")
+        _, _, mac = segment.partition(".")
+        first = "B" if mac[0] == "A" else "A"
+        for bad in (f"{payload}.{first}{mac[1:]}",  # the signature changed
+                    f"{other_payload}.{mac}",  # the directory changed, with the old signature
+                    f"{payload[:-1]}{'A' if payload[-1] != 'A' else 'B'}.{mac}",
+                    "", "x", "no-dot", ".", "a.", ".b", "!!!.???", "%2e%2e.%2e"):
+            with self.subTest(bad=bad[:30]):
+                with self.assertRaises(passes.Invalid):
+                    passes.check(bad, self.token)
+
+    def test_expiry(self):
+        segment, expires = passes.make(self.token, "sub")
+        with mock.patch.object(passes, "_now", lambda: float(expires - 1)):
+            self.assertEqual(passes.check(segment, self.token), "sub")
+        with mock.patch.object(passes, "_now", lambda: float(expires)):
+            with self.assertRaises(passes.Expired):
+                passes.check(segment, self.token)
+
+
+class NoteFrames(unittest.TestCase):
+    """HTML notes: the sandbox header, the URLs of their passes, and what a pass may and may not reach."""
+
+    request = Http.request
+
+    @classmethod
+    def setUpClass(cls):
+        cls.token = auth.load_or_create(TMP / "note-token")
+        cls.httpd = server.build("127.0.0.1", 0, cls.token)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def cookie(self):
+        return {"Cookie": f"nv_auth={self.token}"}
+
+    def mint(self, path):
+        """(URL, pass segment, expiry) for an HTML note, from the app's own route."""
+        status, _, body = self.request(f"/api/pass?path={path}", headers=self.cookie())
+        self.assertEqual(status, 200, body)
+        found = json.loads(body)
+        return found["url"], found["url"].split("/")[2], found["expires"]
+
+    def pass_for(self, dir_rel):
+        segment, _ = passes.make(self.token, dir_rel)
+        return segment
+
+    def sandbox_tokens(self, headers):
+        csp = headers["Content-Security-Policy"]
+        directive = next(d.strip() for d in csp.split(";") if d.strip().startswith("sandbox"))
+        return directive.split()[1:]
+
+    def test_html_is_sandboxed_without_same_origin(self):
+        status, headers, _ = self.request("/api/raw?path=sub/page.html", headers=self.cookie())
+        self.assertEqual(status, 200)
+        tokens = self.sandbox_tokens(headers)
+        self.assertIn("allow-scripts", tokens)
+        self.assertNotIn("allow-same-origin", tokens)
+        self.assertNotIn("allow-top-navigation", tokens)
+        self.assertIn("frame-ancestors 'self'", headers["Content-Security-Policy"])
+
+    def test_non_html_keeps_its_own_csp(self):
+        _, headers, _ = self.request("/api/raw?path=sub/pic.png", headers=self.cookie())
+        self.assertTrue(headers["Content-Security-Policy"].startswith("default-src 'none'"))
+        self.assertNotIn("sandbox", headers["Content-Security-Policy"])
+
+    def test_pass_urls_need_the_token_and_only_html(self):
+        self.assertEqual(self.request("/api/pass?path=sub/page.html")[0], 401)
+        self.assertEqual(self.request("/api/pass?path=doc.md", headers=self.cookie())[0], 404)
+        self.assertEqual(self.request("/api/pass?path=../etc", headers=self.cookie())[0], 403)
+        url, _, expires = self.mint("sub/page.html")
+        self.assertTrue(url.startswith("/n/"))
+        self.assertTrue(url.endswith("/sub/page.html"))
+        self.assertAlmostEqual(expires - time.time(), passes.LIFETIME_S, delta=5)
+
+    def test_the_note_loads_through_its_pass_without_a_cookie(self):
+        url, _, _ = self.mint("sub/page.html")
+        status, headers, body = self.request(url)
+        self.assertEqual(status, 200)
+        self.assertIn(b"<h1>Page</h1>", body)
+        self.assertIn("sandbox", headers["Content-Security-Policy"])
+        self.assertNotIn("allow-same-origin", self.sandbox_tokens(headers))
+
+    def test_sibling_and_subfolder_files_load_through_the_pass(self):
+        _, seg, _ = self.mint("sub/page.html")
+        status, headers, body = self.request(f"/n/{seg}/sub/pic.png")
+        self.assertEqual(status, 200)
+        self.assertIn("image/png", headers["Content-Type"])
+        self.assertTrue(body.startswith(b"\x89PNG"))
+        status, headers, body = self.request(f"/n/{seg}/sub/deep/style.css")
+        self.assertEqual(status, 200)
+        self.assertIn(b"color: red", body)
+        status, _, body = self.request(f"/n/{seg}/sub/pic.png", method="HEAD")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+
+    def test_a_font_may_be_fetched_across_origins_and_nothing_else(self):
+        _, seg, _ = self.mint("sub/page.html")
+        _, headers, _ = self.request(f"/n/{seg}/sub/font.woff")
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "*")
+        _, headers, _ = self.request(f"/n/{seg}/sub/pic.png")
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_a_pass_does_not_reach_the_parent_folder(self):
+        _, seg, _ = self.mint("sub/page.html")
+        self.assertEqual(self.request(f"/n/{seg}/doc.md")[0], 403)
+        self.assertEqual(self.request(f"/n/{seg}/blob.bin")[0], 403)
+
+    def test_traversal_through_a_pass_is_refused(self):
+        _, seg, _ = self.mint("sub/page.html")
+        for rest in ("../doc.md", "%2e%2e/doc.md", "%2E%2E%2Fdoc.md", "sub/../../doc.md", "./../doc.md",
+                     "..%5Cdoc.md", "%2e%2e%2f.claude%2fsettings.json", "sub/%00x"):
+            with self.subTest(rest=rest):
+                self.assertEqual(self.request(f"/n/{seg}/{rest}")[0], 403)
+
+    def test_symlinks_out_of_the_folder_or_the_pass_are_refused(self):
+        _, seg, _ = self.mint("sub/page.html")
+        self.assertEqual(self.request(f"/n/{seg}/escape")[0], 403)  # out of the notes folder
+        self.assertEqual(self.request(f"/n/{seg}/up.md")[0], 403)  # inside the folder, but in its parent
+        self.assertEqual(self.request(f"/n/{seg}/hiddenlink/settings.json")[0], 403)
+        self.assertEqual(self.request(f"/n/{seg}/.claude/settings.json")[0], 403)
+
+    def test_a_pass_reaches_no_other_route(self):
+        root = self.pass_for("")
+        self.assertEqual(self.request(f"/n/{root}/api/voice/status")[0], 404)
+        self.assertEqual(self.request(f"/n/{root}/api/list?path=")[0], 404)
+        self.assertEqual(self.request(f"/n/{root}/api/voice/events")[0], 404)
+        for path in (f"/api/voice/status?token={root}", f"/api/list?path=&token={root}",
+                     f"/api/session/{SID}?token={root}", f"/api/raw?path=doc.md&token={root}",
+                     f"/api/voice/status?pass={root}"):
+            with self.subTest(path=path[:40]):
+                self.assertEqual(self.request(path)[0], 401)
+        self.assertEqual(self.request("/api/voice/status", headers={"Cookie": f"nv_auth={root}"})[0], 401)
+
+    def test_a_pass_is_read_only(self):
+        _, seg, _ = self.mint("sub/page.html")
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            with self.subTest(method=method):
+                headers = {**self.cookie(), "X-Notes-Viewer": "1"}
+                self.assertEqual(self.request(f"/n/{seg}/sub/pic.png", method=method, headers=headers)[0], 405)
+                self.assertEqual(self.request(f"/n/{seg}/sub/page.html", method=method)[0], 405)
+
+    def test_an_expired_pass_is_refused_with_a_notice(self):
+        url, seg, expires = self.mint("sub/page.html")
+        with mock.patch.object(passes, "_now", lambda: float(expires)):
+            status, headers, body = self.request(url)
+            self.assertEqual(status, 410)
+            self.assertIn(b"expired", body)
+            self.assertIn("sandbox", headers["Content-Security-Policy"])
+            self.assertEqual(self.request(f"/n/{seg}/sub/pic.png")[0], 410)
+
+    def test_a_tampered_or_foreign_pass_is_refused(self):
+        _, seg, _ = self.mint("sub/page.html")
+        payload, _, mac = seg.partition(".")
+        first = "B" if mac[0] == "A" else "A"
+        root_payload, _, _ = self.pass_for("").partition(".")
+        foreign, _ = passes.make("someone-elses-token", "sub")
+        for bad in (f"{payload}.{first}{mac[1:]}", f"{root_payload}.{mac}", foreign):
+            with self.subTest(bad=bad[:30]):
+                self.assertEqual(self.request(f"/n/{bad}/sub/pic.png")[0], 403)
+                self.assertEqual(self.request(f"/n/{bad}/sub/page.html")[0], 403)
+        self.assertEqual(self.request("/n/not-a-pass/sub/pic.png")[0], 403)
+        self.assertEqual(self.request(f"/n/{seg}")[0], 404)
+
+    def test_the_access_log_keeps_the_token_and_the_pass_out(self):
+        url, seg, _ = self.mint("sub/page.html")
+        log_lines = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                log_lines.append(self.format(record))
+
+        handler = Capture()
+        logger = logging.getLogger("notes_viewer.http")
+        level = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        try:
+            self.request(f"/?token={self.token}")
+            self.request(url)
+            self.request(f"/n/{seg}/sub/pic.png")
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(level)
+        text = "\n".join(log_lines)
+        self.assertNotIn(self.token, text)
+        self.assertNotIn(seg, text)
+        self.assertIn("/n/<pass>/sub/pic.png", text)
+
+    def test_redaction_of_a_request_line(self):
+        self.assertEqual(server.redact('"GET /api/list?path=&token=abc HTTP/1.1" 200 -'),
+                         '"GET /api/list HTTP/1.1" 200 -')
+        self.assertEqual(server.redact('"GET /n/abc.def/sub/x.png?t=1 HTTP/1.1" 200 -'),
+                         '"GET /n/<pass>/sub/x.png HTTP/1.1" 200 -')
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

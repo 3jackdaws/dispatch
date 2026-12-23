@@ -186,7 +186,7 @@ it (`~/.claude/projects/-Users-ian-notes`, `NOTES_VIEWER_PROJECTS`), for the pho
 starts at login (`make notes-install`). It is separate from `make app`.
 
 - **Files**: folders and files, newest first, dotfiles hidden. Markdown renders with tables, task lists and code
-  highlighting. HTML opens full screen, images and PDFs display, and other text shows as plain text. Each file has Raw
+  highlighting. HTML opens full screen in a sandboxed frame, images and PDFs display, and other text shows as plain text. Each file has Raw
   and Download.
 - **Agent**: the sessions for the notes folder, newest first. "Open the current session" goes to the one touched in the
   last hour. Prompts and replies are shown, tool calls are counted, and an open conversation refreshes every few seconds
@@ -215,9 +215,24 @@ window still work. To enable https, set `NOTES_VIEWER_TLS_CERT` and `NOTES_VIEWE
   and `output` (the id must be a slug). The voice service's own paths are never passed through. The GETs are
   `/api/voice/status` and `/api/voice/events` (transcript events only).
 - Paths are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is refused.
-- HTML files in the notes folder run as scripts on the viewer's origin, which is deliberate because the agent writes
-  HTML. Such a script can make the same requests as the app, including the voice controls. Keep untrusted HTML out of
-  the folder.
+- HTML notes are served with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups
+  allow-downloads` and without `allow-same-origin`. A note's script therefore runs in an opaque origin: it has no
+  `nv_auth` cookie, no localStorage, and its requests to `/api/...` are cross-origin and carry no cookie, so it cannot
+  read other notes or use the voice controls. The app's frame has the same sandbox attribute. Top navigation, storage
+  and pointer lock are not granted. Popups inherit the sandbox (no `allow-popups-to-escape-sandbox`).
+- A note's relative links (images, CSS, classic scripts, other notes) load through a pass: `/api/pass?path=<note>`
+  (token-gated) returns `/n/<pass>/<path>`. The pass is HMAC-SHA256 (keyed from the token) over the note's folder and an
+  expiry of 12 hours (`passes.py`). It serves only GET and HEAD, only files inside that folder and its subfolders (same
+  path checks as above, and symlinks may not leave it), and nothing else: the `/api` routes and the listings need the
+  token. An expired pass returns 410 and a refused one 403, each with a short notice; the app renews a note's pass before
+  it runs out. Fonts are the one exception to the sandbox's CORS limit (`Access-Control-Allow-Origin: *` for
+  `.woff`/`.woff2`/`.ttf`/`.otf` under a pass). Known limits: a note's script cannot read its cookie or storage, so
+  anything it needs must come from its own folder; module scripts and `fetch()` of files in the folder fail under the
+  sandbox's CORS rules; a link to a note in another folder is refused in the frame.
+- The access log writes the request line without its query string (so no `?token=`), and with `/n/<pass>` in place of
+  the pass.
+- Non-HTML files keep `default-src 'none'` and `frame-ancestors 'self'`. Keep untrusted content out of the folder anyway:
+  the sandbox limits a script's reach, it does not make the content safe to show.
 - Do not forward port 8890 on the router.
 
 **Operate:** `make notes-status`, `make notes-restart`, `make notes-logs` (`~/Library/Logs/notes-viewer.log`, crash
@@ -239,7 +254,7 @@ output in `notes-viewer.stderr.log`), `make notes-uninstall`, `make notes-icons`
 | `voice_agent/log.py` | the service log (rotated) and the recent lines for the UI |
 | `voice_agent/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
 | `voice_agent/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
-| `voice_agent/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `agent_view.py`, `voice_control.py`, `static/` |
+| `voice_agent/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
 | `launchd/` | the three LaunchAgents (`make app` and `make notes-install` copy them to `~/Library/LaunchAgents`) |

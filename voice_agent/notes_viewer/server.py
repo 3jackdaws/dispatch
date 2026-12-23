@@ -1,5 +1,5 @@
 """HTTP server for the notes viewer. Read-only, except the voice agent controls: GET and HEAD everywhere, and POST on
-/api/voice/... only. Every route is behind the shared-secret token.
+/api/voice/... only. Every route is behind the shared-secret token, except /n/, which a pass in the path opens.
 
 Routes:
   /                      app shell (index.html)
@@ -8,6 +8,8 @@ Routes:
   /sw.js                 service worker (must be at the root for the whole site's scope)
   /api/list?path=        folder listing
   /api/raw?path=         one file, as stored (add &download=1 to force a download)
+  /api/pass?path=        an HTML note's URL under /n/ and when its pass expires (passes.py)
+  /n/<pass>/<path>       a file in the folder of an HTML note, for that note's relative links. GET and HEAD only
   /api/sessions          Claude Code sessions for the notes folder, newest first
   /api/session/<id>      one session's prompts and replies (ETag, so polling is cheap)
   /api/voice/status      the voice agent: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
@@ -18,19 +20,25 @@ Routes:
 
 A POST needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
 fetch that sends it needs a CORS preflight, which this server never answers, so only this app's pages can make a change.
+
+HTML notes are served with CSP `sandbox` and without allow-same-origin, so a note's script runs in an opaque origin:
+it has no cookie, no localStorage, and no same-origin request, so it cannot reach /api or read other notes. The app's
+frame has the same sandbox attribute. Relative links in a note go to /n/<pass>/..., and a pass covers only the note's
+folder (and its subfolders) and expires after passes.LIFETIME_S. The access log shows /n/<pass> and no query string.
 """
 import json
 import logging
 import logging.handlers
 import mimetypes
 import os
+import re
 import ssl
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import agent_view, auth, files, voice_control
+from . import agent_view, auth, files, passes, voice_control
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOG_PATH = os.path.expanduser("~/Library/Logs/notes-viewer.log")
@@ -40,15 +48,35 @@ CONTROL_BODY_LIMIT = 4096  # bytes of JSON in a control request
 log = logging.getLogger("notes_viewer")
 access = logging.getLogger("notes_viewer.http")
 
+# What a note's script may do. No allow-same-origin: that is what keeps it out of the cookie and the API. The rest
+# keep a note working as it did: allow-scripts (the reason for HTML), allow-forms (a note's form submits to its own
+# /n/ URL, which only answers GET and HEAD), allow-modals (alert, confirm, print), allow-popups (target=_blank links;
+# a popup inherits the sandbox, since allow-popups-to-escape-sandbox is not given), allow-downloads (download links).
+# Top navigation, storage access and pointer lock are not allowed.
+NOTE_SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-downloads"
+
 # what each kind of file may do in the browser
-CSP_HTML = "frame-ancestors 'self'; base-uri 'none'"
+CSP_HTML = f"sandbox {NOTE_SANDBOX}; frame-ancestors 'self'; base-uri 'none'"
 CSP_OTHER = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self'; object-src 'self'"
+FONT_EXT = {".woff", ".woff2", ".ttf", ".otf"}  # fonts load in CORS mode, so a sandboxed note needs this to use them
+
+# a notice shown in place of a note's file when its link is refused or has expired (it is shown in the frame)
+NOTICE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dispatch</title><body style="font-family:-apple-system,sans-serif;padding:24px;line-height:1.4"><p>{}</p></body>"""
 
 BASE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "SAMEORIGIN",
 }
+
+QUERY = re.compile(r"\?[^\s\"]*")  # a query string, where ?token= goes
+PASS_PATH = re.compile(r"/n/[^/\s\"]+")  # the pass in /n/<pass>/..., which can read that folder
+
+
+def redact(line: str) -> str:
+    """An access log line without its query string, and with the pass in /n/<pass> replaced."""
+    return PASS_PATH.sub("/n/<pass>", QUERY.sub("", line))
 
 
 def setup_logging(path=LOG_PATH):
@@ -70,8 +98,8 @@ def make_handler(token: str):
         # ---- plumbing -------------------------------------------------------------------------------------
 
         def log_message(self, fmt, *args):
-            # the request line without its query string, so the token never reaches the log
-            access.info("%s %s", self.client_address[0], fmt % args)
+            # the request line without its query string, so the token never reaches the log; and no pass
+            access.info("%s %s", self.client_address[0], redact(fmt % args))
 
         def _send(self, status, body=b"", ctype="text/plain; charset=utf-8", headers=None, head=False):
             if isinstance(body, str):
@@ -111,6 +139,8 @@ def make_handler(token: str):
 
             if path == "/healthz":
                 return self._send(200, "ok", head=head)
+            if path.startswith("/n/"):  # an HTML note's linked files: the pass in the path takes the place of the cookie
+                return self._pass_file(path, head)
 
             cookies = self._authorised(query)
             if cookies is None:
@@ -139,6 +169,8 @@ def make_handler(token: str):
                 if path == "/api/raw":
                     return self._raw(query.get("path", [""])[0], query.get("download", [""])[0] == "1",
                                      head, extra)
+                if path == "/api/pass":
+                    return self._pass_url(query.get("path", [""])[0], head, extra)
                 if path == "/api/sessions":
                     return self._json(200, agent_view.list_sessions(), head, extra)
                 if path.startswith("/api/session/"):
@@ -193,6 +225,10 @@ def make_handler(token: str):
             target = files.resolve(rel)
             if not target.is_file():
                 return self._json(404, {"error": "not found"}, head=head)
+            return self._file(target, head, extra, download)
+
+        def _file(self, target, head, extra, download):
+            """One file as stored, with the headers for its kind: the CSP, the disposition and the length."""
             kind = files.kind_of(target)
             ctype = files.content_type(target, kind)
             headers = dict(extra)
@@ -214,6 +250,39 @@ def make_handler(token: str):
             with open(target, "rb") as f:
                 body = f.read()
             return self._send(200, body, ctype, headers)
+
+        def _pass_url(self, rel, head, extra):
+            """The URL of one HTML note under a pass for its folder, and the time the pass runs out."""
+            target = files.resolve(rel)
+            if not target.is_file() or files.kind_of(target) != "html":
+                return self._json(404, {"error": "not found"}, head=head)
+            segment, expires = passes.make(token, files.rel_of(target.parent))
+            url = f"/n/{segment}/{quote(files.rel_of(target))}"
+            return self._json(200, {"url": url, "expires": expires}, head, extra)
+
+        def _pass_file(self, raw, head):
+            """/n/<pass>/<path>: a file in the folder the pass names. The pass is the only credential, so nothing else
+            is looked at. The path is decoded only after the pass is split off, so an encoded slash can't move it."""
+            parts = raw.split("/", 3)  # "", "n", <pass>, <path>
+            if len(parts) < 4 or not parts[3]:
+                return self._json(404, {"error": "not found"}, head=head)
+            try:
+                scope = files.resolve(passes.check(parts[2], token))
+                target = files.resolve(unquote(parts[3]))
+                if target != scope and scope not in target.parents:
+                    raise files.Forbidden("outside the note's folder")
+            except passes.Expired:
+                notice = NOTICE.format("This link has expired. Reopen the note from Dispatch to see it.")
+                return self._send(410, notice, "text/html; charset=utf-8", {"Content-Security-Policy": CSP_HTML}, head)
+            except (passes.Invalid, files.Forbidden):
+                notice = NOTICE.format("This link is not allowed.")
+                return self._send(403, notice, "text/html; charset=utf-8", {"Content-Security-Policy": CSP_HTML}, head)
+            except OSError:
+                return self._json(404, {"error": "not found"}, head=head)
+            if not target.is_file():
+                return self._json(404, {"error": "not found"}, head=head)
+            extra = {"Access-Control-Allow-Origin": "*"} if target.suffix.lower() in FONT_EXT else {}
+            return self._file(target, head, extra, download=False)
 
         def _voice_events(self, extra):
             """Server-sent events: the voice agent's transcription (what is being dictated), and nothing else from it.
