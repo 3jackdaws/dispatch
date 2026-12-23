@@ -221,7 +221,8 @@ class Service:
         def keep(entry):
             cur = self.endpoint(eid)
             self.history.add(eid, cur["name"] if cur else ep["name"], entry)
-            self._emit_voice({"event": "history", "endpoint": eid})  # the Transcripts tab reloads
+            # the Transcripts tab reloads; a phrase's check (Parakeet's view, parakeet.py) comes with the record it's on
+            self._emit_voice({"event": "history", "endpoint": eid, "check": entry.get("check")})
 
         args = SimpleNamespace(name=ep["name"], partial_every=0.6, end_silence=0.8, idle_timeout=20, vad_threshold=0.5,
                                device=None, wake=[], submit_word="submit", terminal=None, agent_window=30,

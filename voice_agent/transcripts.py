@@ -11,6 +11,8 @@ import re
 import threading
 import time
 
+from . import check as compare
+
 DIR = os.environ.get("VOICE_AGENT_TRANSCRIPTS") or os.path.expanduser("~/.config/voice-agent/transcripts")
 RETAIN_DAYS = 30
 DAY = 86400
@@ -44,7 +46,19 @@ def group(rows, gap=GROUP_GAP_SEC):
         g["outcomes"] = {}
         for p in parts:
             g["outcomes"][p["outcome"]] = g["outcomes"].get(p["outcome"], 0) + 1
+        agreements = [(p.get("check") or {}).get("agreement") for p in parts]
+        agreements = [a for a in agreements if a is not None]
+        g["agreement"] = min(agreements) if agreements else None  # the worst of its parts
+        g["silent"] = sum(1 for p in parts if (p.get("check") or {}).get("heard_nothing") and p.get("text", "").strip())
     return out
+
+
+def _shown(r):
+    """A record as the page shows it: its check with the word diff against Canary's text (check.diff)."""
+    c = r.get("check")
+    if not isinstance(c, dict) or "text" not in c:
+        return r
+    return {**r, "check": {**c, "diff": compare.diff(r.get("text"), c["text"])}}
 
 
 class History:
@@ -106,6 +120,10 @@ class History:
         rows.sort(key=lambda r: r[key], reverse=True)
         page = rows[:limit]
         more = len(rows) > limit
+        if grouped:
+            page = [{**g, "parts": [_shown(p) for p in g["parts"]]} for g in page]
+        else:
+            page = [_shown(r) for r in page]
         return {"transcripts": page, "next": page[-1][key] if more and page else None}
 
     def prune(self):

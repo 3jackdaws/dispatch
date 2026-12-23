@@ -73,6 +73,15 @@ class Models:
         progress.stage("detector")
         self.load_vad()
         self.asr = CanaryTranscriber(device=None, stage=progress.stage)
+        # Parakeet, the second opinion (parakeet.py): if it fails to load, dictation is Canary alone
+        self.checker = None
+        progress.stage("parakeet")
+        try:
+            from .parakeet import Checker, ParakeetTranscriber
+            self.checker = Checker(ParakeetTranscriber())
+            log.info("Parakeet loaded: a second opinion on each phrase")
+        except Exception:  # noqa: BLE001 -- dictation must not depend on it
+            log.exception("Parakeet did not load: dictation goes on with Canary-Qwen alone")
         progress.stage("warmup")
         self.transcribe(np.random.randn(SAMPLE_RATE).astype(np.float32) * 0.01)  # warm up kernels
         progress.done()
@@ -88,6 +97,7 @@ class Models:
 class VoiceInput:
     # Set by __init__; the class defaults let a pipeline built without it (the tests) run with nothing kept.
     keep = None  # keep(record) saves a finished phrase's record (the transcript history, see record)
+    checker = None  # the Parakeet checker (parakeet.Checker), or None: records then have no check
     action = None  # the action of the wake phrase dictation is going to (None: the app in front)
     wake_said = ""  # the wake phrase last heard, as said
     refusal = None  # (said, action, capability) of the wake phrase refused in the phrase being finished
@@ -102,6 +112,7 @@ class VoiceInput:
         self.name = args.name
         self.say = say or (lambda text: None)
         self.keep = keep
+        self.checker = getattr(models, "checker", None)  # Parakeet's check of each phrase (parakeet.py), if it loaded
         self.permit = permit or (lambda action: (False, endpoints.capability(action)))
         self.sounds = dict(SOUNDS)
         self.chime = (lambda name: play(self.sounds[name])) if play else (lambda name: None)
@@ -241,6 +252,7 @@ class VoiceInput:
         ignored, has_wake, refused, refusal = self.ignored, self.has_wake, self.refused, self.refusal
         text = None if ignored or not self.phrase else self.transcribe()
         stats = self.stats() if text is not None else None
+        clip = self.np.concatenate(self.phrase) if text is not None and self.checker is not None else None  # for Parakeet
         self.new_phrase()
         self.vad.reset_states()
         if text is None:
@@ -250,7 +262,7 @@ class VoiceInput:
         text = self.for_prompt(heard, final=True, stats=stats)
         # what the record of this phrase says (see record): read before has_wake is cleared
         info = {"text": heard, "wake": self.wake_said if self.has_wake else "", "action": self.action,
-                "seconds": round(stats[0], 2)}
+                "seconds": round(stats[0], 2), "clip": clip}
         refusal, self.refusal = self.refusal or refusal, None  # (a partial may have seen the refused phrase)
         self.has_wake = self.refused = False
         if refusal is not None:
@@ -303,11 +315,15 @@ class VoiceInput:
         or what was cancelled. Keeping never stops listening: a failure is logged."""
         if self.keep is None:
             return
-        info = info or {"text": "", "wake": "", "action": self.action, "seconds": None}
+        info = dict(info or {"text": "", "wake": "", "action": self.action, "seconds": None})
+        clip = info.pop("clip", None)  # the phrase's audio, for Parakeet: not kept in the record
         entry = {"ts": round(time.time(), 2), "outcome": outcome, **info, "action": info["action"] or "type",
                  "reason": reason, "prompt": prompt}
         try:
-            self.keep(entry)
+            if clip is None or self.checker is None:
+                self.keep(entry)
+            elif not self.checker.submit(clip, entry["text"], lambda check: self.keep({**entry, "check": check})):
+                self.keep({**entry, "check": {"skipped": "busy"}})  # Parakeet is behind: this phrase has no check
         except Exception:  # noqa: BLE001 -- the history is best effort
             log.exception("keeping a transcript on %s", self.name)
 

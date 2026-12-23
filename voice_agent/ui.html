@@ -45,6 +45,7 @@
   .pill { display:inline-block; padding:2px 9px; border-radius:10px; font-size:12px; background:var(--panel); color:var(--muted); }
   .pill.ok { background:color-mix(in srgb, var(--ok) 20%, transparent); color:var(--ok); }
   .pill.bad { background:color-mix(in srgb, var(--bad) 20%, transparent); color:var(--bad); }
+  .pill.warn { background:color-mix(in srgb, var(--warn) 20%, transparent); color:var(--warn); }
   .bar { width:180px; height:6px; border-radius:3px; background:var(--line); overflow:hidden; }
   .bar[hidden] { display:none; }
   .bar > div { height:100%; width:0; background:var(--accent); border-radius:3px; }
@@ -109,6 +110,11 @@
   #trList .top button { margin:0; padding:1px 8px; font-size:12px; }
   #trList ol.parts { list-style:none; margin:8px 0 0; padding:0 0 0 12px; border-left:2px solid var(--line); }
   #trList ol.parts li.row { margin-bottom:6px; }
+  #trList details.check { margin-top:6px; font-size:12px; color:var(--muted); }
+  #trList details.check summary { cursor:pointer; }
+  #trList details.check .cmp { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px; margin-top:6px; }
+  #trList details.check .cmp p { margin:2px 0 0; color:var(--ink); font-size:13px; }
+  #trList details.check mark { background:color-mix(in srgb, var(--warn) 35%, transparent); color:inherit; border-radius:3px; }
   #trMore[hidden] { display:none; }
   @media (min-width: 720px) { .agentBody, body[data-tab="agent"] .agentBody { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows:minmax(0, 1fr); } }
   @media (max-width: 480px) {
@@ -882,6 +888,29 @@ function trSince(range) {
   return null;
 }
 const TR_PROMPT = { sent: "sent", dropped: "not sent", cancelled: "cancelled", scratched: "dropped" };
+// Parakeet's view of a phrase (parakeet.py), from the record's check. A check that was skipped or failed has none.
+function trBadge(agreement, silent, n = 1) {
+  if (silent) return `<span class="pill bad">${n > 1 ? n + " × " : ""}Parakeet heard nothing</span>`;
+  if (agreement == null) return "";
+  const tone = agreement < 0.5 ? "bad" : agreement < 0.8 ? "warn" : "ok";
+  return `<span class="pill ${tone}">agree ${Math.round(agreement * 100)}%</span>`;
+}
+function trCheckBadge(c, text) {
+  if (!c || c.text === undefined) return "";
+  if (c.heard_nothing) return text && text.trim() ? trBadge(null, true) : "";
+  return trBadge(c.agreement, false);
+}
+// The two texts side by side, the words they don't share highlighted, and Parakeet's confidence (when it gives one)
+function trCheckDetail(c) {
+  if (!c || c.text === undefined) return "";
+  const words = list => list && list.length ? list.map(([w, same]) => same ? esc(w) : `<mark>${esc(w)}</mark>`).join(" ") : "<i>nothing</i>";
+  const d = c.diff || { canary: [], parakeet: [] };
+  const conf = c.mean_confidence == null ? "no token confidence" : `confidence ${c.mean_confidence.toFixed(2)}, lowest ${c.min_confidence.toFixed(2)}`;
+  const ms = c.ms == null ? "" : ` · ${Math.round(c.ms)} ms`;
+  return `<details class="check"><summary>Parakeet: ${esc(conf)}${ms}</summary>
+    <div class="cmp"><div><b>Canary-Qwen</b><p>${words(d.canary)}</p></div><div><b>Parakeet</b><p>${words(d.parakeet)}</p></div></div>
+  </details>`;
+}
 function trRow(r) {
   const [label, tone] = TR_OUTCOMES[r.outcome] || [r.outcome, ""];
   const d = new Date(r.ts * 1000);
@@ -891,8 +920,9 @@ function trRow(r) {
   return `<li class="row${quiet}">
     <div class="top"><time>${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
       <span class="pill">${esc(r.endpoint_name)}</span><span class="pill">${esc(trTarget(r.action))}</span>${heard}
-      <span class="pill ${tone}">${esc(label)}</span>${secs ? `<span>${secs}</span>` : ""}</div>
+      <span class="pill ${tone}">${esc(label)}</span>${trCheckBadge(r.check, r.text)}${secs ? `<span>${secs}</span>` : ""}</div>
     <div class="said">${esc(r.text) || "<i>no words</i>"}</div>
+    ${trCheckDetail(r.check)}
     ${r.prompt && TR_PROMPT[r.outcome] ? `<div class="sent">${TR_PROMPT[r.outcome]}: ${esc(r.prompt)}</div>` : ""}
     ${r.reason ? `<div class="why">${esc(r.reason)}</div>` : ""}
   </li>`;
@@ -908,9 +938,11 @@ function trGroup(g) {
     return `<span class="pill ${tone}">${n > 1 ? n + " × " : ""}${esc(label)}</span>`;
   }).join("");
   const quiet = Object.keys(g.outcomes).every(o => o === "ignored") ? " quiet" : "";
+  // the worst agreement of its parts, and how many of them Parakeet heard nothing in
+  const checks = (g.silent ? trBadge(null, true, g.silent) : "") + (g.agreement != null ? trBadge(g.agreement, false) : "");
   return `<li class="row${quiet}">
     <div class="top"><time>${time(g.start)}${span}</time>
-      <span class="pill">${esc(g.endpoint_name)}</span><span class="pill">${g.targets.map(a => esc(trTarget(a))).join(", ")}</span>${pills}
+      <span class="pill">${esc(g.endpoint_name)}</span><span class="pill">${g.targets.map(a => esc(trTarget(a))).join(", ")}</span>${pills}${checks}
       <button class="small" data-group="${esc(key)}" aria-expanded="${open}">${g.parts.length} parts ${open ? "▴" : "▾"}</button></div>
     <div class="said">${esc(g.text) || "<i>no words</i>"}</div>
     ${open ? `<ol class="parts">${g.parts.map(p => trRow(p)).join("")}</ol>` : ""}

@@ -17,6 +17,7 @@ STAGES = [
     ("nemo", "loading NeMo", 4),
     ("model", "loading Canary-Qwen 2.5B", 27),
     ("gpu", "moving the model to the GPU", 1.5),
+    ("parakeet", "loading Parakeet (the second opinion)", 3),
     ("warmup", "warming up", 0.5),
 ]
 LABELS = {key: label for key, label, _ in STAGES}

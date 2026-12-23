@@ -72,6 +72,16 @@ its target, what became of it (sent, not sent, refused, not for us, ...), what w
 are in `~/.config/voice-agent/transcripts/<endpoint id>.jsonl` (`VOICE_AGENT_TRANSCRIPTS` moves them), and records older
 than 30 days are dropped. Speech with no wake phrase is kept too, as "not for us": delete the files to forget it.
 
+**Parakeet, a second opinion.** Canary-Qwen is an LLM and can write fluent text for noise ("Transcript" for a hiss, "Um"
+for silence). Parakeet TDT 0.6B (`mlx-community/parakeet-tdt-0.6b-v2`, through `parakeet-mlx` on Apple silicon) runs on
+every finished phrase too, on its own thread, so sending never waits for it. Its text, the mean and lowest token
+confidence, the agreement with Canary (1 minus the word error rate of the two normalised texts), whether it heard nothing,
+and its time go on the phrase's record as `check`. The Transcripts tab shows the agreement (amber below 80%, red below
+50%, or "Parakeet heard nothing"), and the two texts with the differing words marked when a phrase is opened. Parakeet
+changes nothing that is sent or woken. If it fails to load, Canary runs alone and the log says so. Its first load
+downloads about 1.2 GB into the Hugging Face cache, as Canary's does. Check logic: `voice_agent/check.py`; model and
+checker: `voice_agent/voice/parakeet.py`.
+
 ## Voice input
 
 Each enabled endpoint listens on its own microphone for the wake phrases. A phrase counts near the start of what is
@@ -279,6 +289,7 @@ output in `notes-viewer.stderr.log`), `make notes-uninstall`, `make notes-icons`
 | `voice_agent/tts.py` | Kokoro generation and playback |
 | `voice_agent/web.py` | the HTTP API and server-sent events |
 | `voice_agent/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
+| `voice_agent/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the agreement, the word diff, and the background checker |
 | `voice_agent/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
 | `voice_agent/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
 | `voice_agent/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
