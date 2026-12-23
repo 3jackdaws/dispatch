@@ -14,10 +14,37 @@ import time
 DIR = os.environ.get("VOICE_AGENT_TRANSCRIPTS") or os.path.expanduser("~/.config/voice-agent/transcripts")
 RETAIN_DAYS = 30
 DAY = 86400
+GROUP_GAP_SEC = 10.0  # phrases from one endpoint this close together (each to the last) are one entry (group)
 
 
 def _file_name(eid):
     return re.sub(r"[^A-Za-z0-9_-]", "_", str(eid)) + ".jsonl"
+
+
+def group(rows, gap=GROUP_GAP_SEC):
+    """Records (any order) merged into groups: consecutive records of one endpoint, each less than gap seconds after
+    the one before, are one group. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
+    parts' texts joined), targets (the distinct actions), outcomes (outcome -> how many parts)}. The records stay as
+    they are, in parts. Returns the groups oldest first."""
+    open_, out = {}, []  # endpoint -> the group still open for it
+    for r in sorted(rows, key=lambda r: r["ts"]):
+        g = open_.get(r["endpoint"])
+        if g is not None and r["ts"] - g["end"] < gap:
+            g["parts"].append(r)
+            g["end"] = r["ts"]
+        else:
+            g = {"endpoint": r["endpoint"], "endpoint_name": r.get("endpoint_name") or r["endpoint"],
+                 "start": r["ts"], "end": r["ts"], "parts": [r]}
+            open_[r["endpoint"]] = g
+            out.append(g)
+    for g in out:
+        parts = g["parts"]
+        g["text"] = " ".join(p["text"] for p in parts if p.get("text"))
+        g["targets"] = list(dict.fromkeys(p.get("action") or "type" for p in parts))
+        g["outcomes"] = {}
+        for p in parts:
+            g["outcomes"][p["outcome"]] = g["outcomes"].get(p["outcome"], 0) + 1
+    return out
 
 
 class History:
@@ -61,18 +88,25 @@ class History:
                 if isinstance(row, dict) and "ts" in row:
                     yield row
 
-    def query(self, endpoint=None, since=None, until=None, before=None, limit=50):
-        """Records newest first: {"transcripts": [...], "next": ts to pass as before for the next page, or None}.
+    def query(self, endpoint=None, since=None, until=None, before=None, limit=50, grouped=False):
+        """Newest first: {"transcripts": [...], "next": the before for the next page, or None}.
         endpoint: an endpoint id (None: all); since/until: the time range (since inclusive, until exclusive); before:
-        only records older than this, for the next page."""
+        only entries older than this, for the next page. grouped: the entries are groups (see group), each with its
+        parts, and a group is never split between pages: its end is what before compares with. Otherwise the entries are
+        the records themselves, compared by their time."""
         with self.lock:
             rows = [r for r in self._rows(endpoint)
                     if (since is None or r["ts"] >= since) and (until is None or r["ts"] < until)
-                    and (before is None or r["ts"] < before)]
-        rows.sort(key=lambda r: r["ts"], reverse=True)
+                    and (grouped or before is None or r["ts"] < before)]
+        if grouped:
+            rows = [g for g in group(rows) if before is None or g["end"] < before]
+            key = "end"
+        else:
+            key = "ts"
+        rows.sort(key=lambda r: r[key], reverse=True)
         page = rows[:limit]
         more = len(rows) > limit
-        return {"transcripts": page, "next": page[-1]["ts"] if more and page else None}
+        return {"transcripts": page, "next": page[-1][key] if more and page else None}
 
     def prune(self):
         """Drop records older than RETAIN_DAYS. Each file is rewritten in place, through a temporary file."""

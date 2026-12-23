@@ -195,8 +195,9 @@ Voice:
   return `{ok: false, ignored}`.
 - `GET /v1/agents` (each agent's directory, screen name and messages), `GET /v1/subagents` (the Agent tool's runs in
   each agent's session).
-- `GET /v1/transcripts?endpoint=all|<id or name>&since=<epoch>&until=<epoch>&before=<next>&limit=50`: what the endpoints
-  heard, newest first; `next` is the `before` for the next page (see transcripts.py).
+- `GET /v1/transcripts?endpoint=all|<id or name>&since=<epoch>&until=<epoch>&before=<next>&limit=50&group=1`: what the
+  endpoints heard, newest first. `group=1` (the default) merges phrases from one endpoint less than 10 s apart into one
+  entry with its `parts`; `next` is the `before` for the next page (a group is never split across pages).
 - `POST /v1/choose-folder`, `POST /v1/open-settings` `{what: microphone|accessibility}`: for the web UI.
 - `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `blocked`,
   `error`, `refused`, `home`, `agent-transcript`, `subagents`, `settings`, `history`). `GET /v1/events` adds the `audio` events.

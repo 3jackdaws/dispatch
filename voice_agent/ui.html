@@ -106,6 +106,9 @@
   #trList .sent { margin-top:4px; color:var(--muted); font-size:13px; }
   #trList .why { margin-top:2px; color:var(--muted); font-size:12px; }
   #trList li.note { border:0; background:none; padding:0; color:var(--muted); }
+  #trList .top button { margin:0; padding:1px 8px; font-size:12px; }
+  #trList ol.parts { list-style:none; margin:8px 0 0; padding:0 0 0 12px; border-left:2px solid var(--line); }
+  #trList ol.parts li.row { margin-bottom:6px; }
   #trMore[hidden] { display:none; }
   @media (min-width: 720px) { .agentBody, body[data-tab="agent"] .agentBody { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows:minmax(0, 1fr); } }
   @media (max-width: 480px) {
@@ -855,7 +858,7 @@ const TR_OUTCOMES = {
   cancelled: ["cancelled", ""], scratched: ["scratched", ""], held: ["held", ""],
   clear: ["cleared", ""], new: ["new session", ""],
 };
-const tr = { rows: [], next: null, since: null, shown: false, timer: null };
+const tr = { rows: [], next: null, since: null, shown: false, timer: null, open: new Set() }; // open: the groups expanded
 
 // "agent:~/notes" -> "Claude Code: ~/notes"; the app in front, the house and the rest in words
 function trTarget(action) {
@@ -894,13 +897,33 @@ function trRow(r) {
     ${r.reason ? `<div class="why">${esc(r.reason)}</div>` : ""}
   </li>`;
 }
+// A group (phrases from one endpoint in quick succession, see transcripts.py) is one row: how many parts, what they
+// were, and the parts themselves when it's opened. A single phrase is just its row.
+function trGroup(g) {
+  const key = `${g.endpoint}|${g.start}`, open = tr.open.has(key);
+  const time = t => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const span = g.end - g.start >= 1 ? ` – ${time(g.end)}` : "";
+  const pills = Object.entries(g.outcomes).map(([o, n]) => {
+    const [label, tone] = TR_OUTCOMES[o] || [o, ""];
+    return `<span class="pill ${tone}">${n > 1 ? n + " × " : ""}${esc(label)}</span>`;
+  }).join("");
+  const quiet = Object.keys(g.outcomes).every(o => o === "ignored") ? " quiet" : "";
+  return `<li class="row${quiet}">
+    <div class="top"><time>${time(g.start)}${span}</time>
+      <span class="pill">${esc(g.endpoint_name)}</span><span class="pill">${g.targets.map(a => esc(trTarget(a))).join(", ")}</span>${pills}
+      <button class="small" data-group="${esc(key)}" aria-expanded="${open}">${g.parts.length} parts ${open ? "▴" : "▾"}</button></div>
+    <div class="said">${esc(g.text) || "<i>no words</i>"}</div>
+    ${open ? `<ol class="parts">${g.parts.map(p => trRow(p)).join("")}</ol>` : ""}
+  </li>`;
+}
 function trRender() {
   const list = $("trList");
   let html = "", day = null;
   for (const r of tr.rows) {
-    const label = trDay(new Date(r.ts * 1000));
+    const at = r.parts ? r.start : r.ts; // a group's first phrase, or a phrase's own time
+    const label = trDay(new Date(at * 1000));
     if (label !== day) { day = label; html += `<li class="day">${esc(label)}</li>`; }
-    html += trRow(r);
+    html += !r.parts ? trRow(r) : r.parts.length === 1 ? trRow(r.parts[0]) : trGroup(r);
   }
   if (!tr.rows.length) html = `<li class="note">${tr.loaded ? "Nothing heard in this time range." : "Loading…"}</li>`;
   list.innerHTML = html;
@@ -921,7 +944,7 @@ function trFillEndpoints() {
 async function loadTranscripts(more) {
   trFillEndpoints();
   if (!more) tr.since = trSince($("trRange").value);
-  const params = new URLSearchParams({ endpoint: $("trEndpoint").value, limit: "50" });
+  const params = new URLSearchParams({ endpoint: $("trEndpoint").value, limit: "50", group: "1" });
   if (tr.since != null) params.set("since", tr.since.toFixed(3));
   if (more && tr.next) params.set("before", tr.next);
   try {
@@ -943,6 +966,12 @@ $("trEndpoint").onchange = () => loadTranscripts(false);
 $("trRange").onchange = () => loadTranscripts(false);
 $("trRefresh").onclick = () => loadTranscripts(false);
 $("trMore").onclick = () => loadTranscripts(true);
+$("trList").onclick = e => {
+  const b = e.target.closest("[data-group]");
+  if (!b) return;
+  if (tr.open.has(b.dataset.group)) tr.open.delete(b.dataset.group); else tr.open.add(b.dataset.group);
+  trRender();
+};
 
 refresh(); startEvents(); refreshLog();
 setInterval(refresh, 2000);

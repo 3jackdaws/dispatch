@@ -379,15 +379,17 @@ def create_app(svc):
 
     @app.get("/v1/transcripts")
     def transcripts(endpoint: str | None = None, since: float | None = None, until: float | None = None,
-                    before: float | None = None, limit: int = 50):
+                    before: float | None = None, limit: int = 50, group: int = 1):
         """What the endpoints heard, newest first (transcripts.py). endpoint: an id or name, or "all" (the default).
         since/until: epoch seconds, the time range (since inclusive, until exclusive). before: the "next" of the last
-        page, for the one after it. limit: 1 to 200."""
+        page, for the one after it. limit: 1 to 200. group=1 (the default): phrases heard in quick succession come as one
+        entry with its parts; group=0: each phrase on its own."""
         eid = None
         if endpoint and endpoint != "all":
             ref = _endpoint_ref(endpoint)
             eid = ref["id"] if ref else endpoint  # a deleted endpoint's history is still kept
-        return svc.history.query(endpoint=eid, since=since, until=until, before=before, limit=max(1, min(limit, 200)))
+        return svc.history.query(endpoint=eid, since=since, until=until, before=before, limit=max(1, min(limit, 200)),
+                                 grouped=bool(group))
 
     @app.post("/v1/audio/chime")
     async def chime(request: Request):

@@ -92,6 +92,56 @@ class Store(unittest.TestCase):
         self.assertEqual([r["text"] for r in self.h.query(endpoint="../escape")["transcripts"]], ["odd id"])
 
 
+class Grouping(unittest.TestCase):
+    """Phrases from one endpoint in quick succession are one entry, read back from the raw records."""
+
+    def rec(self, eid, ts, text, outcome="dictated", action="type"):
+        return {"endpoint": eid, "endpoint_name": eid.title(), "ts": ts, "text": text, "outcome": outcome,
+                "action": action, "wake": "", "seconds": 1.0, "reason": "", "prompt": ""}
+
+    def test_phrases_each_within_the_gap_of_the_last_are_one_group(self):
+        groups = transcripts.group([self.rec("office", 100, "a"), self.rec("office", 105, "b"),
+                                    self.rec("office", 114, "c")])  # 5 s, then 9 s: 14 s in all, one group
+        self.assertEqual(len(groups), 1)
+        self.assertEqual((groups[0]["text"], groups[0]["start"], groups[0]["end"]), ("a b c", 100, 114))
+        self.assertEqual(len(groups[0]["parts"]), 3)
+
+    def test_a_gap_of_the_constant_or_more_starts_a_new_group(self):
+        gap = transcripts.GROUP_GAP_SEC
+        groups = transcripts.group([self.rec("office", 100, "a"), self.rec("office", 100 + gap, "b")])
+        self.assertEqual([g["text"] for g in groups], ["a", "b"])
+
+    def test_endpoints_are_grouped_apart(self):
+        groups = transcripts.group([self.rec("office", 100, "a"), self.rec("lobby", 101, "b"),
+                                    self.rec("office", 102, "c")])
+        self.assertEqual(sorted((g["endpoint"], g["text"]) for g in groups), [("lobby", "b"), ("office", "a c")])
+
+    def test_outcomes_and_targets_are_counted_per_part(self):
+        groups = transcripts.group([self.rec("office", 100, "a", action="agent:/x"),
+                                    self.rec("office", 102, "b", outcome="ignored", action=None),
+                                    self.rec("office", 104, "c", outcome="sent")])
+        self.assertEqual(groups[0]["outcomes"], {"dictated": 1, "ignored": 1, "sent": 1})
+        self.assertEqual(groups[0]["targets"], ["agent:/x", "type"])
+
+    def test_grouped_pages_never_split_a_group(self):
+        dir = tempfile.TemporaryDirectory()
+        self.addCleanup(dir.cleanup)
+        h = transcripts.History(path=dir.name, clock=Clock())
+        for eid, ts, text in [("office", 100, "a"), ("office", 103, "b"), ("lobby", 150, "x"),
+                              ("office", 200, "c"), ("office", 202, "d"), ("office", 205, "e"), ("office", 300, "f")]:
+            h.add(eid, eid.title(), self.rec(eid, NOW + ts, text))  # (near the fake clock: older would be pruned)
+        seen, before, pages = [], None, 0
+        while True:
+            page = h.query(before=before, limit=2, grouped=True)
+            pages += 1
+            seen += [[p["text"] for p in g["parts"]] for g in page["transcripts"]]
+            if page["next"] is None:
+                break
+            before = page["next"]
+        self.assertEqual(seen, [["f"], ["c", "d", "e"], ["x"], ["a", "b"]])  # each group whole, newest first
+        self.assertEqual(pages, 2)
+
+
 class Pipeline(unittest.TestCase):
     """What each finished phrase records, by what happened to it on the endpoint."""
 
@@ -184,8 +234,16 @@ class Api(unittest.TestCase):
                                              "action": "type", "seconds": None, "reason": "", "prompt": ""})
 
     def texts(self, **params):
+        params.setdefault("group", 0)  # the records themselves; grouping is in test_grouped_by_default
         body = self.client.get("/v1/transcripts", params=params).json()
         return [r["text"] for r in body["transcripts"]], body["next"]
+
+    def test_grouped_by_default_and_group_zero_is_each_phrase(self):
+        body = self.client.get("/v1/transcripts").json()
+        # office's a and c are two seconds apart: one entry with two parts; lobby's b is an entry of its own
+        self.assertEqual([[p["text"] for p in g["parts"]] for g in body["transcripts"]], [["a", "c"], ["b"]])
+        self.assertEqual(body["transcripts"][0]["text"], "a c")
+        self.assertEqual(body["transcripts"][0]["outcomes"], {"dictated": 2})
 
     def test_all_endpoints_newest_first(self):
         self.assertEqual(self.texts()[0], ["c", "b", "a"])
