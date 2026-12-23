@@ -90,7 +90,7 @@ class CheckerWorker(unittest.TestCase):
     def test_a_submitted_clip_is_checked_on_its_own_thread(self):
         done = threading.Event()
         got = []
-        checker = Checker(FakeParakeet("the lights"))
+        checker = Checker(lambda: FakeParakeet("the lights"))
         self.assertTrue(checker.submit([0.0] * 10, "the lights", lambda c: (got.append(c), done.set())))
         self.assertTrue(done.wait(5))
         self.assertEqual(got[0]["agreement"], 1.0)
@@ -99,7 +99,7 @@ class CheckerWorker(unittest.TestCase):
     def test_a_queue_that_is_full_refuses_instead_of_waiting(self):
         gate = threading.Event()
         fake = FakeParakeet("x", gate)
-        checker = Checker(fake, depth=1)
+        checker = Checker(lambda: fake, depth=1)
         self.assertTrue(checker.submit([0.0], "x", lambda c: None))
         while not fake.calls:  # the worker has taken the first clip
             pass
@@ -114,7 +114,7 @@ class CheckerWorker(unittest.TestCase):
         done = threading.Event()
         got = []
         with self.assertLogs("voice_agent.parakeet", "ERROR"):
-            Checker(Broken()).submit([0.0], "x", lambda c: (got.append(c), done.set()))
+            Checker(Broken).submit([0.0], "x", lambda c: (got.append(c), done.set()))
             self.assertTrue(done.wait(5))
         self.assertEqual(got, [{"error": "out of memory"}])
 
@@ -131,7 +131,7 @@ class PhraseCheck(unittest.TestCase):
 
     def test_sending_does_not_wait_for_parakeet_and_the_check_follows(self):
         gate = threading.Event()
-        self.vi.checker = Checker(FakeParakeet("Computer list the pull requests", gate))
+        self.vi.checker = Checker(lambda: FakeParakeet("Computer list the pull requests", gate))
         hear(self.vi, Speech.blocks("Computer list the pull requests") + Speech.silence())
         self.assertEqual(self.vi.target.text, "list the pull requests")  # typed while Parakeet is still on the clip
         self.assertEqual(self.kept, [])
@@ -142,7 +142,7 @@ class PhraseCheck(unittest.TestCase):
         self.assertNotIn("clip", self.kept[0])  # the audio is never in the record
 
     def test_a_phrase_parakeet_heard_nothing_of_is_flagged(self):
-        self.vi.checker = Checker(FakeParakeet(""))
+        self.vi.checker = Checker(lambda: FakeParakeet(""))
         hear(self.vi, Speech.blocks("Computer list the pull requests") + Speech.silence())
         self.assertTrue(self.arrived.wait(5))
         self.assertTrue(self.kept[0]["check"]["heard_nothing"])

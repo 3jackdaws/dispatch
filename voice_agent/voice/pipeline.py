@@ -78,7 +78,7 @@ class Models:
         progress.stage("parakeet")
         try:
             from .parakeet import Checker, ParakeetTranscriber
-            self.checker = Checker(ParakeetTranscriber())
+            self.checker = Checker(ParakeetTranscriber)
             log.info("Parakeet loaded: a second opinion on each phrase")
         except Exception:  # noqa: BLE001 -- dictation must not depend on it
             log.exception("Parakeet did not load: dictation goes on with Canary-Qwen alone")

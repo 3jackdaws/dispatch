@@ -50,12 +50,20 @@ class ParakeetTranscriber:
 class Checker:
     """Parakeet's check of each phrase, on a thread of its own. submit(clip, canary, done) queues one; done(check)
     gets the check (see check.summary) when it's ready. Nothing waits for it: a queue that's full (Parakeet is behind)
-    is refused, and the caller records the phrase without a check."""
+    is refused, and the caller records the phrase without a check.
 
-    def __init__(self, transcriber, depth=20):
-        self.model = transcriber
+    load (e.g. ParakeetTranscriber) makes the model on that thread, and the constructor waits for it, raising what
+    it raised: MLX's streams belong to the thread that made them, so a model loaded elsewhere fails every call with
+    "There is no Stream(gpu, N) in current thread"."""
+
+    def __init__(self, load, depth=20):
+        self.model, self.error = None, None
         self.jobs = queue.Queue(maxsize=depth)
-        threading.Thread(target=self.work, name="parakeet-check", daemon=True).start()
+        loaded = threading.Event()
+        threading.Thread(target=self.work, args=(load, loaded), name="parakeet-check", daemon=True).start()
+        loaded.wait()
+        if self.error:
+            raise self.error
 
     def submit(self, clip, canary, done):
         try:
@@ -64,7 +72,14 @@ class Checker:
         except queue.Full:
             return False
 
-    def work(self):
+    def work(self, load, loaded):
+        try:
+            self.model = load()
+        except Exception as e:  # noqa: BLE001 -- handed to the constructor, which raises it
+            self.error = e
+            return
+        finally:
+            loaded.set()
         while True:
             clip, canary, done = self.jobs.get()
             try:
