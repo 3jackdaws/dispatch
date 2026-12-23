@@ -12,10 +12,13 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import house  # where the house agent runs, and so where its transcripts are (stdlib only)
 from ..voice import agent as voice_runs  # the sub-agent reader (stdlib only)
 
 PROJECTS_DIR = Path(os.environ.get(
     "NOTES_VIEWER_PROJECTS", os.path.expanduser("~/.claude/projects/-Users-ian-notes")))
+# the house agent's sessions (the "House" switch in the Agent tab): read-only, like the notes' sessions
+HOUSE_PROJECTS_DIR = Path(os.environ.get("NOTES_VIEWER_HOUSE_PROJECTS") or house.projects_dir())
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 CURRENT_WINDOW = 60 * 60  # a session touched in the last hour counts as "current"
 
@@ -118,12 +121,18 @@ def _iso(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z") if epoch else None
 
 
-def list_sessions(now=None):
+def projects(source="notes"):
+    """The folder of transcripts for the notes folder ("notes", the default) or the house agent ("house")."""
+    return HOUSE_PROJECTS_DIR if source == "house" else PROJECTS_DIR
+
+
+def list_sessions(now=None, source="notes"):
     now = now or datetime.now(timezone.utc).timestamp()
     items = []
-    if not PROJECTS_DIR.is_dir():
+    folder = projects(source)
+    if not folder.is_dir():
         return {"sessions": []}
-    for path in PROJECTS_DIR.glob("*.jsonl"):
+    for path in folder.glob("*.jsonl"):
         sid = path.stem
         if not SESSION_ID.match(sid):
             continue
@@ -146,17 +155,17 @@ def list_sessions(now=None):
     return {"sessions": items}
 
 
-def session_path(sid):
+def session_path(sid, source="notes"):
     """Path of a session's transcript, or None. The id must look like a UUID, so nothing else can be reached."""
     if not SESSION_ID.match(sid or ""):
         return None
-    path = PROJECTS_DIR / f"{sid}.jsonl"
+    path = projects(source) / f"{sid}.jsonl"
     return path if path.is_file() else None
 
 
-def session(sid):
+def session(sid, source="notes"):
     """(etag, body) for one session, or None when it does not exist."""
-    path = session_path(sid)
+    path = session_path(sid, source)
     if path is None:
         return None
     st = path.stat()
@@ -202,6 +211,6 @@ def _etag(path):
     return '"' + hashlib.sha1(repr(parts).encode()).hexdigest()[:20] + '"'
 
 
-def etag_for(sid):
-    path = session_path(sid)
+def etag_for(sid, source="notes"):
+    path = session_path(sid, source)
     return None if path is None else _etag(path)

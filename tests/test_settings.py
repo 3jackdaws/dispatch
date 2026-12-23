@@ -38,6 +38,12 @@ class CheckVoiceTest(unittest.TestCase):
             self.assertTrue(check_voice(bad)[1], bad)
         self.assertEqual(check_voice({"submit_sound": "none", "terminal": ""}), ({"submit_sound": "none", "terminal": None}, []))
 
+    def test_home_control_is_the_agent_or_assist(self):
+        self.assertEqual(check_voice({"home_mode": "Assist"}), ({"home_mode": "assist"}, []))
+        self.assertEqual(check_voice({"home_mode": "agent"}), ({"home_mode": "agent"}, []))
+        self.assertTrue(check_voice({"home_mode": "claude"})[1])
+        self.assertTrue(check_voice({"home_mode": ""})[1])
+
 
 def fake_service(enabled=True):
     """A Service without audio, TTS or models: only what settings, commands and transcripts use."""

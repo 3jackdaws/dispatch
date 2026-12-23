@@ -77,7 +77,25 @@ endpoint. Each wake phrase has an action:
 | `type` | Dictation is typed into the app in front, and follows the speaker |
 | `claude:<dir>` | A new Claude Code window opens in `<dir>` (Terminal or iTerm) |
 | `agent:<dir>` | The prompt goes to a Claude Code session in a detached `screen` named `dial-<name>-<hash>` (`screen -r` to watch it). Nothing has to be in front. `agent_window` (minutes, default 30) is how long an agent keeps its context between wakes |
-| `home` | What's said goes to Home Assistant's Assist, at `VOICE_AGENT_HOME_URL` (default `http://tiamat.local:8123`). The reply is spoken on the endpoint's speaker. The token is read from `~/.config/ha/token.txt` on each request |
+| `home` | What's said goes to the **house agent** (`voice.home_mode` = `agent`, the default; see below), and the reply is spoken on the endpoint's speaker. With `home_mode` = `assist`, or when the agent fails, it goes to Home Assistant's Assist at `VOICE_AGENT_HOME_URL` (default `http://tiamat.local:8123`); the Assist token is read from `~/.config/ha/token.txt` on each request |
+
+**The house agent** (`voice_agent/house.py`) is a Claude Code session that can do nothing but control Home Assistant.
+Each `home` request runs `claude -p` in `~/.dispatch/house` (not the notes folder, so no notes CLAUDE.md applies), with
+the `home-assistant` MCP server copied from `~/.claude.json` into a private (0600) config in that folder. The restriction
+is layered, and each layer is enough on its own to stop anything else:
+
+1. `--tools ""` and `--disallowedTools` (Bash, Read, Write, Edit, WebFetch, WebSearch, Agent, Task, Skill, and the rest).
+2. `--strict-mcp-config`, with only that server.
+3. `--allowedTools "mcp__home-assistant__*"` and `--permission-mode dontAsk`: anything not allowed is refused, not asked.
+4. A `PreToolUse` hook (`voice_agent/house_guard.py`, passed in `--settings`) that denies any tool whose name does not
+   start with `mcp__home-assistant__`. It only ever takes calls away, and it denies input it can't read.
+5. `--setting-sources ""`, so user and project settings (hooks, allow rules) are not loaded.
+
+Its system prompt makes it the house controller that replies in one or two spoken sentences. The session is kept for
+30 minutes after the last request, so follow-ups have context; its transcripts are in
+`~/.claude/projects/-Users-ian--dispatch-house`, and the notes app's Agent tab lists them under **House**. A failed,
+timed-out (90 s) or missing `claude` falls back to Assist for that request. In the settings, the **Home control** menu
+is `voice.home_mode`. Measured once each for "what lights are on?": Assist about 0.3 s, the house agent about 3.4 s.
 
 Dictation is sent by the submit word (`submit` by default), or by itself after a pause when `auto_submit` is `smart`
 (about 2 s after a finished sentence, 8 s after one that trails off), a number of seconds, or `off`.
@@ -192,6 +210,8 @@ starts at login (`make notes-install`). It is separate from `make app`.
   last hour. Prompts and replies are shown, tool calls are counted, and an open conversation refreshes every few seconds
   (ETag). The top of a conversation shows the voice service's live transcription ("Voice agent offline" if it does not
   answer). The bottom lists the session's sub-agents with their status and reports.
+- **House**: the Agent tab's switch (Notes | House) lists the house agent's sessions, the requests made to control the
+  house and its replies (`?source=house` on `/api/sessions` and `/api/session/<id>`). Read-only, like the rest.
 - **Voice**: Start, Restart and Stop (Stop asks first) run launchctl on `local.voice-agent`. Each endpoint has a Muted
   switch (its `enabled` flag, which the endpoint also announces on its speaker), and microphone and speaker pickers. With
   the service down, these show the saved settings and are disabled.
@@ -250,7 +270,8 @@ output in `notes-viewer.stderr.log`), `make notes-uninstall`, `make notes-icons`
 | `voice_agent/tts.py` | Kokoro generation and playback |
 | `voice_agent/web.py` | the HTTP API and server-sent events |
 | `voice_agent/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
-| `voice_agent/home.py` | Home Assistant's Assist for `home` wake phrases |
+| `voice_agent/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
+| `voice_agent/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
 | `voice_agent/log.py` | the service log (rotated) and the recent lines for the UI |
 | `voice_agent/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
 | `voice_agent/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
@@ -265,9 +286,10 @@ output in `notes-viewer.stderr.log`), `make notes-uninstall`, `make notes-icons`
 
 ## Tests
 
-`make test` runs the unit tests (`test_*.py`, 94 tests): endpoint migration, permissions and refusals, shared devices
-(with fake streams), Home Assistant (against a local fake server), the settings and commands, the notes viewer, the
-sub-agent reader and wake-phrase matching. No models load and no audio device opens.
+`make test` runs the unit tests (`test_*.py`, 145 tests): endpoint migration, permissions and refusals, shared devices
+(with fake streams), Home Assistant (against a local fake server), the settings and commands, the house agent (its hook,
+its command line, the fallback to Assist, and the reply spoken on the asking endpoint, with Claude mocked), the notes
+viewer, the sub-agent reader and wake-phrase matching. No models load and no audio device opens.
 
 By hand, from `.venv/bin/python`:
 

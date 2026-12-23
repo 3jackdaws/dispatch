@@ -3,6 +3,8 @@
  *   #/view/<enc file>      one file: markdown, html (full screen, in a sandboxed frame), image, pdf, text
  *   #/agent                Claude Code sessions for the notes folder
  *   #/agent/<session id>   one session's prompts and replies, refreshed while open
+ *   #/house                the house agent's sessions (the requests to control the house), read-only, like #/agent
+ *   #/house/<session id>   one of them
  *   #/voice                the voice agent: its service (start, stop, restart) and each endpoint's mute and devices
  */
 (() => {
@@ -352,20 +354,31 @@
 
   // ---- agent: sessions and one conversation --------------------------------------------------------------
 
-  async function renderSessions(id) {
-    setChrome({ title: 'Agent', tab: 'agent' });
-    const data = await (await api('/api/sessions')).json();
+  // the Agent tab's two lists: the notes folder's sessions (#/agent) and the house agent's (#/house)
+  function sourceSwitch(source) {
+    return h('div', { class: 'seg' },
+      h('a', { href: '#/agent', class: source === 'notes' ? 'on' : null }, 'Notes'),
+      h('a', { href: '#/house', class: source === 'house' ? 'on' : null }, 'House'));
+  }
+
+  async function renderSessions(id, source = 'notes') {
+    const base = source === 'house' ? '#/house' : '#/agent';
+    setChrome({ title: source === 'house' ? 'House' : 'Agent', tab: 'agent' });
+    const data = await (await api(`/api/sessions${source === 'house' ? '?source=house' : ''}`)).json();
     if (id !== renderId) return;
     const current = data.sessions.find((s) => s.current);
-    const rows = data.sessions.map((s) => h('a', { class: 'row', href: `#/agent/${s.id}` },
+    const rows = data.sessions.map((s) => h('a', { class: 'row', href: `${base}/${s.id}` },
       h('span', { class: 'badge text' }, 'AI'),
       h('span', { class: 'main' },
         h('div', { class: 'name' }, s.title, s.current ? h('span', { class: 'pill live' }, 'live') : null),
         h('div', { class: 'meta' }, `${s.turns} messages · ${fmtWhen(new Date(s.updated).getTime() / 1000)}`)),
       h('span', { class: 'chev' }, '›')));
     app.replaceChildren(h('div', { class: 'column' },
-      current ? h('a', { class: 'btn primary', href: `#/agent/${current.id}`, style: 'display:block;text-align:center;padding:12px;margin-bottom:14px' }, 'Open the current session') : null,
-      h('p', { class: 'muted small' }, 'Conversations with Claude Code in the notes folder, newest first.'),
+      sourceSwitch(source),
+      current ? h('a', { class: 'btn primary', href: `${base}/${current.id}`, style: 'display:block;text-align:center;padding:12px;margin-bottom:14px' }, 'Open the current session') : null,
+      h('p', { class: 'muted small' }, source === 'house'
+        ? 'What was said to control the house, and the house agent\'s replies, newest first. It can only use Home Assistant.'
+        : 'Conversations with Claude Code in the notes folder, newest first.'),
       rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'muted' }, 'No sessions yet.')));
     app.scrollTop = 0;
   }
@@ -388,10 +401,12 @@
     return h('div', { class: 'turn assistant' }, ...parts);
   }
 
-  async function renderSession(sid, id) {
+  async function renderSession(sid, id, source = 'notes') {
+    const base = source === 'house' ? '#/house' : '#/agent';
+    const qs = source === 'house' ? '?source=house' : '';
     setChrome({
       title: 'Conversation',
-      back: '#/agent',
+      back: base,
       tab: 'agent',
       actions: [h('button', { class: 'btn', onclick: () => { app.scrollTop = app.scrollHeight; } }, 'Latest')],
     });
@@ -409,7 +424,7 @@
     const draw = (data) => {
       setChrome({
         title: data.title || 'Conversation',
-        back: '#/agent',
+        back: base,
         tab: 'agent',
         actions: [h('button', { class: 'btn', onclick: () => { app.scrollTop = app.scrollHeight; } }, 'Latest')],
       });
@@ -430,7 +445,7 @@
     const refresh = async (force = false) => {
       if (document.hidden && !force) return;
       try {
-        const res = await api(`/api/session/${enc(sid)}`, { headers: etag && !force ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
+        const res = await api(`/api/session/${enc(sid)}${qs}`, { headers: etag && !force ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
         if (id !== renderId) return;
         if (res.status === 304) return;
         const data = await res.json();
@@ -618,9 +633,10 @@
     app.classList.remove('full');
     const { section, arg } = parseHash();
     try {
-      if (section === 'agent') {
-        if (arg) await renderSession(arg, id);
-        else await renderSessions(id);
+      if (section === 'agent' || section === 'house') {
+        const source = section === 'house' ? 'house' : 'notes';
+        if (arg) await renderSession(arg, id, source);
+        else await renderSessions(id, source);
       } else if (section === 'voice') {
         await renderVoice(id);
       } else if (section === 'view') {
@@ -630,7 +646,7 @@
       }
     } catch (e) {
       if (id === renderId) {
-        setChrome({ title: 'Dispatch', tab: section === 'agent' || section === 'voice' ? section : 'files' });
+        setChrome({ title: 'Dispatch', tab: section === 'agent' || section === 'house' ? 'agent' : section === 'voice' ? 'voice' : 'files' });
         showError(e.message);
       }
     }
@@ -638,7 +654,7 @@
 
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && location.hash.startsWith('#/agent/')) {
+    if (!document.hidden && /^#\/(agent|house)\//.test(location.hash)) {
       route();
     }
     if (!document.hidden && passRenew) passRenew();

@@ -21,6 +21,7 @@ from . import __version__, endpoints
 from .audio import AudioEngine
 from .config import Config
 from .log import get
+from . import house
 from .home import ask
 from .tts import TTS, Job
 from .voice.targets import AgentRegistry, HomeTarget, Targets
@@ -220,7 +221,7 @@ class Service:
                                device=None, wake=[], submit_word="submit", terminal=None, agent_window=30,
                                on_wake="", auto_submit="smart")
         target = Targets(emit, v.get("terminal") or None, float(v["agent_window"]) * 60, registry=self.agent_targets,
-                         home=HomeTarget(emit, say, ask))
+                         home=HomeTarget(emit, say, self.ask_home))
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
                                    permit=permit)
         pipe.muted = bool(self.config.get()["muted"])
@@ -296,6 +297,16 @@ class Service:
             return False
         pipe.cmds.put(cmd)
         return True
+
+    def ask_home(self, text):
+        """The reply to a home request. The house agent (house.py) answers when the voice settings say "agent". If it
+        can't (no claude, a failed or slow run), Home Assistant's Assist answers, so home control doesn't just stop."""
+        if self.config.get()["voice"].get("home_mode", "agent") == "agent":
+            try:
+                return house.ask(text)
+            except house.HouseError as e:
+                log.warning("the house agent failed, Assist answers instead: %s", e)
+        return ask(text)
 
     def voice_settings(self, changes):
         """Save changed voice settings and apply them to every endpoint: no model reload."""

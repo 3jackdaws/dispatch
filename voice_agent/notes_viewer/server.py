@@ -10,8 +10,8 @@ Routes:
   /api/raw?path=         one file, as stored (add &download=1 to force a download)
   /api/pass?path=        an HTML note's URL under /n/ and when its pass expires (passes.py)
   /n/<pass>/<path>       a file in the folder of an HTML note, for that note's relative links. GET and HEAD only
-  /api/sessions          Claude Code sessions for the notes folder, newest first
-  /api/session/<id>      one session's prompts and replies (ETag, so polling is cheap)
+  /api/sessions          Claude Code sessions for the notes folder, newest first (?source=house: the house agent's)
+  /api/session/<id>      one session's prompts and replies (ETag, so polling is cheap; ?source=house as above)
   /api/voice/status      the voice agent: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
   /api/voice/events      server-sent events: only the voice agent's transcription (what is being dictated), read-only
   POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.voice-agent
@@ -136,6 +136,7 @@ def make_handler(token: str):
             url = urlsplit(self.path)
             query = parse_qs(url.query, keep_blank_values=True)
             path = url.path
+            source = "house" if query.get("source", [""])[0] == "house" else "notes"  # the Agent tab's two lists
 
             if path == "/healthz":
                 return self._send(200, "ok", head=head)
@@ -172,9 +173,9 @@ def make_handler(token: str):
                 if path == "/api/pass":
                     return self._pass_url(query.get("path", [""])[0], head, extra)
                 if path == "/api/sessions":
-                    return self._json(200, agent_view.list_sessions(), head, extra)
+                    return self._json(200, agent_view.list_sessions(source=source), head, extra)
                 if path.startswith("/api/session/"):
-                    return self._session(path[len("/api/session/"):], head, extra)
+                    return self._session(path[len("/api/session/"):], source, head, extra)
                 if path == "/api/voice/status":
                     return self._json(200, voice_control.status(), head, extra)
             except files.Forbidden as e:
@@ -306,8 +307,8 @@ def make_handler(token: str):
             except OSError:
                 pass  # the viewer went away
 
-        def _session(self, sid, head, extra):
-            found = agent_view.session(sid)
+        def _session(self, sid, source, head, extra):
+            found = agent_view.session(sid, source)
             if found is None:
                 return self._json(404, {"error": "not found"}, head=head)
             etag, body = found

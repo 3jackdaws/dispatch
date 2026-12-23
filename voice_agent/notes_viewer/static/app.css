@@ -108,6 +108,10 @@ button, input { font: inherit; }
   white-space: nowrap;
 }
 .btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin: 4px 0 14px; }
+.seg a { flex: 1; text-align: center; padding: 6px 12px; font-size: 14px; color: var(--accent); background: var(--panel); }
+.seg a + a { border-left: 1px solid var(--line); }
+.seg a.on { background: var(--accent); color: #fff; }
 
 .tabbar {
   flex: 0 0 auto;

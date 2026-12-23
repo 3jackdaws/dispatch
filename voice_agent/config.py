@@ -28,6 +28,9 @@ DEFAULTS = {
         "wake_phrases": [{"phrase": "Input", "action": "type"}, {"phrase": "Computer", "action": "agent:~/notes"}],
         "submit_word": "submit", "auto_submit": "smart", "agent_window": 30, "submit_sound": "Blow",
         "on_wake": "/Users/ian/.local/bin/speak --stop", "terminal": None,
+        # home_mode: what a home wake phrase asks. "agent": the house agent (house.py), which falls back to "assist"
+        # (Home Assistant's Assist, the older path) when it can't answer. "assist": Assist only.
+        "home_mode": "agent",
     },
     # The HUD (the menu bar app's panel at the top right of the screen) while dictating to an agent.
     # height: the tallest it grows, in % of the screen, before the oldest messages go off the top.

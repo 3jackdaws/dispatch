@@ -74,6 +74,11 @@ def check_voice(voice):
         out["submit_sound"] = sound
     if "on_wake" in voice:
         out["on_wake"] = str(voice["on_wake"] or "").strip()
+    if "home_mode" in voice:
+        mode = str(voice["home_mode"] or "").strip().lower()
+        if mode not in ("agent", "assist"):
+            errors.append("home control is the Claude agent or Home Assistant Assist")
+        out["home_mode"] = mode
     if "terminal" in voice:
         terminal = voice["terminal"] or None
         if terminal is not None and terminal not in launch_terminals():

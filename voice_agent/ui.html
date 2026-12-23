@@ -160,6 +160,8 @@
       <div class="fields">
         <label for="vWindow" title="An agent keeps its context while prompts come within this long of each other; after that, the next prompt clears it">Keeps context for</label>
         <span><input id="vWindow" type="number" min="1" max="1440" style="width:80px"> min between prompts</span>
+        <label for="vHome" title="What a home wake phrase asks: a Claude Code agent that can only control Home Assistant (it falls back to Assist if it fails), or Home Assistant Assist alone">Home control</label>
+        <select id="vHome"><option value="agent">Claude agent (house)</option><option value="assist">Home Assistant Assist</option></select>
         <label for="vTerminal" title="Where wake phrases that open a new Claude Code session open it">Terminal</label>
         <select id="vTerminal"></select>
         <label for="hudOn" title="While dictating to an agent, show what's said at the top right of the screen, then the agent's replies">HUD</label>
@@ -365,6 +367,7 @@ function renderVoice() {
     $("vTerminal").replaceChildren(...terms.map(([id, name]) => el("option", { value: id }, name)));
   }
   $("vTerminal").value = v.terminal || "";
+  $("vHome").value = v.home_mode || "agent";
   $("hudOn").checked = hud.enabled;
   $("hudHeight").disabled = !hud.enabled;
   if (!editing("hudHeight")) $("hudHeight").value = hud.height;
@@ -587,6 +590,7 @@ $("vSound").onchange = e => { if (e.target.value !== "none") api("/v1/audio/chim
 $("vSoundPlay").onclick = () => $("vSound").value !== "none" && api("/v1/audio/chime", { sound: $("vSound").value }).catch(e => flash($("vMsg"), e.message, true));
 $("vWindow").onchange = e => setVoice({ agent_window: Number(e.target.value) || 30 });
 $("vTerminal").onchange = e => setVoice({ terminal: e.target.value || null });
+$("vHome").onchange = e => setVoice({ home_mode: e.target.value });
 $("vOnWake").onchange = e => setVoice({ on_wake: e.target.value.trim() });
 $("hudOn").onchange = e => setHud({ enabled: e.target.checked });
 $("hudHeight").onchange = e => setHud({ height: Number(e.target.value) || 50 });

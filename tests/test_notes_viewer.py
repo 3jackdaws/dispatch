@@ -28,6 +28,10 @@ SID = "aaaaaaaa-1111-2222-3333-444444444444"
 os.environ["NOTES_VIEWER_ROOT"] = str(NOTES)
 os.environ["NOTES_VIEWER_PROJECTS"] = str(PROJECTS)
 
+HOUSE = TMP / "house-projects"  # the house agent's transcripts (its own folder, so the Agent tab can list both)
+HSID = "cccccccc-1111-2222-3333-444444444444"
+os.environ["NOTES_VIEWER_HOUSE_PROJECTS"] = str(HOUSE)
+
 from voice_agent.notes_viewer import agent_view, auth, files, passes, server, voice_control  # noqa: E402
 
 
@@ -58,6 +62,13 @@ def make_tree():
         {"type": "assistant", "isSidechain": True, "message": {"role": "assistant", "content": [{"type": "text", "text": "side"}]}},
     ]
     (PROJECTS / f"{SID}.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+    HOUSE.mkdir(exist_ok=True)
+    house_lines = [
+        {"type": "user", "message": {"role": "user", "content": "turn the desk lamp off"}, "timestamp": "2026-12-23T10:00:00Z"},
+        {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "The desk lamp is off."}]}, "timestamp": "2026-12-23T10:00:03Z"},
+    ]
+    (HOUSE / f"{HSID}.jsonl").write_text("\n".join(json.dumps(x) for x in house_lines) + "\n")
 
 
 make_tree()
@@ -630,6 +641,53 @@ class NoteFrames(unittest.TestCase):
                          '"GET /api/list HTTP/1.1" 200 -')
         self.assertEqual(server.redact('"GET /n/abc.def/sub/x.png?t=1 HTTP/1.1" 200 -'),
                          '"GET /n/<pass>/sub/x.png HTTP/1.1" 200 -')
+
+
+class HouseSessions(unittest.TestCase):
+    """The Agent tab's House list: the house agent's transcripts, read-only, kept apart from the notes' sessions."""
+
+    request = Http.request
+
+    @classmethod
+    def setUpClass(cls):
+        cls.token = auth.load_or_create(TMP / "house-token")
+        cls.httpd = server.build("127.0.0.1", 0, cls.token)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def cookie(self):
+        return {"Cookie": f"nv_auth={self.token}"}
+
+    def ids(self, path):
+        status, _, body = self.request(path, headers=self.cookie())
+        self.assertEqual(status, 200, body)
+        return [s["id"] for s in json.loads(body)["sessions"]]
+
+    def test_the_house_list_is_its_own(self):
+        self.assertEqual(self.ids("/api/sessions?source=house"), [HSID])
+        notes = self.ids("/api/sessions")
+        self.assertIn(SID, notes)
+        self.assertNotIn(HSID, notes)
+        self.assertEqual(self.ids("/api/sessions?source=anything-else"), notes)  # anything but "house" is the notes
+
+    def test_a_house_session_reads_and_only_reads(self):
+        status, _, body = self.request(f"/api/session/{HSID}?source=house", headers=self.cookie())
+        self.assertEqual(status, 200)
+        turns = json.loads(body)["turns"]
+        self.assertEqual([t["text"] for t in turns], ["turn the desk lamp off", "The desk lamp is off."])
+        self.assertEqual(self.request(f"/api/session/{HSID}", headers=self.cookie())[0], 404)
+        self.assertEqual(self.request(f"/api/session/{SID}?source=house", headers=self.cookie())[0], 404)
+        self.assertEqual(self.request(f"/api/session/{HSID}?source=house", method="POST",
+                                      headers={**self.cookie(), "X-Notes-Viewer": "1"})[0], 405)
+
+    def test_the_house_list_needs_the_token(self):
+        self.assertEqual(self.request("/api/sessions?source=house")[0], 401)
+        self.assertEqual(self.request(f"/api/session/{HSID}?source=house")[0], 401)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
