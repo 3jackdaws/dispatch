@@ -1,0 +1,165 @@
+"""Voice Agent.app: one executable, two processes (launchd/local.voice-agent-ui.plist and local.voice-agent.plist).
+
+  "Voice Agent"            the UI: the menu bar item (menubar.py, with the HUD) and the web UI window. It loads no speech
+                           models and only reads the service's HTTP API, so the service's load can't stall it.
+  "Voice Agent" --service  the service: speech models, TTS, voice input and the HTTP API on 127.0.0.1:8881 (app.py).
+
+Both run from this executable, so Activity Monitor and the privacy prompts show "Voice Agent", and the microphone and
+Accessibility grants are the app's. launchd starts each at login (KeepAlive with SuccessfulExit=false): a crash, or the
+service's restart (exit 75), starts it again. Quit (the UI's menu) unloads both jobs, so they stay quit until the next
+login. A second UI (a launch from Finder, for instance) finds the lock held, signals the running UI to show its window,
+and exits.
+"""
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+
+import objc
+import rumps
+from AppKit import (NSApplication, NSBackingStoreBuffered, NSMakeRect, NSViewHeightSizable, NSViewWidthSizable,
+                    NSWindow, NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable, NSWindowStyleMaskResizable,
+                    NSWindowStyleMaskTitled)
+from Foundation import NSObject, NSURL, NSURLRequest
+from PyObjCTools import AppHelper
+from WebKit import WKWebView, WKWebViewConfiguration
+
+from . import __version__, log as logmod
+from menubar import BASE, Menu
+
+SERVICE_LABEL = "local.voice-agent"
+UI_LABEL = "local.voice-agent-ui"
+WINDOW_SIZE = (1100, 760)
+UI_LOG = os.environ.get("VOICE_AGENT_UI_LOG") or os.path.expanduser("~/Library/Logs/voice-agent-ui.log")
+UI_LOCK = os.environ.get("VOICE_AGENT_UI_LOCK") or os.path.expanduser("~/Library/Caches/com.ian.voice-agent/ui.lock")
+
+
+class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate")]):
+    """Logs whether the web UI loaded, so the log shows it."""
+
+    def initWithLog_(self, log):
+        self = objc.super(_Navigation, self).init()
+        self.log = log
+        return self
+
+    def webView_didFinishNavigation_(self, web, navigation):
+        self.log.info("web UI window loaded %s", web.URL().absoluteString())
+
+    def webView_didFailNavigation_withError_(self, web, navigation, error):
+        self.log.warning("web UI window failed: %s", error.localizedDescription())
+
+    def webView_didFailProvisionalNavigation_withError_(self, web, navigation, error):
+        self.log.warning("web UI window could not load: %s", error.localizedDescription())
+
+
+class AppWindow:
+    """The web UI in a native window. Made on first show; closing it hides it (the UI keeps running)."""
+
+    def __init__(self, base, log):
+        self.base, self.log = base, log
+        self.win = None
+        self.web = None
+        self.nav = None
+
+    def show(self):
+        if self.win is None:
+            style = (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+                     | NSWindowStyleMaskResizable)
+            rect = NSMakeRect(0, 0, *WINDOW_SIZE)
+            win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(rect, style, NSBackingStoreBuffered, False)
+            win.setTitle_("Dispatch")
+            win.setReleasedWhenClosed_(False)
+            web = WKWebView.alloc().initWithFrame_configuration_(rect, WKWebViewConfiguration.alloc().init())
+            web.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
+            self.nav = _Navigation.alloc().initWithLog_(self.log)
+            web.setNavigationDelegate_(self.nav)
+            win.setContentView_(web)
+            win.center()
+            self.win, self.web = win, web
+            web.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(self.base + "/")))
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        self.win.makeKeyAndOrderFront_(None)
+
+
+_window = None  # the AppWindow, made in ui_main()
+_lock = None  # the UI's lock file, held (and so kept open) while the UI runs
+
+
+def _launchctl(*args):
+    return subprocess.run(["launchctl", *args], capture_output=True, timeout=15)
+
+
+class AppMenu(Menu):
+    """The menu bar item (menubar.Menu) with the window and the app's Quit."""
+
+    def open_ui(self, _):
+        _window.show()
+
+    def quit_menu(self, _):
+        # Both jobs are unloaded, or launchd would start them again (KeepAlive). The UI's own job goes last: that stops
+        # this process too. Not started by launchd (a launch from Finder): the job isn't loaded, quitting is enough.
+        uid = os.getuid()
+        for label in (SERVICE_LABEL, UI_LABEL):
+            try:
+                _launchctl("bootout", f"gui/{uid}/{label}")
+            except (OSError, subprocess.SubprocessError):
+                pass
+        rumps.quit_application()
+
+
+def _claim_ui():
+    """The lock that makes this copy the UI, or None if another UI holds it. The file names the holder's pid."""
+    os.makedirs(os.path.dirname(UI_LOCK), exist_ok=True)
+    f = open(UI_LOCK, "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    f.seek(0)
+    f.truncate()
+    f.write(f"{os.getpid()}\n")
+    f.flush()
+    return f
+
+
+def _holder_pid():
+    try:
+        with open(UI_LOCK) as f:
+            return int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def ui_main():
+    global _window, _lock
+    logmod.setup(UI_LOG)
+    log = logmod.get("ui")
+    launched_by_launchd = os.environ.get("XPC_SERVICE_NAME") == UI_LABEL
+    _lock = _claim_ui()
+    if _lock is None:
+        pid = _holder_pid()
+        try:
+            if pid:
+                os.kill(pid, signal.SIGUSR1)  # the running UI shows its window
+        except OSError as e:
+            log.warning("could not ask the running UI (pid %s) to show its window: %s", pid, e)
+        log.info("the UI is already running (pid %s); this copy exits", pid)
+        return
+
+    log.info("voice-agent UI %s starting (pid %d, launched by %s), service at %s", __version__, os.getpid(),
+             "launchd" if launched_by_launchd else "the user", BASE)
+    _window = AppWindow(BASE, log)
+    # The running UI's window, on a second launch. Python runs the handler between the run loop's timer ticks.
+    signal.signal(signal.SIGUSR1, lambda *_: AppHelper.callAfter(_window.show))
+    AppMenu().run()  # the AppKit run loop: the menu bar item and the window, until Quit
+
+
+def main():
+    """`Voice Agent` runs the UI; `Voice Agent --service` runs the service (the speech models and the HTTP API)."""
+    if "--service" in sys.argv[1:]:
+        from .app import main as service_main
+        service_main()
+    else:
+        ui_main()

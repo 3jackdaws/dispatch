@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.voice-agent</string>
+	<!-- The service: the app's executable with --service (speech, TTS, voice input, HTTP on 127.0.0.1:8881). Built and installed
+	     by `make app`. The UI is local.voice-agent-ui. -->
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/ian/Applications/Voice Agent.app/Contents/MacOS/Voice Agent</string>
+		<string>--service</string>
+	</array>
+	<!-- Login Items shows this as the app, not as a background item of an unknown program. -->
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>com.ian.voice-agent</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/ian/ai/voice-agent</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<!-- Starts at login (in the user's session: the menu bar and the window need it). -->
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- A crash, or the UI's restart (exit 75), starts it again. Quit unloads the job, so it stays quit until login. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<!-- The service's own log is ~/Library/Logs/voice-agent.log. This file catches crash output. -->
+	<key>StandardOutPath</key>
+	<string>/Users/ian/Library/Logs/voice-agent.stderr.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/ian/Library/Logs/voice-agent.stderr.log</string>
+</dict>
+</plist>

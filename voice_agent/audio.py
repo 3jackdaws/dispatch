@@ -1,0 +1,572 @@
+"""The audio engine: the microphones and speakers of the audio endpoints, opened by name and watched.
+
+Each endpoint has a microphone (a Mic) and a speaker. A device is opened once and shared: an input device has one
+stream (an InputChannel) that every endpoint on it listens through, and an output device has one stream (an
+OutputChannel) that every job for it plays through. An input stream is open while an endpoint on it listens (or its mic
+test runs). A watchdog thread checks each every 0.2 s and closes and reopens it when the device goes away or changes ID,
+when a callback stalls for 2 s, when the stream stops, or when the callback reports errors (3 within 5 s). Reopening
+re-initialises PortAudio, which caches the device list, and then looks the device up by name again. A chosen device that
+is missing is never replaced by another one: the state says so and the retries continue until it is back.
+
+Output: a stream is opened for the jobs on a device and closed when it has been idle for 2 s. Chimes play through
+sounddevice on the device of the endpoint that heard the wake phrase (never afplay, which follows the system default).
+
+Every PortAudio call happens under `pa` (an RLock), so a re-initialisation never pulls a stream out from under a write.
+"""
+import collections
+import os
+import queue
+import threading
+import time
+
+import numpy as np
+import sounddevice as sd
+
+from . import devices
+from .devices import SYSTEM_DEFAULT
+from .log import get
+
+log = get("audio")
+
+IN_SR = 16000
+IN_BLOCK = 2560  # 160 ms, what the voice pipeline reads
+OUT_BLOCK = 240  # 10 ms device writes
+STALL_SEC = 2.0
+STATUS_LIMIT = 3  # callback errors within STATUS_WINDOW_SEC before the input is reopened
+STATUS_WINDOW_SEC = 5.0
+POLL_SEC = 2.0  # how often the device list is read
+IDLE_SEC = 2.0  # an output stream idle this long is closed
+SOUNDS_DIR = "/System/Library/Sounds"
+
+
+class DeviceMissing(Exception):
+    pass
+
+
+class OutputUnavailable(Exception):
+    pass
+
+
+def _list_key(devs):
+    return tuple(sorted((d.uid, d.name, d.inputs, d.outputs) for d in devs))
+
+
+class Mic:
+    """One endpoint's microphone: the blocks of its input device while it listens. The voice pipeline reads blocks and
+    says whether it wants them (set_want_input); the engine opens the device for that. device is the input device the
+    endpoint chose, set by the engine from the settings each pass."""
+
+    def __init__(self, endpoint):
+        self.endpoint = endpoint  # the endpoint's id
+        self.device = None
+        self.blocks = queue.Queue(maxsize=60)
+        self.want_input = False  # set by the voice pipeline: listening (not muted, voice enabled)
+        self.level_until = 0.0  # the mic test keeps the input open until then
+        self.level = {"rms": 0.0, "peak": 0.0, "at": 0.0}
+
+    def read(self, timeout=0.1):
+        try:
+            return self.blocks.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def set_want_input(self, wanted):
+        self.want_input = bool(wanted)
+
+    def request_level(self, seconds=8.0):
+        self.level_until = time.monotonic() + seconds
+
+    def wanted(self, now):
+        return self.want_input or now < self.level_until
+
+    def push(self, block):
+        rms = float(np.sqrt(np.mean(np.square(block)))) if block.size else 0.0
+        self.level = {"rms": rms, "peak": float(np.max(np.abs(block))) if block.size else 0.0, "at": time.monotonic()}
+        try:
+            self.blocks.put_nowait(block)
+        except queue.Full:
+            try:
+                self.blocks.get_nowait()
+            except queue.Empty:
+                pass
+            self.blocks.put_nowait(block)
+
+
+class InputChannel:
+    """One input device's stream, shared by the endpoints that listen on it (the engine sets mics each pass)."""
+
+    def __init__(self, engine, name):
+        self.e, self.name = engine, name
+        self.mics = []  # the microphones this stream feeds
+        self.stream = None  # sounddevice's InputStream, or the stop event of the test input
+        self.dev_name = None  # the device the stream is on (the one macOS uses, for System default)
+        self.dev_id = None
+        self.last_cb = 0.0
+        self.errors = collections.deque(maxlen=STATUS_LIMIT)
+        self.state = {"state": "idle", "message": "not listening", "device": None}
+        self.retry_at = 0.0
+        self.backoff = 0.5
+        self.missing_reported = False
+
+    def _set(self, state, message, device=None):
+        new = {"state": state, "message": message, "device": device}
+        if new != self.state:
+            self.state = new
+            self.e.emit("audio", {"event": "input", **new})
+
+    def callback(self, indata, frames, when, status):
+        self.last_cb = time.monotonic()
+        if status:
+            self.errors.append(self.last_cb)
+            log.warning("input callback status: %s", status)
+        block = indata[:, 0].copy()
+        for mic in self.mics:
+            mic.push(block)
+
+    def open(self):
+        """Open the stream on this channel's device. Raises DeviceMissing (or a PortAudio error)."""
+        e = self.e
+        if e.input_file:
+            self._start_file_source()
+            self.dev_name, self.dev_id = f"file {os.path.basename(e.input_file)}", None
+            self._set("ok", f"test input: {self.dev_name}", self.dev_name)
+            log.info("input open: %s", self.dev_name)
+            return
+        with e.pa:
+            e._reinit_if_changed()
+            idx = e._resolve(self.name, "max_input_channels")  # raises DeviceMissing
+            stream = sd.InputStream(samplerate=IN_SR, channels=1, dtype="float32", blocksize=IN_BLOCK,
+                                    device=idx, callback=self.callback)
+            stream.start()
+            self.stream = stream
+            self.dev_name = self.name if self.name != SYSTEM_DEFAULT else e._device_name(devices.default_ids()[0])
+            self.dev_id = devices.default_ids()[0] if self.name == SYSTEM_DEFAULT else next(
+                (d.id for d in e.snap if d.name == self.name and d.inputs), None)
+            self.last_cb = time.monotonic()
+            self.errors.clear()
+        log.info("input stream open on %r (%s, PortAudio index %s), %d Hz", self.dev_name,
+                 "System default" if self.name == SYSTEM_DEFAULT else "chosen by name", idx, IN_SR)
+        self._set("ok", f"listening on {self.dev_name}", self.dev_name)
+
+    def _start_file_source(self):
+        import soundfile as sf
+        data, sr = sf.read(self.e.input_file, dtype="float32")
+        if data.ndim > 1:
+            data = data.mean(axis=1)
+        if sr != IN_SR:
+            raise ValueError(f"test input must be {IN_SR} Hz, got {sr}")
+        data = np.concatenate([data, np.zeros(3 * IN_SR, np.float32)])  # silence after it, so the last phrase ends
+        stop = threading.Event()
+        self.stream = stop  # a stop event stands in for the stream
+
+        def feed():
+            for i in range(0, data.size, IN_BLOCK):
+                if stop.is_set():
+                    return
+                self.last_cb = time.monotonic()
+                part = data[i:i + IN_BLOCK]
+                if part.size < IN_BLOCK:  # the last block, padded with silence like a full microphone block
+                    part = np.concatenate([part, np.zeros(IN_BLOCK - part.size, np.float32)])
+                for mic in self.mics:
+                    mic.push(part.copy())
+                time.sleep(IN_BLOCK / IN_SR)
+            log.info("test input finished")
+        threading.Thread(target=feed, name="test-input", daemon=True).start()
+
+    def close(self, why=None):
+        e = self.e
+        with e.pa:
+            if self.stream is None:
+                return
+            try:
+                if e.input_file:
+                    self.stream.set()  # the test source's stop event
+                else:
+                    self.stream.stop()
+                    self.stream.close()
+            except Exception as err:  # noqa: BLE001
+                log.warning("closing input failed: %r", err)
+            log.info("input closed on %r (%s)", self.dev_name, why or "done")
+            self.stream = None
+            self.dev_name = self.dev_id = None
+
+    def check(self, now):
+        """Called each pass while an endpoint wants this device: open it, or check the open stream is still right."""
+        e = self.e
+        if self.stream is None:
+            if now < self.retry_at:
+                return
+            try:
+                self.open()
+                self.backoff = 0.5
+            except (DeviceMissing, sd.PortAudioError, OSError, ValueError) as err:
+                self._set("reconnecting", f"{self.name}: {err}. Retrying.", None)
+                if not self.missing_reported:  # say it once, not on every retry
+                    self.missing_reported = True
+                    e.emit("voice", {"event": "error", "message": f"microphone: {err}"})
+                    log.error("input not available: %s", err)
+                self.retry_at = now + (2.0 if isinstance(err, DeviceMissing) else self.backoff)
+                self.backoff = min(5.0, self.backoff * 2)
+            else:
+                if self.missing_reported:
+                    self.missing_reported = False
+                    log.info("input back: %s", self.dev_name)
+                    e.emit("voice", {"event": "error", "message": f"microphone back: {self.dev_name}"})
+            return
+        if e.input_file:
+            return
+        # the open stream: is it still the device the user chose, and is it still delivering?
+        reason = None
+        if not self.stream.active:
+            reason = "stream stopped"
+        elif now - self.last_cb > STALL_SEC:
+            reason = f"no audio callback for {now - self.last_cb:.1f} s"
+        elif len([t for t in self.errors if now - t < STATUS_WINDOW_SEC]) >= STATUS_LIMIT:
+            reason = "repeated callback errors"
+        elif self.name != SYSTEM_DEFAULT:
+            cur = devices.find(self.name, "inputs")
+            if cur is None:
+                reason = f"{self.name} disconnected"
+            elif cur.id != self.dev_id:
+                reason = f"{self.name} came back with a new ID"
+        elif devices.default_ids()[0] != self.dev_id:
+            reason = "system default input changed"
+        if reason:
+            log.warning("input reconnecting: %s", reason)
+            self.close(reason)
+            self.errors.clear()
+            self._set("reconnecting", f"{reason}: reconnecting", None)
+            self.retry_at = now  # reopen straight away; a missing device is handled on the next pass
+
+
+class OutputChannel:
+    """One output device's stream: opened for the jobs on it, and closed when it has been idle for IDLE_SEC."""
+
+    def __init__(self, engine, name):
+        self.e, self.name = engine, name
+        self.stream = None
+        self.dev_name = None
+        self.last = 0.0  # when the last block was written
+        self.state = {"state": "idle", "message": "", "device": None}
+
+    def _set(self, state, message, device=None):
+        new = {"state": state, "message": message, "device": device}
+        if new != self.state:
+            self.state = new
+            self.e.emit("audio", {"event": "output", **new})
+
+    def open(self):
+        """Open the stream for a job. Raises OutputUnavailable."""
+        e = self.e
+        with e.pa:
+            try:
+                e._reinit_if_changed()
+                idx = e._resolve(self.name, "max_output_channels")
+                stream = sd.OutputStream(samplerate=24000, channels=1, dtype="float32", latency="low", device=idx)
+                stream.start()
+            except (DeviceMissing, sd.PortAudioError, OSError) as err:
+                self._set("error", f"{self.name}: {err}", None)
+                e.emit("voice", {"event": "error", "message": f"speaker: {err}"})
+                raise OutputUnavailable(f"output {self.name!r}: {err}") from err
+            self.stream = stream
+            self.dev_name = self.name if self.name != SYSTEM_DEFAULT else e._device_name(devices.default_ids()[1])
+            self._set("ok", f"playing on {self.dev_name}", self.dev_name)
+        log.info("output stream open on %r (%s)", self.dev_name, "System default" if self.name == SYSTEM_DEFAULT else "by name")
+
+    def write(self, arr):
+        with self.e.pa:
+            if self.stream is None:
+                self.open()
+            try:
+                self.stream.write(arr.reshape(-1, 1))
+                self.last = time.monotonic()
+            except (sd.PortAudioError, OSError) as err:
+                self.close("write failed")
+                self._set("error", f"write failed: {err}", None)
+                self.e.emit("voice", {"event": "error", "message": f"speaker: write failed ({err})"})
+                raise OutputUnavailable(str(err)) from err
+
+    def close(self, why=None):
+        with self.e.pa:
+            if self.stream is None:
+                return
+            try:
+                self.stream.stop()
+                self.stream.close()
+            except Exception as err:  # noqa: BLE001
+                log.warning("closing output failed: %r", err)
+            log.info("output closed on %r (%s)", self.dev_name, why or "idle")
+            self.stream = None
+            self.dev_name = None
+
+
+class AudioEngine:
+    def __init__(self, config, emit, input_file=None):
+        """emit(channel, event): channel "voice" for the events the voice apps show, "audio" for device status."""
+        self.config, self.emit = config, emit
+        self.pa = threading.RLock()
+        self.input_file = input_file  # test input: a WAV file played at real-time pace in place of the mic
+        self.mics = {}  # endpoint id -> Mic
+        self.inputs = {}  # input device name -> InputChannel, while something listens on it
+        self.outputs = {}  # output device name -> OutputChannel
+        self.pa_key = None  # the device list PortAudio was last initialised with
+        self.snap = devices.devices()
+        self.snap_key = _list_key(self.snap)
+        self.snap_at = 0.0
+        self.restart_requested = False
+        log.info("audio engine: %d devices (%s)", len(self.snap), ", ".join(d.name for d in self.snap))
+        threading.Thread(target=self._watchdog, name="audio-watchdog", daemon=True).start()
+        if input_file:
+            log.warning("TEST INPUT: reading %s in place of the microphone", input_file)
+
+    # -- endpoints
+
+    def mic(self, endpoint_id):
+        """The microphone of an endpoint (made on first use). The voice pipeline reads its blocks."""
+        if endpoint_id not in self.mics:
+            self.mics[endpoint_id] = Mic(endpoint_id)
+        return self.mics[endpoint_id]
+
+    def drop_mic(self, endpoint_id):
+        self.mics.pop(endpoint_id, None)
+
+    def primary_output(self):
+        """The first endpoint's speaker: what speech without an endpoint plays on."""
+        eps = self.config.get()["endpoints"]
+        return eps[0]["output"] if eps else SYSTEM_DEFAULT
+
+    def out_sink(self, name=None):
+        return OutputSink(self._output(name or self.primary_output()))
+
+    def output_state(self, name):
+        """The state of an output device's stream (for a speech request that failed on it)."""
+        with self.pa:
+            return dict(self._output(name or self.primary_output()).state)
+
+    def _output(self, name):
+        if name not in self.outputs:
+            self.outputs[name] = OutputChannel(self, name)
+        return self.outputs[name]
+
+    def request_level(self, endpoint_id, seconds=8.0):
+        self.mic(endpoint_id).request_level(seconds)
+
+    def poke(self):
+        """The settings changed: try the devices now rather than after the retry delay."""
+        for ch in self.inputs.values():
+            ch.retry_at, ch.backoff = 0.0, 0.5
+
+    def restart(self):
+        """Close every stream and re-initialise PortAudio (done by the watchdog, so it is quick to ask for)."""
+        self.restart_requested = True
+        log.info("audio engine restart requested")
+
+    # -- status
+
+    def _device_name(self, dev_id):
+        return next((d.name for d in self.snap if d.id == dev_id), None)
+
+    def _level(self, endpoint_id, now):
+        lv = self.mics[endpoint_id].level if endpoint_id in self.mics else {"rms": 0.0, "peak": 0.0, "at": 0.0}
+        return {"rms": round(lv["rms"], 4), "peak": round(lv["peak"], 4),
+                "age": round(now - lv["at"], 2) if lv["at"] else None}
+
+    def status(self):
+        now = time.monotonic()
+        with self.pa:  # the watchdog may be changing these
+            per = []
+            for ep in self.config.get()["endpoints"]:
+                inp = dict(self.inputs[ep["input"]].state) if ep["input"] in self.inputs else \
+                    {"state": "idle", "message": "not listening", "device": None}
+                out = dict(self.outputs[ep["output"]].state) if ep["output"] in self.outputs else \
+                    {"state": "idle", "message": "", "device": None}
+                per.append({"id": ep["id"], "input": {"selected": ep["input"], **inp},
+                            "output": {"selected": ep["output"], **out}, "level": self._level(ep["id"], now)})
+        ins = sorted({d.name for d in self.snap if d.inputs})
+        outs = sorted({d.name for d in self.snap if d.outputs})
+        d_in, d_out = devices.default_ids()
+        first = per[0] if per else {"input": {"selected": SYSTEM_DEFAULT, "state": "idle", "message": "", "device": None},
+                                    "output": {"selected": SYSTEM_DEFAULT, "state": "idle", "message": "", "device": None},
+                                    "level": self._level("", now)}
+        return {
+            "input": first["input"],
+            "output": first["output"],
+            "level": first["level"],
+            "endpoints": per,
+            "devices": {"inputs": ins, "outputs": outs},
+            "default": {"input": self._device_name(d_in), "output": self._device_name(d_out)},
+            "test_input": self.input_file,
+        }
+
+    # -- PortAudio helpers (call with self.pa held)
+
+    def _resolve(self, name, channels_key):
+        """PortAudio index of the device called name (None for System default). Raises DeviceMissing."""
+        if name == SYSTEM_DEFAULT:
+            idx = sd.default.device[0 if channels_key == "max_input_channels" else 1]
+            if idx is None or idx < 0:
+                raise DeviceMissing("no default device")
+            return None
+        for i, d in enumerate(sd.query_devices()):
+            if d["name"] == name and d[channels_key] > 0:
+                return i
+        raise DeviceMissing(f"{name} not connected")
+
+    def _reinit_if_changed(self):
+        """Re-initialise PortAudio when the device list changed since it was last read (closes the streams)."""
+        key = self.snap_key
+        if key == self.pa_key:
+            return
+        for ch in self.outputs.values():
+            ch.close("device list changed")
+        for ch in self.inputs.values():
+            ch.close("device list changed")
+        sd._terminate()
+        sd._initialize()
+        self.pa_key = key
+        log.info("PortAudio re-initialised for the new device list")
+
+    # -- watchdog
+
+    def _watchdog(self):
+        while True:
+            time.sleep(0.2)
+            try:
+                now = time.monotonic()
+                if now - self.snap_at >= POLL_SEC:
+                    self._poll_devices(now)
+                if self.restart_requested:
+                    self.restart_requested = False
+                    with self.pa:
+                        for ch in self.outputs.values():
+                            ch.close("restart")
+                        for ch in self.inputs.values():
+                            ch.close("restart")
+                            ch._set("reconnecting", "audio engine restarting", None)
+                            ch.retry_at = now
+                        self.pa_key = None
+                self._check_inputs(now)
+                self._check_outputs(now)
+            except Exception:  # noqa: BLE001 -- the watchdog must never die
+                log.exception("audio watchdog error")
+                time.sleep(1)
+
+    def _check_inputs(self, now):
+        """Each endpoint's device is open while its microphone wants it; a device nobody wants is closed."""
+        endpoints = self.config.get()["endpoints"]
+        wanted = {}
+        for ep in endpoints:
+            mic = self.mic(ep["id"])
+            mic.device = ep["input"] if ep["enabled"] else None
+            if mic.device and mic.wanted(now):
+                wanted.setdefault(mic.device, []).append(mic)
+        for mid in [m for m in self.mics if m not in {ep["id"] for ep in endpoints}]:
+            self.drop_mic(mid)
+        for name in [n for n in self.inputs if n not in wanted]:
+            ch = self.inputs.pop(name)
+            ch.close("not listening")
+            ch._set("idle", "not listening")
+        for name, mics in wanted.items():
+            ch = self.inputs.setdefault(name, InputChannel(self, name))
+            ch.mics = mics
+            ch.check(now)
+
+    def _check_outputs(self, now):
+        # Read the stream and its last write under pa. A job opens its stream and writes its first block under pa, so a
+        # check made outside the lock could see the new stream with the previous job's timestamp and close it at the
+        # start of speech (the log shows open, idle close, open within the same second at the start of 14 jobs).
+        with self.pa:
+            for ch in self.outputs.values():
+                if ch.stream is not None and now - ch.last > IDLE_SEC:
+                    ch.close("idle")
+
+    def _poll_devices(self, now):
+        self.snap_at = now
+        try:
+            snap = devices.devices()
+        except Exception:  # noqa: BLE001
+            log.exception("reading the device list failed")
+            return
+        key = _list_key(snap)
+        if key != self.snap_key:
+            old = {d.uid: d for d in self.snap}
+            new = {d.uid: d for d in snap}
+            for uid in old.keys() - new.keys():
+                log.info("device gone: %s", old[uid].name)
+            for uid in new.keys() - old.keys():
+                log.info("device connected: %s", new[uid].name)
+            self.snap, self.snap_key = snap, key
+            self.emit("audio", {"event": "devices"})
+
+    # -- chimes
+
+    def chime(self, sound, output=None):
+        """Play a macOS system sound on an output device (the endpoint's, or the primary one), in the background."""
+        if not sound or sound == "none":
+            return
+        path = os.path.join(SOUNDS_DIR, f"{sound}.aiff")
+        name = output or self.primary_output()
+        threading.Thread(target=self._play_file, args=(path, name), name="chime", daemon=True).start()
+
+    def _play_file(self, path, name):
+        import soundfile as sf
+        try:
+            data, sr = sf.read(path, dtype="float32")
+        except (OSError, RuntimeError) as e:
+            log.warning("chime %s unreadable: %r", path, e)
+            return
+        if data.ndim > 1:
+            data = data.mean(axis=1)
+        # Silence on both ends: a Bluetooth HFP link takes a moment to start carrying audio and drops the last buffer
+        # when the stream stops, which clipped or garbled the chime.
+        pad = np.zeros(int(0.15 * sr), np.float32)
+        data = np.concatenate([pad, data.astype(np.float32), pad]).reshape(-1, 1)
+        try:
+            with self.pa:
+                idx = self._resolve(name, "max_output_channels")
+                stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", device=idx, latency="high")
+                stream.start()
+        except (DeviceMissing, sd.PortAudioError, OSError) as e:
+            log.warning("chime skipped, output %r not available: %s", name, e)
+            return
+        try:
+            # One blocking write: the C call runs without the GIL, so it keeps the device fed while speech recognition
+            # (which starts at the same moment as the end-of-listening chime) saturates Python. Writing 10 ms slices from
+            # Python starved the device and garbled the chime. The lock is held throughout (about a second) so the
+            # watchdog can't re-initialise PortAudio under the stream.
+            with self.pa:
+                underflow = stream.write(data)
+                stream.stop()  # returns once the buffered audio has played
+                stream.close()
+            if underflow:
+                log.warning("chime %s: output underflowed", os.path.basename(path))
+        except Exception as e:  # noqa: BLE001
+            log.warning("chime failed: %r", e)
+
+    def dump(self):
+        return {"devices": [d.__dict__ for d in self.snap]}
+
+
+class OutputSink:
+    """Writes TTS audio to one output device. The engine opens its stream for a job and idles it when the queue empties."""
+
+    def __init__(self, channel):
+        self.ch = channel
+
+    def write(self, arr):
+        self.ch.write(arr)
+
+    def cut(self):
+        with self.ch.e.pa:
+            if self.ch.stream is not None:
+                try:
+                    self.ch.stream.abort()
+                except Exception as err:  # noqa: BLE001
+                    log.warning("cut failed: %r", err)
+                self.ch.close("stopped")
+
+    def drain(self, seconds):
+        time.sleep(seconds)
+
+    def idle(self):
+        self.ch.close("idle")

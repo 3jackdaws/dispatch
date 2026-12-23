@@ -1,0 +1,499 @@
+"""Voice input: wake phrases, speech-to-text, typing into apps and Claude Code sessions.
+
+Moved from knob-thing's voice/voice.py. The logic is unchanged; what changed is where the microphone blocks come from
+(the audio engine, opened and watched by name) and where events go (the service's bus instead of stdout).
+"""
+import math
+import queue
+import re
+import subprocess
+import threading
+import time
+
+from .. import endpoints
+from ..log import get
+from .dictation import AutoSubmit, Commands, Dictation, TalkButton, punctuate, wake_phrase
+from .loading import LoadProgress
+from .targets import Targets
+
+log = get("pipeline")
+
+SAMPLE_RATE = 16000
+BLOCK = 2560  # 160 ms = 5 Silero VAD frames
+VAD_FRAME = 512
+BLOCK_SEC = BLOCK / SAMPLE_RATE
+PREROLL_BLOCKS = 3  # speech starts a little before the VAD notices
+MAX_PHRASE_SEC = 30  # the model was trained on clips up to 40 s
+WAKE_WINDOW_SEC = 3.0  # while idle, the wake phrase is checked in the most recent part of the utterance
+WAKE_OVERLAP_SEC = 0.5  # more than that, so a wake phrase on the edge of the window isn't cut in half
+WAKE_WINDOW_BLOCKS = math.ceil((WAKE_WINDOW_SEC + WAKE_OVERLAP_SEC) / BLOCK_SEC)
+RELEASE_TAIL_SEC = 0.3  # keep hearing this long after the talk button is let go: the last word trails off
+
+SOUNDS = {"wake": "Tink", "submit": "Glass", "sleep": "Bottle", "hold": "Pop"}  # the "sound" command changes them
+
+
+def run_hook(command, emit):
+    """Run a shell command (the on-wake hook) in the background and don't wait for it, so it never holds up
+    listening. A failure is reported as an error event."""
+    def run():
+        done = subprocess.run(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, text=True)
+        if done.returncode:
+            emit({"event": "error", "message": f"on-wake command failed ({done.returncode}): {done.stderr.strip()}"})
+    threading.Thread(target=run, daemon=True).start()
+
+
+def mic_allowed():
+    """Whether macOS lets this process (or the app responsible for it) use the microphone."""
+    import ctypes as C
+    objc = C.CDLL("/usr/lib/libobjc.A.dylib")
+    av = C.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+    objc.objc_getClass.restype = objc.sel_registerName.restype = C.c_void_p
+    msg = C.CFUNCTYPE(C.c_long, C.c_void_p, C.c_void_p, C.c_void_p)(("objc_msgSend", objc))
+    status = msg(objc.objc_getClass(b"AVCaptureDevice"), objc.sel_registerName(b"authorizationStatusForMediaType:"),
+                 C.c_void_p.in_dll(av, "AVMediaTypeAudio").value)
+    return status == 3  # AVAuthorizationStatusAuthorized
+
+
+class Models:
+    """The speech models, loaded once and shared by every endpoint's pipeline: Canary-Qwen, the one copy on the GPU,
+    used one call at a time (the lock). The voice detector keeps state while it listens, so each pipeline gets its own
+    (vad())."""
+
+    def __init__(self, progress):
+        progress.stage("libraries")
+        import numpy as np
+        import torch
+        from silero_vad import load_silero_vad
+
+        from .transcriber import CanaryTranscriber
+
+        self.np, self.torch, self.load_vad = np, torch, load_silero_vad
+        self.lock = threading.Lock()
+        progress.stage("detector")
+        self.load_vad()
+        self.asr = CanaryTranscriber(device=None, stage=progress.stage)
+        progress.stage("warmup")
+        self.transcribe(np.random.randn(SAMPLE_RATE).astype(np.float32) * 0.01)  # warm up kernels
+        progress.done()
+
+    def transcribe(self, audio):
+        with self.lock:
+            return self.asr.transcribe(audio)
+
+    def vad(self):
+        return self.load_vad()
+
+
+class VoiceInput:
+    def __init__(self, args, emit, mic, models, target=None, play=None, say=None, permit=None):
+        """One endpoint's voice input. args: its voice settings (see Service.voice_for); mic: the endpoint's microphone
+        (audio.Mic); models: the shared Models; play(sound) plays a system sound on the endpoint's speaker (None: silent);
+        say(text) speaks a reply there; permit(action) -> (allowed, capability) for what the endpoint may start.
+        Nothing is allowed unless permit says so."""
+        self.np, self.torch = models.np, models.torch
+        self.args, self.emit, self.mic = args, emit, mic
+        self.name = args.name
+        self.say = say or (lambda text: None)
+        self.permit = permit or (lambda action: (False, endpoints.capability(action)))
+        self.sounds = dict(SOUNDS)
+        self.chime = (lambda name: play(self.sounds[name])) if play else (lambda name: None)
+        self.commands = Commands([wake_phrase(w) for w in args.wake], args.submit_word)
+        self.target = target or Targets(emit, args.terminal, args.agent_window * 60)
+        self.dictation = Dictation(self.target)
+        self.on_wake = args.on_wake or ""  # a shell command, run when listening starts (heard_wake)
+        self.audio = mic.blocks  # the microphone's blocks (queue depth = how far behind we are)
+        self.asr = models
+        self.cmds = queue.Queue()
+        self.enabled, self.muted = True, False  # voice input on (the web UI's setting), and the mic muted from the menu
+        self.vad = models.vad()
+        self.preroll = []
+        self.new_phrase()
+        self.listening = False
+        self.wake_on = None  # listening for the wake phrase; None until the first wake command (on, by default)
+        self.talk = TalkButton()
+        self.stop_at = None  # the talk button was let go after a hold: stop listening then
+        self.last_activity = self.last_speech = time.monotonic()
+        self.auto = AutoSubmit(args.auto_submit)
+        self.held = False  # "hold on" was said: no auto-submit until the submit word
+        self.counting = False  # the auto-submit countdown has started
+        self.set_state("idle")
+
+    # -- state
+
+    def set_state(self, state, reason="", **more):
+        self.emit({"event": "voice", "state": state, "reason": reason, **more})
+
+    def wake(self, how, action=None):
+        """Start listening, typing where action says (see AppTarget.aim)."""
+        if not self.permit(action)[0]:  # every caller checks first (for_prompt, allowed_dial); this is the last check
+            return
+        if self.target.aim(action):
+            self.dictation.forget()
+        self.listening = True
+        self.held = False
+        self.last_speech = time.monotonic()
+        self.ignored = False  # a phrase already under way counts now
+        self.last_activity = time.monotonic()
+        self.chime("wake")
+        where = self.target.agent_dir()
+        self.set_state("listening", how, **({"agent": where} if where else {}))
+
+    def heard_wake(self):
+        """Something started listening (a wake phrase, the dial or the talk button): run the on-wake command.
+        Called as soon as the wake phrase is heard, not when the phrase is done."""
+        if self.on_wake:
+            run_hook(self.on_wake, self.emit)
+
+    def sleep(self, reason, chime=True):
+        self.listening = False
+        self.stop_countdown()
+        if chime:
+            self.chime("sleep")
+        self.set_state("idle", reason)
+
+    def stop(self, reason):
+        """Stop listening, keeping what was being said."""
+        self.stop_at = None
+        if self.in_speech:
+            self.finish_phrase()
+        if self.listening:  # (saying "submit" already stopped it)
+            self.sleep(reason)
+
+    def new_phrase(self):
+        self.phrase = []
+        self.total = 0  # samples heard in this utterance (phrase may hold only the recent part of it)
+        self.in_speech = False
+        self.silence = 0.0
+        self.last_partial_len = 0
+        self.has_wake = False  # the phrase contains the wake phrase: drop it and what came before
+        self.refused = False  # the phrase held a wake phrase this endpoint may not use (refused once, see for_prompt)
+        self.ignored = False  # wake is off: don't transcribe the utterance
+        self.vad_peak = 0.0  # the highest VAD probability heard in this utterance (for the wake log)
+
+    def show(self, partial=""):
+        self.dictation.render(partial)
+        self.emit({"event": "transcript", "text": self.dictation.committed(), "partial": punctuate(partial)})
+
+    # -- speech
+
+    def transcribe(self):
+        return self.asr.transcribe(self.np.concatenate(self.phrase))
+
+    def stats(self):
+        """Seconds of speech in the utterance, its level (RMS) and the VAD's peak, for the wake log."""
+        level = float(self.np.sqrt(self.np.mean(self.np.square(self.np.concatenate(self.phrase))))) if self.phrase else 0.0
+        return self.total / SAMPLE_RATE, level, self.vad_peak
+
+    def for_prompt(self, text, final=False, stats=None):
+        """The part of a transcript that belongs in the prompt, or None; wakes up on the wake phrase. stats: the
+        utterance's (see stats) when it has already been taken, e.g. after the phrase was cleared."""
+        found = self.commands.match(text, anywhere=self.has_wake or not self.listening)
+        if found is not None:
+            action, said, rest = found
+            ok, cap = self.permit(action)
+            if not ok:  # nothing runs: no hook, no typing, no session; said once per phrase, as above
+                if not self.refused:
+                    self.refused = True
+                    self.refuse(said, action, cap)
+                return None
+            if not self.has_wake:  # once per phrase: partials that repeat it don't run the hook again
+                secs, level, peak = stats or self.stats()
+                log.info("wake on %s: %r as %r, phrase ends at character %d of %d, %.1f s of speech, "
+                         "level %.4f, vad peak %.2f, transcript %r", "the final" if final else "a partial", said,
+                         action, len(text) - len(rest), len(text), secs, level, peak, text[:300])
+                self.heard_wake()
+            if not self.listening:  # (said again while listening, it's just left out)
+                self.wake("heard the wake phrase", action)
+            self.has_wake = True
+            return rest
+        if self.has_wake:
+            return None  # a partial that lost the wake phrase; wait for a better one
+        return text if self.listening else None
+
+    def refuse(self, said, action, cap):
+        """A wake phrase this endpoint may not use: the refusal is said here and logged, and nothing else happens."""
+        log.warning("refused on %s: %r (%s) needs %s, which this endpoint doesn't have", self.name, said, action,
+                    cap or "an action nothing knows")
+        self.emit({"event": "refused", "message": f"{self.name}: {said!r} refused ({cap or 'unknown action'})",
+                   "capability": cap})
+        self.say(endpoints.REFUSALS.get(cap, endpoints.REFUSALS[None]))
+
+    def allowed_dial(self):
+        """The dial and the talk button type into the app in front: the endpoint must be allowed to type."""
+        ok, cap = self.permit(None)
+        if not ok:
+            self.refuse("the dial or talk button", None, cap)
+        return ok
+
+    def finish_phrase(self):
+        ignored, has_wake, refused = self.ignored, self.has_wake, self.refused
+        text = None if ignored or not self.phrase else self.transcribe()
+        stats = self.stats() if text is not None else None
+        self.new_phrase()
+        self.vad.reset_states()
+        if text is None:
+            return
+        self.has_wake, self.refused = has_wake, refused
+        heard = text
+        text = self.for_prompt(heard, final=True, stats=stats)
+        self.has_wake = self.refused = False
+        if text is None:
+            if not self.listening and (near := self.commands.near_wake(heard)):
+                log.info("not a wake: heard %s near a wake phrase, transcript %r", sorted(set(near)), heard[:300])
+            return
+        self.last_activity = time.monotonic()
+        said = text
+        kind, text = self.commands.parse(text)
+        if kind in ("clear", "new"):
+            if self.target.session(kind):
+                self.chime("submit")
+                self.show()
+                return
+            kind, text = "text", said  # only words, unless dictating to an agent
+        if kind == "cancel":
+            self.cancel()
+        elif kind == "scratch":
+            self.dictation.scratch()
+            self.show()
+        elif kind == "hold":
+            self.held = True
+            self.chime("hold")
+            self.emit({"event": "hold"})
+            self.show()
+        elif kind == "submit":
+            self.dictation.phrases.append(text)
+            self.submit()
+        elif text.strip():
+            self.dictation.phrases.append(text)
+            self.show()
+        else:
+            self.show()
+
+    def submit(self):
+        if self.in_speech:  # e.g. the dial's submit while still talking: keep what was said
+            text = self.for_prompt(self.transcribe()) if self.listening else None
+            self.new_phrase()
+            if text:
+                self.dictation.phrases.append(self.commands.parse(text)[1])
+        text = self.dictation.committed()
+        if not self.dictation.submit():
+            self.emit({"event": "error", "message": "not sent: bring the app you dictated into to the front"})
+            return
+        if text:
+            self.chime("submit")
+            self.emit({"event": "submitted", "text": text})
+        self.show()
+        # The submit chime already says it's done. With afplay the two chimes overlapped and sounded like one; on a
+        # single output stream they play one after the other, so a submit no longer adds the sleep chime.
+        self.sleep("sent", chime=not text)
+
+    def cancel(self):
+        self.new_phrase()
+        self.dictation.clear()
+        self.show()
+        if self.listening:
+            self.sleep("cancelled")
+
+    def catch_up(self):
+        """Type what couldn't be typed when it was said, e.g. while a new Claude Code window was opening."""
+        if self.listening and not self.in_speech and self.dictation.behind() and self.target.ready():
+            self.show()
+
+    def hear(self, block):
+        """Add a block to the utterance. Idle, only the most recent window is kept: a TV or a room of talk can go on
+        without a pause, and the wake phrase can come anywhere in it (maybe_partial checks each window)."""
+        self.phrase.append(block)
+        self.total += len(block)
+        if not self.listening and not self.has_wake:
+            del self.phrase[:-WAKE_WINDOW_BLOCKS]
+
+    def maybe_partial(self):
+        n = self.total
+        if self.ignored or n < SAMPLE_RATE or n - self.last_partial_len < self.args.partial_every * SAMPLE_RATE:
+            return
+        if not self.listening and not self.has_wake and self.wake_on is False:
+            self.ignored = True  # wake is off: someone talking, but not to us
+            return
+        if self.audio.qsize() > 2:  # falling behind real time: skip this one
+            return
+        self.last_partial_len = n
+        text = self.for_prompt(self.transcribe())  # while idle, the recent window (see hear)
+        if text:
+            self.show(text)
+
+    def maybe_auto_submit(self):
+        """Send what's dictated once the speaker has been quiet long enough (AutoSubmit), counting down first.
+        No sound for it: the mic would hear it as speech and stop the countdown."""
+        held = self.held or self.talk.pressed_at is not None  # (holding the talk button: letting go stops)
+        wait = None if held or not self.listening else self.auto.wait(self.dictation.committed())
+        if wait is None or self.dictation.behind() or not self.target.ready():
+            return self.stop_countdown()
+        quiet = time.monotonic() - self.last_speech
+        if quiet >= wait:
+            self.counting = False
+            self.submit()
+        elif quiet >= wait - self.auto.COUNTDOWN and not self.counting:
+            self.counting = True
+            self.emit({"event": "auto-submit", "in": round(wait - quiet, 1)})
+
+    def stop_countdown(self):
+        if self.counting:
+            self.counting = False
+            self.emit({"event": "auto-submit", "in": None})
+
+    def is_speech(self, block):
+        t = self.torch.from_numpy(block)
+        p = max(self.vad(t[i:i + VAD_FRAME], SAMPLE_RATE).item() for i in range(0, len(t), VAD_FRAME))
+        self.vad_peak = max(self.vad_peak, p)
+        return p > self.args.vad_threshold
+
+    def process(self, block):
+        if self.is_speech(block):
+            if not self.in_speech:
+                self.in_speech = True
+                self.ignored = not self.listening and self.wake_on is False
+                self.phrase = list(self.preroll)
+                self.total = sum(len(b) for b in self.phrase)
+                self.last_partial_len = 0
+            self.hear(block)
+            self.silence = 0.0
+            self.last_speech = time.monotonic()  # even an "um" puts off auto-submit
+            self.stop_countdown()
+            if self.listening:
+                self.last_activity = self.last_speech
+            self.maybe_partial()
+        elif self.in_speech:
+            self.hear(block)
+            self.silence += BLOCK_SEC
+            if self.silence >= self.args.end_silence:
+                self.finish_phrase()
+        else:
+            self.preroll = (self.preroll + [block])[-PREROLL_BLOCKS:]
+            self.maybe_auto_submit()
+            if self.listening and time.monotonic() - self.last_activity > self.args.idle_timeout:
+                self.sleep("timed out; the text stays in the prompt")
+        if self.in_speech and self.total > MAX_PHRASE_SEC * SAMPLE_RATE:
+            self.finish_phrase()
+
+    # -- commands
+
+    def command(self, cmd):
+        kind = cmd.get("cmd")
+        if kind == "toggle":
+            kind = "sleep" if self.listening else "listen"
+        if kind == "listen" and not self.listening:
+            if self.allowed_dial():
+                self.heard_wake()
+                self.wake("dial")
+        elif kind == "sleep" and self.listening:
+            self.stop("stopped")
+        elif kind == "press":
+            if not self.listening and not self.allowed_dial():
+                return
+            if self.talk.press(self.listening, time.monotonic()) == "listen":
+                self.stop_at = None
+                self.heard_wake()
+                self.wake("talk button")
+            else:
+                self.stop("stopped")
+        elif kind == "release":
+            if self.talk.release(time.monotonic()) and self.listening:
+                self.stop_at = time.monotonic() + RELEASE_TAIL_SEC
+        elif kind == "wake":
+            on = bool(cmd.get("on", True))
+            if self.wake_on is not None and on != self.wake_on:
+                self.chime("wake" if on else "sleep")  # the wake button: say what it did
+            self.wake_on = on
+        elif kind == "submit":
+            self.submit()
+        elif kind == "cancel":
+            self.cancel()
+        elif kind == "auto-submit":
+            try:
+                self.auto.set(cmd.get("mode", "off"))
+            except ValueError:
+                self.emit({"event": "error", "message": f"bad auto-submit {cmd.get('mode')!r}"})
+        elif kind == "on-wake":
+            self.on_wake = str(cmd.get("command") or "")
+        elif kind == "sound":
+            for name, sound in cmd.items():
+                if name in SOUNDS:
+                    self.sounds[name] = str(sound) if re.fullmatch(r"[A-Za-z ]+", str(sound)) else SOUNDS[name]
+        elif kind == "settings":
+            self.apply(cmd.get("voice") or {})
+        elif kind == "mute":
+            self.muted = bool(cmd.get("on"))
+            self.emit({"event": "voice-mute", "muted": self.muted})
+            if self.muted and self.listening:
+                self.stop("muted")
+            elif not self.listening:
+                self.set_state("idle")  # the service shows "off" while muted or switched off
+        elif kind == "bad":
+            self.emit({"event": "error", "message": f"bad command: {cmd['error']}"})
+        elif kind not in ("listen", "sleep"):
+            self.emit({"event": "error", "message": f"unknown command {kind!r}"})
+
+
+    def apply(self, v):
+        """New voice settings (from the web UI, or the saved ones at start): applied without reloading models."""
+        self.args.wake = [f"{w['phrase']}={w['action']}" for w in v.get("wake_phrases", [])]
+        self.args.submit_word = str(v.get("submit_word") or "submit")
+        self.commands = Commands([wake_phrase(w) for w in self.args.wake], self.args.submit_word)
+        self.args.agent_window = float(v.get("agent_window", 30))
+        self.target.window = self.args.agent_window * 60
+        self.target.app.terminal = v.get("terminal") or None
+        self.on_wake = str(v.get("on_wake") or "")
+        self.auto.set(str(v.get("auto_submit", "off")))
+        sound = str(v.get("submit_sound") or "Glass")
+        self.sounds["submit"] = sound if sound.replace(" ", "").isalpha() else SOUNDS["submit"]
+        if "wake" in v:
+            self.wake_on = bool(v["wake"])
+        if "enabled" in v:
+            was = self.enabled
+            self.enabled = bool(v["enabled"])
+            if was and not self.enabled and self.listening:
+                self.stop("voice input off")
+            elif was != self.enabled and not self.listening:
+                self.set_state("idle")  # the service shows "off" while muted or switched off
+        self.emit({"event": "voice-settings-applied", "enabled": self.enabled, "wake": self.wake_on})
+
+    def run(self):
+        try:
+            self.loop()
+        finally:
+            self.mic.set_want_input(False)  # stopped: this endpoint's device may close
+
+    def loop(self):
+        """The pipeline's loop. Microphone blocks come from this endpoint's mic while voice input is on and the mic isn't
+        muted; otherwise the device is let go and this only handles commands."""
+        silent_blocks = 0
+        while True:
+            while not self.cmds.empty():
+                cmd = self.cmds.get()
+                if cmd is None:
+                    return
+                self.command(cmd)
+            live = self.enabled and not self.muted
+            self.mic.set_want_input(live)
+            if not live:
+                if self.listening or self.in_speech:
+                    self.stop("muted" if self.muted else "voice input off")
+                while self.mic.read(timeout=0) is not None:  # nothing stale when it comes back on
+                    pass
+                time.sleep(0.1)
+                continue
+            if self.stop_at and time.monotonic() >= self.stop_at:
+                self.stop("talk button let go")
+            self.catch_up()
+            block = self.mic.read(timeout=0.1)
+            if block is None:
+                continue
+            # macOS hands out silence instead of failing when microphone access is denied, and a muted
+            # mic is silent too. Only a permission problem says "microphone": the app shows a banner for it.
+            silent_blocks = silent_blocks + 1 if not block.any() else -1
+            if silent_blocks == int(3 / BLOCK_SEC):
+                self.emit({"event": "error", "message": "no sound from the mic: is it muted?" if mic_allowed()
+                           else "the microphone is silent: allow microphone access "
+                           "(System Settings > Privacy & Security > Microphone) and restart"})
+            self.process(block)

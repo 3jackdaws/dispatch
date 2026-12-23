@@ -1,0 +1,331 @@
+"""HTTP server for the notes viewer. Read-only, except the voice agent controls: GET and HEAD everywhere, and POST on
+/api/voice/... only. Every route is behind the shared-secret token.
+
+Routes:
+  /                      app shell (index.html)
+  /static/<file>         app assets (JS, CSS, vendored libraries, icons)
+  /manifest.webmanifest  web app manifest (start_url carries the token, so the home screen icon works)
+  /sw.js                 service worker (must be at the root for the whole site's scope)
+  /api/list?path=        folder listing
+  /api/raw?path=         one file, as stored (add &download=1 to force a download)
+  /api/sessions          Claude Code sessions for the notes folder, newest first
+  /api/session/<id>      one session's prompts and replies (ETag, so polling is cheap)
+  /api/voice/status      the voice agent: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
+  /api/voice/events      server-sent events: only the voice agent's transcription (what is being dictated), read-only
+  POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.voice-agent
+  POST /api/voice/endpoints/<id>                 an endpoint's enabled (the mute), input and output, and nothing else
+  /healthz               liveness, no content
+
+A POST needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
+fetch that sends it needs a CORS preflight, which this server never answers, so only this app's pages can make a change.
+"""
+import json
+import logging
+import logging.handlers
+import mimetypes
+import os
+import ssl
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
+
+from . import agent_view, auth, files, voice_control
+
+STATIC = Path(__file__).resolve().parent / "static"
+LOG_PATH = os.path.expanduser("~/Library/Logs/notes-viewer.log")
+CONTROL_HEADER = "X-Notes-Viewer"  # a control POST must send this, with the value 1
+CONTROL_BODY_LIMIT = 4096  # bytes of JSON in a control request
+
+log = logging.getLogger("notes_viewer")
+access = logging.getLogger("notes_viewer.http")
+
+# what each kind of file may do in the browser
+CSP_HTML = "frame-ancestors 'self'; base-uri 'none'"
+CSP_OTHER = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self'; object-src 'self'"
+
+BASE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "SAMEORIGIN",
+}
+
+
+def setup_logging(path=LOG_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    handler = logging.handlers.RotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"))
+    root = logging.getLogger("notes_viewer")
+    root.setLevel(logging.INFO)
+    root.handlers.clear()
+    root.addHandler(handler)
+    root.propagate = False
+
+
+def make_handler(token: str):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "notes-viewer"
+        protocol_version = "HTTP/1.1"
+
+        # ---- plumbing -------------------------------------------------------------------------------------
+
+        def log_message(self, fmt, *args):
+            # the request line without its query string, so the token never reaches the log
+            access.info("%s %s", self.client_address[0], fmt % args)
+
+        def _send(self, status, body=b"", ctype="text/plain; charset=utf-8", headers=None, head=False):
+            if isinstance(body, str):
+                body = body.encode("utf-8")
+            self.send_response(status)
+            for k, v in BASE_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if not head:
+                self.wfile.write(body)
+
+        def _json(self, status, obj, head=False, headers=None):
+            self._send(status, json.dumps(obj), "application/json; charset=utf-8", headers, head)
+
+        def _authorised(self, query):
+            """True if the cookie or ?token= matches. A matching ?token= also sets the long-lived cookie."""
+            cookie = self.headers.get("Cookie", "")
+            for part in cookie.split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == auth.COOKIE and auth.matches(value, token):
+                    return {}
+            given = query.get("token", [""])[0]
+            if auth.matches(given, token):
+                secure = "; Secure" if getattr(self.server, "tls", False) else ""
+                return {"Set-Cookie": f"{auth.COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; "
+                                      f"Max-Age={auth.COOKIE_MAX_AGE}{secure}"}
+            return None
+
+        def _dispatch(self, head):
+            url = urlsplit(self.path)
+            query = parse_qs(url.query, keep_blank_values=True)
+            path = url.path
+
+            if path == "/healthz":
+                return self._send(200, "ok", head=head)
+
+            cookies = self._authorised(query)
+            if cookies is None:
+                if path.startswith("/api/"):
+                    return self._json(401, {"error": "not authorised"}, head=head)
+                return self._send(401, UNAUTHORISED, "text/html; charset=utf-8", head=head)
+            extra = cookies
+
+            if path == "/api/voice/events":  # a stream, so it writes its own headers
+                if head:
+                    return self._send(200, b"", "text/event-stream; charset=utf-8", extra, head=True)
+                return self._voice_events(extra)
+
+            try:
+                if path in ("/", "/index.html"):
+                    return self._static("index.html", head, extra, no_cache=True)
+                if path == "/manifest.webmanifest":
+                    return self._manifest(head, extra)
+                if path == "/sw.js":
+                    return self._static("sw.js", head, extra, no_cache=True)
+                if path.startswith("/static/"):
+                    return self._static(path[len("/static/"):], head, extra)
+                if path == "/api/list":
+                    body = files.list_dir(query.get("path", [""])[0])
+                    return self._json(200, body, head, extra)
+                if path == "/api/raw":
+                    return self._raw(query.get("path", [""])[0], query.get("download", [""])[0] == "1",
+                                     head, extra)
+                if path == "/api/sessions":
+                    return self._json(200, agent_view.list_sessions(), head, extra)
+                if path.startswith("/api/session/"):
+                    return self._session(path[len("/api/session/"):], head, extra)
+                if path == "/api/voice/status":
+                    return self._json(200, voice_control.status(), head, extra)
+            except files.Forbidden as e:
+                return self._json(403, {"error": str(e)}, head=head)
+            except files.NotFound:
+                return self._json(404, {"error": "not found"}, head=head)
+            except OSError:
+                return self._json(404, {"error": "not found"}, head=head)
+            return self._json(404, {"error": "not found"}, head=head)
+
+        # ---- routes ---------------------------------------------------------------------------------------
+
+        def _static(self, rel, head, extra, no_cache=False):
+            target = (STATIC / rel).resolve()
+            if STATIC not in target.parents or not target.is_file():
+                return self._json(404, {"error": "not found"}, head=head)
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            if ctype.startswith("text/") or ctype == "application/javascript":
+                ctype += "; charset=utf-8"
+            headers = dict(extra)
+            headers["Cache-Control"] = "no-cache" if no_cache else "max-age=3600"
+            if rel == "sw.js":
+                headers["Service-Worker-Allowed"] = "/"
+            return self._send(200, target.read_bytes(), ctype, headers, head)
+
+        def _manifest(self, head, extra):
+            manifest = {
+                "name": "Dispatch",
+                "short_name": "Dispatch",
+                "description": "Dispatch: the notes folder and Claude Code output, read-only.",
+                "id": "/",
+                "start_url": f"/?token={quote(token)}",
+                "scope": "/",
+                "display": "standalone",
+                "orientation": "portrait",
+                "background_color": "#0d1117",
+                "theme_color": "#0d1117",
+                "icons": [
+                    {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                    {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                    {"src": "/static/icons/apple-touch-icon.png", "sizes": "180x180", "type": "image/png"},
+                ],
+            }
+            headers = {**extra, "Cache-Control": "no-cache"}
+            return self._send(200, json.dumps(manifest), "application/manifest+json", headers, head)
+
+        def _raw(self, rel, download, head, extra):
+            target = files.resolve(rel)
+            if not target.is_file():
+                return self._json(404, {"error": "not found"}, head=head)
+            kind = files.kind_of(target)
+            ctype = files.content_type(target, kind)
+            headers = dict(extra)
+            headers["Cache-Control"] = "no-cache"
+            headers["Content-Security-Policy"] = CSP_HTML if kind == "html" else CSP_OTHER
+            disposition = "attachment" if download or kind == "binary" else "inline"
+            headers["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(target.name)}"
+            size = target.stat().st_size
+            if head:
+                self.send_response(200)
+                for k, v in BASE_HEADERS.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(size))
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                return None
+            with open(target, "rb") as f:
+                body = f.read()
+            return self._send(200, body, ctype, headers)
+
+        def _voice_events(self, extra):
+            """Server-sent events: the voice agent's transcription (what is being dictated), and nothing else from it.
+            Ends when the voice agent's stream does (the browser reconnects), after an {"event": "offline"}."""
+            self.send_response(200)
+            for k, v in BASE_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            for k, v in extra.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.close_connection = True
+            try:
+                for ev in voice_control.transcripts():
+                    chunk = ": keepalive\n\n" if ev is None else f"data: {json.dumps(ev)}\n\n"
+                    self.wfile.write(chunk.encode("utf-8"))
+                    self.wfile.flush()
+            except OSError:
+                pass  # the viewer went away
+
+        def _session(self, sid, head, extra):
+            found = agent_view.session(sid)
+            if found is None:
+                return self._json(404, {"error": "not found"}, head=head)
+            etag, body = found
+            headers = {**extra, "ETag": etag, "Cache-Control": "no-cache"}
+            if self.headers.get("If-None-Match") == etag:
+                return self._send(304, b"", headers=headers, head=head)
+            return self._json(200, body, head, headers)
+
+        # ---- verbs ----------------------------------------------------------------------------------------
+
+        def do_GET(self):
+            self._dispatch(head=False)
+
+        def do_HEAD(self):
+            self._dispatch(head=True)
+
+        def _refuse(self):
+            self._json(405, {"error": "read-only"})
+
+        def do_POST(self):
+            self._control()
+
+        def _control(self):
+            """POST /api/voice/...: the voice agent controls. Any other POST is refused, as before."""
+            url = urlsplit(self.path)
+            query = parse_qs(url.query, keep_blank_values=True)
+            path = url.path
+            if not path.startswith("/api/voice/"):
+                self.close_connection = True  # the body is not read, so the connection can't be reused
+                return self._refuse()
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._json(400, {"error": "bad Content-Length"})
+            if length > CONTROL_BODY_LIMIT:
+                self.close_connection = True
+                return self._json(413, {"error": "too large"})
+            raw = self.rfile.read(length) if length > 0 else b""
+
+            cookies = self._authorised(query)
+            if cookies is None:
+                return self._json(401, {"error": "not authorised"})
+            if self.headers.get(CONTROL_HEADER) != "1":
+                return self._json(403, {"error": f"{CONTROL_HEADER}: 1 header required"})
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                return self._json(400, {"error": "expected JSON"}, headers=cookies)
+
+            rest = path[len("/api/voice/"):]
+            if rest.startswith("service/"):
+                action = rest[len("service/"):]
+                if action not in voice_control.ACTIONS:
+                    return self._json(404, {"error": "not found"}, headers=cookies)
+                log.info("voice agent: %s requested from %s", action, self.client_address[0])
+                result = voice_control.service_action(action)
+                log.info("voice agent: %s %s (%s)", action, "done" if result["ok"] else "failed", result["output"])
+                return self._json(200 if result["ok"] else 500, result, headers=cookies)
+            if rest.startswith("endpoints/"):
+                eid = rest[len("endpoints/"):]
+                status, result = voice_control.endpoint_change(eid, body)
+                log.info("voice endpoint %s: %s -> %s", eid, json.dumps(body), status)
+                return self._json(status, result, headers=cookies)
+            return self._json(404, {"error": "not found"}, headers=cookies)
+
+        do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _refuse
+
+    return Handler
+
+
+UNAUTHORISED = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dispatch</title><body style="font-family:-apple-system,sans-serif;padding:24px;line-height:1.4">
+<h2>Not authorised</h2><p>Open the link that includes <code>?token=</code> once on this device. It is printed by
+<code>make notes-url</code> in the voice-agent project.</p></body>"""
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    tls = False
+
+
+def build(host: str, port: int, token: str, cert=None, key=None) -> Server:
+    server = Server((host, port), make_handler(token))
+    if cert and key:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.tls = True
+    return server

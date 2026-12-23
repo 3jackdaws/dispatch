@@ -1,0 +1,115 @@
+"""Voice settings from the web UI, commands while voice input is off, and the agents' transcripts.
+
+Run with `make test` (no models are loaded, nothing is played).
+"""
+import json
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+from voice_agent.config import Config
+from voice_agent.service import Bus, Service
+from voice_agent.web import check_voice
+
+
+class CheckVoiceTest(unittest.TestCase):
+    def test_keeps_only_given_keys_and_tidies_them(self):
+        voice, errors = check_voice({"enabled": 1, "submit_word": "  send   it ", "auto_submit": "3",
+                                     "wake_phrases": [{"phrase": " hey   dial ", "action": "TYPE"}, {"phrase": " "}]})
+        self.assertEqual(errors, [])
+        self.assertEqual(voice, {"enabled": True, "submit_word": "send it", "auto_submit": "3",
+                                 "wake_phrases": [{"phrase": "hey dial", "action": "type"}]})
+
+    def test_auto_submit(self):
+        for given, kept in [("off", "off"), ("Smart", "smart"), (0.5, "1.5"), ("90", "60"), (5, "5")]:
+            self.assertEqual(check_voice({"auto_submit": given}), ({"auto_submit": kept}, []))
+        self.assertTrue(check_voice({"auto_submit": "soon"})[1])
+
+    def test_refuses_bad_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            ok = {"phrase": "hey agent", "action": "agent:" + d}
+            self.assertEqual(check_voice({"wake_phrases": [ok]})[1], [])
+            for bad in [[{"phrase": "x", "action": "agent:/no/such/dir"}], [{"phrase": "x", "action": "run:ls"}],
+                        [ok, {**ok, "phrase": "HEY AGENT"}]]:
+                self.assertTrue(check_voice({"wake_phrases": bad})[1], bad)
+        for bad in [{"submit_word": " "}, {"submit_sound": "../../evil"}, {"terminal": "com.example.term"},
+                    {"agent_window": "long"}]:
+            self.assertTrue(check_voice(bad)[1], bad)
+        self.assertEqual(check_voice({"submit_sound": "none", "terminal": ""}), ({"submit_sound": "none", "terminal": None}, []))
+
+
+def fake_service(enabled=True):
+    """A Service without audio, TTS or models: only what settings, commands and transcripts use."""
+    tmp = tempfile.mkdtemp()
+    svc = Service.__new__(Service)
+    svc.config = Config(os.path.join(tmp, "config.json"))
+    svc.config.update({"voice": {"enabled": enabled}})
+    svc.bus = Bus()
+    # one running pipeline, for the first endpoint (Office): its commands are recorded
+    pipe = SimpleNamespace(cmds=SimpleNamespace(items=[], put=lambda c: pipe.cmds.items.append(c)))
+    svc.models, svc.pipes, svc.ep_voice = SimpleNamespace(), {"office": pipe}, {}
+    svc.pending, svc.transcripts, svc.agents = [], {}, {}
+    svc.subagents, svc.subagent_events = {}, {}
+    published = []
+    svc.bus.publish = lambda channel, ev: published.append(ev)
+    return svc, published
+
+
+class ServiceTest(unittest.TestCase):
+    def test_dictation_commands_are_ignored_while_voice_input_is_off(self):
+        svc, _ = fake_service(enabled=False)
+        self.assertFalse(svc.voice_command({"cmd": "press"}))
+        self.assertTrue(svc.voice_command({"cmd": "mute", "on": True}))
+        self.assertEqual(svc.pipes["office"].cmds.items, [{"cmd": "mute", "on": True}])
+
+    def test_wake_toggle_flips_and_saves_the_setting_and_tells_the_pages(self):
+        svc, published = fake_service()
+        wake = svc.config.get()["voice"]["wake"]
+        svc.voice_command({"cmd": "wake-toggle"})
+        self.assertEqual(svc.config.get()["voice"]["wake"], not wake)
+        with open(svc.config.path) as f:
+            self.assertEqual(json.load(f)["voice"]["wake"], not wake)
+        self.assertEqual(published[-1]["event"], "settings")
+        self.assertIn("settings", [c["cmd"] for c in svc.pipes["office"].cmds.items])
+
+    def test_agent_transcripts_are_reported_and_kept(self):
+        svc, published = fake_service()
+        with tempfile.TemporaryDirectory() as work:
+            svc.config.update({"voice": {"wake_phrases": [{"phrase": "hey agent", "action": "agent:" + work}]}})
+            polls = [(True, [{"role": "user", "text": "hi"}]), (False, [{"role": "assistant", "text": "hello"}]), None]
+            svc.transcripts = {work: SimpleNamespace(session="s1", file=None, poll=lambda: polls.pop(0))}
+            for _ in range(3):
+                svc.check_transcripts()
+            self.assertEqual([e["messages"] for e in published], [[{"role": "user", "text": "hi"}],
+                                                                  [{"role": "assistant", "text": "hello"}]])
+            self.assertEqual([m["text"] for m in svc.agents[work]["messages"]], ["hi", "hello"])
+            svc.config.update({"voice": {"wake_phrases": []}})
+            svc.check_transcripts()
+            self.assertEqual(svc.agents, {})
+
+    def test_subagents_are_published_when_their_list_changes(self):
+        svc, published = fake_service()
+        with tempfile.TemporaryDirectory() as work:
+            svc.config.update({"voice": {"wake_phrases": [{"phrase": "hey agent", "action": "agent:" + work}]}})
+            session = os.path.join(work, "s1.jsonl")
+            launch = {"type": "assistant", "timestamp": "2026-12-23T17:00:00.000Z", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "Agent", "input": {"description": "Look", "subagent_type": "Explore"}}]}}
+            with open(session, "w") as f:
+                f.write(json.dumps(launch) + "\n")
+            svc.transcripts = {work: SimpleNamespace(session="s1", file=session, poll=lambda: None)}
+            svc.check_transcripts()
+            svc.check_transcripts()  # nothing changed: no event
+            done = {"type": "user", "timestamp": "2026-12-23T17:00:09.000Z", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "Looked."}]}]}}
+            with open(session, "a") as f:
+                f.write(json.dumps(done) + "\n")
+            svc.check_transcripts()
+            events = [e for e in published if e["event"] == "subagents"]
+            self.assertEqual([[(r["description"], r["status"]) for r in e["subagents"]] for e in events],
+                             [[("Look", "running")], [("Look", "completed")]])
+            self.assertEqual(svc.subagent_events[work]["subagents"][0]["ended"], "2026-12-23T17:00:09.000Z")
+
+
+if __name__ == "__main__":
+    unittest.main()

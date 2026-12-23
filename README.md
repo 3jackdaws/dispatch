@@ -1,0 +1,281 @@
+# Dispatch (voice-agent)
+
+Dispatch is the name the user sees: the menu bar item, the web UI, the HUD, the microphone prompt and the notes viewer
+on the phone. The folder (`~/ai/voice-agent`), the Python package (`voice_agent`), the launchd labels
+(`local.voice-agent*`), the bundle ID (`com.ian.voice-agent`) and the app's path (`~/Applications/Voice Agent.app`)
+keep the old name on purpose. macOS ties the microphone and Accessibility grants to the bundle ID and path, and
+renaming either could silently lose them.
+
+A local service for one Mac (Apple Silicon, macOS) that does three things:
+
+- **Text to speech**: Kokoro-82M on MLX, played on the chosen output device.
+- **Voice input**: wake phrases, speech-to-text with NVIDIA Canary-Qwen 2.5B, and sending what's said to the app in
+  front, to a new Claude Code window, to a Claude Code session kept in `screen`, or to Home Assistant's Assist.
+- **Audio endpoints**: a microphone and a speaker each, chosen by name, watched, and reopened when they drop out.
+
+## Parts
+
+It is one app, `Voice Agent.app`, with two processes from the same executable, so Activity Monitor and the privacy
+prompts name the app rather than `python`:
+
+| Process | LaunchAgent | What it does |
+| --- | --- | --- |
+| Service (`Voice Agent --service`) | `local.voice-agent` | Speech models, TTS, voice input, the HTTP API and the web UI on 127.0.0.1:8881 |
+| UI (`Voice Agent`) | `local.voice-agent-ui` | Menu bar item, HUD and the web UI window. Loads no models; it only polls the service |
+| Notes viewer (`python -m voice_agent.notes_viewer`) | `local.notes-viewer` | Phone web app on port 8890. Its own process, run from `.venv`, not in the bundle |
+
+- **Restarts**: both app jobs start at login and restart after a crash (`KeepAlive` with `SuccessfulExit=false`). The
+  service's restart exits with status 75 and launchd starts it again. Quit in the menu bar unloads both jobs, so they
+  stay quit until the next login.
+- **Why two processes**: speech recognition held the GIL and froze the menu bar and HUD. The UI now polls `/status`
+  once a second from a worker thread, and counts the service as down only after 3 failed polls in a row.
+- **Windows**: the web UI is a WKWebView window opened from the menu bar. A second launch (from Finder, say) shows the
+  running window instead (single-instance lock `~/Library/Caches/com.ian.voice-agent/ui.lock`, then SIGUSR1). The app
+  has no Dock icon (`LSUIElement`).
+- **Build**: `app/build.sh` assembles `app/build/Voice Agent.app`. A small C host (`app/launcher.c`) loads
+  libpython from the bundle and runs `voice_agent/` and `menubar.py` in its own process. The stdlib and packages come
+  from `.venv` as copy-on-write clones. The code is copied in, so **rebuild after changing `voice_agent/` or
+  `menubar.py`**. The signature is ad hoc with the designated requirement set to the bundle ID, so the privacy grants
+  survive rebuilds.
+- **Permissions** (System Settings > Privacy & Security, each granted to "Voice Agent"): Microphone; Automation for
+  System Events and Terminal (typing into the app in front, and `claude:` windows); Accessibility (typed dictation).
+
+## Install and operate
+
+Needs macOS on Apple Silicon, a Python 3.12 venv at `.venv` with the speech packages, the Xcode command line tools
+(`clang`, `sips`, `iconutil`) and GNU `screen` for `agent:` phrases. There is no requirements file yet. The models are
+loaded through the Hugging Face cache (`~/.cache/huggingface`) and are not in the repo.
+
+```sh
+make app          # build, install to ~/Applications and load both LaunchAgents (also: make install)
+make status       # launchctl state of both jobs, and /health
+make restart      # restart the service (launchd starts it again)
+make logs         # tail the service log
+make uninstall    # unload both LaunchAgents (the app and the plists stay)
+make test         # the unit tests
+```
+
+Logs are in `~/Library/Logs/`: `voice-agent.log` (the service, 5 MB, 4 kept), `voice-agent-ui.log` (the UI and HUD) and `*.stderr.log` (crash output that never reached those). The env vars
+`VOICE_AGENT_LOG`, `VOICE_AGENT_UI_LOG` and `VOICE_AGENT_UI_LOCK` point a test instance at its own files.
+
+The **menu bar** icon shows the state: 🎙 listening, 🔊 speaking, 💤 idle, ⏳ loading the models, 🔇 voice input off or
+mic muted, ⚠️ a device missing or reconnecting (the menu says which), ⭕ the service is not running. The menu has the
+state, the current input and output, Mute mic, Voice input, Input and Output device (System default, then each
+device), Stop speaking, Start or Restart service, Open web UI, Open log and Quit Dispatch.
+
+The **web UI** is at http://127.0.0.1:8881/, in four tabs: Voice input, Agent, Audio and Activity (status, devices,
+the mic test, restart buttons, recent events and log). Light, dark or Auto (follows macOS).
+
+## Voice input
+
+Each enabled endpoint listens on its own microphone for the wake phrases. A phrase counts near the start of what is
+said, including inside a long run of speech (a TV, say). A phrase in the middle of a sentence does not wake the
+endpoint. Each wake phrase has an action:
+
+| Action | What happens |
+| --- | --- |
+| `type` | Dictation is typed into the app in front, and follows the speaker |
+| `claude:<dir>` | A new Claude Code window opens in `<dir>` (Terminal or iTerm) |
+| `agent:<dir>` | The prompt goes to a Claude Code session in a detached `screen` named `dial-<name>-<hash>` (`screen -r` to watch it). Nothing has to be in front. `agent_window` (minutes, default 30) is how long an agent keeps its context between wakes |
+| `home` | What's said goes to Home Assistant's Assist, at `VOICE_AGENT_HOME_URL` (default `http://tiamat.local:8123`). The reply is spoken on the endpoint's speaker. The token is read from `~/.config/ha/token.txt` on each request |
+
+Dictation is sent by the submit word (`submit` by default), or by itself after a pause when `auto_submit` is `smart`
+(about 2 s after a finished sentence, 8 s after one that trails off), a number of seconds, or `off`.
+
+While dictating to an agent, the **HUD** shows the conversation in a click-through panel at the top right of the screen:
+your prompt as you say it, then the replies. It stays while a reply is read (4 s plus 40 ms a character, at most 30 s)
+and while the agent is thinking (up to 10 min). Its Done button hides it. `hud.enabled` and `hud.height` (% of the
+screen, 20 to 100) set it.
+
+## Audio endpoints and devices
+
+An endpoint is a microphone, a speaker and the permissions it has. Several can run at once. Each one listens on its own
+microphone and answers on its own speaker, and the speech models are loaded once and shared.
+
+- **Permissions** are capability flags, checked in `voice_agent/endpoints.py` before anything runs: `agent` (Claude
+  Code sessions), `terminal` (`claude:` windows), `type` (typing into the app in front, and the dial's typing) and
+  `home` (Home Assistant). A refused request runs nothing. The refusal is spoken once on that endpoint and logged as a
+  `refused` event.
+- **Presets**: Private (all four) and Public (`home` only). An endpoint created through the API with no preset or
+  permissions is Public.
+- **Devices are chosen by name** and saved by name. Nothing falls back silently. If the chosen microphone or speaker is
+  missing, the state says `"<name> not connected"`, the microphone is retried every 2 s, and speech to a missing speaker
+  fails with HTTP 500. It is never sent to another device. **System default** is an explicit choice
+  (`"input": "System default"`).
+- **Reopening**: the input is reopened when its device disappears or changes ID, when no audio arrives for 2 s, when the
+  stream stops, or after 3 callback errors within 5 s. Devices are read every 2 s from CoreAudio (`devices.py`).
+- **Output** is opened for each speech job and closed after 2 s idle. Chimes play through sounddevice on the same
+  output. afplay is not used, because it follows the system default.
+- **Same device for input and output** (a speakerphone): each is found by name and side. Opening a Bluetooth headset's
+  output can drop its mic, and the watchdog reopens the input. If that happens often, use System default or the Mac's
+  speakers for output.
+- **Replies** (speech, refusals, Home Assistant's answer, the submit chime) play on the endpoint that heard the request.
+  Speech without an endpoint plays on the first one, or on `"endpoint": "<name or id>"` if given.
+- **Migration**: a settings file from before endpoints (a top-level `input` and `output`) becomes the endpoint Office,
+  with every permission.
+
+## Config
+
+`~/.config/voice-agent/config.json` (or `VOICE_AGENT_CONFIG`). The service rewrites it on every change, so edit it only
+while the service is stopped. Voice settings are normally changed in the web UI or with `POST /v1/voice/settings`, and
+apply without reloading the models.
+
+```json
+{
+  "endpoints": [
+    {"id": "office", "name": "Office", "enabled": true, "input": "EMEET OfficeCore M0 Plus",
+     "output": "EMEET OfficeCore M0 Plus",
+     "permissions": {"agent": true, "terminal": true, "type": true, "home": true}, "wake_phrases": null}
+  ],
+  "muted": false,
+  "tts": {"voice": "bm_george", "speed": 1.1},
+  "voice": {"enabled": true, "wake": true,
+            "wake_phrases": [{"phrase": "Input", "action": "type"},
+                             {"phrase": "Computer", "action": "agent:~/notes"}],
+            "submit_word": "submit", "auto_submit": "smart", "agent_window": 30,
+            "submit_sound": "Blow", "on_wake": "speak --stop", "terminal": null},
+  "hud": {"enabled": true, "height": 50}
+}
+```
+
+- `terminal` is a terminal app's bundle ID (`com.apple.Terminal` or `com.googlecode.iterm2`), or null for the default.
+- `on_wake` is a command run when a wake phrase is heard. The default cuts off speech.
+- `wake_phrases[].action` is one of the actions above. `wake_phrases` on an endpoint (null means all) limits which phrases it hears.
+
+## API
+
+The service listens on 127.0.0.1:8881 (`VOICE_AGENT_HOST` and `VOICE_AGENT_PORT` change it) and has no login, so
+only local processes can reach it. Errors are 400 with `errors` or `error`, 404 for an unknown id, 503 when the speech
+model failed to load.
+
+Speech (the Kokoro routes, unchanged from the earlier service):
+
+- `POST /v1/audio/play` `{input, voice?, speed?, wait?=true, endpoint?}`: synthesise and play. Returns
+  `{status: "done"}`, or `"queued"` with `wait: false`.
+- `POST /v1/audio/speech` `{input, voice?, speed?, response_format: pcm|wav}`: returns the audio and plays nothing.
+- `POST /v1/audio/stop`, `POST /v1/audio/chime` `{sound}`, `GET /v1/audio/voices`, `GET /health`.
+
+Status and control:
+
+- `GET /status` (everything), `GET /v1/devices`, `GET /v1/log?lines=N`, `GET /v1/audio/level?endpoint=` (the mic test).
+- `POST /v1/config` `{input?, output?, muted?, tts?, hud?}`: input and output change the first endpoint's devices.
+- `POST /v1/audio/restart` (reopens all streams), `POST /v1/service/restart` (the service exits; launchd starts it).
+- `GET /v1/endpoints`, `POST /v1/endpoints` `{name, input?, output?, enabled?, preset? | permissions?, wake_phrases?}`
+  (201), `POST /v1/endpoints/<id>` (permissions are merged), `DELETE /v1/endpoints/<id>` (the last one can't go).
+
+Voice:
+
+- `GET` and `POST /v1/voice/settings` `{voice: {...}}`: checked before saving, 400 with `errors` if a value is bad.
+- `POST /v1/voice/command` `{cmd}`: `toggle`, `listen`, `sleep`, `press`, `release`, `submit`, `cancel`, `wake`,
+  `wake-toggle`, `auto-submit`, `sound`, `on-wake`, and `mute` with `on`. While voice input is off, dictation commands
+  return `{ok: false, ignored}`.
+- `GET /v1/agents` (each agent's directory, screen name and messages), `GET /v1/subagents` (the Agent tool's runs in
+  each agent's session).
+- `POST /v1/choose-folder`, `POST /v1/open-settings` `{what: microphone|accessibility}`: for the web UI.
+- `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `blocked`,
+  `error`, `refused`, `home`, `agent-transcript`, `subagents`, `settings`). `GET /v1/events` adds the `audio` events.
+- `GET /`, `GET /ui`, `GET /hud`, `GET /static/<file>`.
+
+`POST /v1/debug/event` exists only when `VOICE_AGENT_DEBUG=1`.
+
+## Notes viewer (Dispatch notes app)
+
+A read-only web app for the notes folder (`/Users/ian/notes`, `NOTES_VIEWER_ROOT`) and for the Claude Code sessions in
+it (`~/.claude/projects/-Users-ian-notes`, `NOTES_VIEWER_PROJECTS`), for the phone. Code is in
+`voice_agent/notes_viewer/`. It listens on port 8890 on all interfaces (`NOTES_VIEWER_HOST`, `NOTES_VIEWER_PORT`) and
+starts at login (`make notes-install`). It is separate from `make app`.
+
+- **Files**: folders and files, newest first, dotfiles hidden. Markdown renders with tables, task lists and code
+  highlighting. HTML opens full screen, images and PDFs display, and other text shows as plain text. Each file has Raw
+  and Download.
+- **Agent**: the sessions for the notes folder, newest first. "Open the current session" goes to the one touched in the
+  last hour. Prompts and replies are shown, tool calls are counted, and an open conversation refreshes every few seconds
+  (ETag). The top of a conversation shows the voice service's live transcription ("Voice agent offline" if it does not
+  answer). The bottom lists the session's sub-agents with their status and reports.
+- **Voice**: Start, Restart and Stop (Stop asks first) run launchctl on `local.voice-agent`. Each endpoint has a Muted
+  switch (its `enabled` flag, which the endpoint also announces on its speaker), and microphone and speaker pickers. With
+  the service down, these show the saved settings and are disabled.
+
+**Getting in:** `make notes-url` prints the URL with the token, for the LAN address and for
+`<LocalHostName>.local`. Open it once on the phone. That sets a long-lived HttpOnly cookie. To install it to the home
+screen (Safari: Share > Add to Home Screen), do so from the URL that includes `?token=`. HTTPS is not set up, so the
+service worker does not register over plain http, and the app is not cached offline. The home-screen icon and standalone
+window still work. To enable https, set `NOTES_VIEWER_TLS_CERT` and `NOTES_VIEWER_TLS_KEY` in
+`launchd/local.notes-viewer.plist`. The phone must trust that certificate.
+
+**Security:**
+
+- The token is `notes-viewer.token` (gitignored, created with mode 600 on first run; `NOTES_VIEWER_TOKEN_FILE` moves it).
+  It is compared in constant time and accepted as `?token=` or as the cookie `nv_auth`. Anyone with it can read the
+  notes folder.
+- The notes are read-only: GET and HEAD only. The one exception is POST on `/api/voice/...`, the voice controls, which
+  also require the header `X-Notes-Viewer: 1`. A cross-site form cannot send that header, and a cross-site fetch would
+  need a CORS preflight this server never answers.
+- The voice controls are an allowlist: `service/start|stop|restart`, and `endpoints/<id>` with only `enabled`, `input`
+  and `output` (the id must be a slug). The voice service's own paths are never passed through. The GETs are
+  `/api/voice/status` and `/api/voice/events` (transcript events only).
+- Paths are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is refused.
+- HTML files in the notes folder run as scripts on the viewer's origin, which is deliberate because the agent writes
+  HTML. Such a script can make the same requests as the app, including the voice controls. Keep untrusted HTML out of
+  the folder.
+- Do not forward port 8890 on the router.
+
+**Operate:** `make notes-status`, `make notes-restart`, `make notes-logs` (`~/Library/Logs/notes-viewer.log`, crash
+output in `notes-viewer.stderr.log`), `make notes-uninstall`, `make notes-icons` (regenerates the PNG icons).
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `voice_agent/app.py`, `__main__.py` | entry point (`python -m voice_agent`): logging, service, HTTP server |
+| `voice_agent/service.py` | wires the audio engine, TTS and each endpoint's voice input together; the event bus |
+| `voice_agent/audio.py`, `devices.py` | the audio engine (watchdog, reopening, output, chimes); device list and IDs from CoreAudio |
+| `voice_agent/endpoints.py` | endpoints: permissions, presets, and the check every action goes through |
+| `voice_agent/config.py` | settings in `~/.config/voice-agent/config.json`, and the migration from before endpoints |
+| `voice_agent/tts.py` | Kokoro generation and playback |
+| `voice_agent/web.py` | the HTTP API and server-sent events |
+| `voice_agent/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
+| `voice_agent/home.py` | Home Assistant's Assist for `home` wake phrases |
+| `voice_agent/log.py` | the service log (rotated) and the recent lines for the UI |
+| `voice_agent/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
+| `voice_agent/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
+| `voice_agent/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `agent_view.py`, `voice_control.py`, `static/` |
+| `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
+| `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
+| `launchd/` | the three LaunchAgents (`make app` and `make notes-install` copy them to `~/Library/LaunchAgents`) |
+| `tests/` | the unit tests (`test_*.py`) and the by-hand scripts (below) |
+| `cutover/` | the scripts and copies from the migration from knob-thing. Historical; not needed to run the app |
+
+`backup/` holds old copies from earlier changes. It is about 1.8 GB and is gitignored, so it is not in the repo.
+
+## Tests
+
+`make test` runs the unit tests (`test_*.py`, 94 tests): endpoint migration, permissions and refusals, shared devices
+(with fake streams), Home Assistant (against a local fake server), the settings and commands, the notes viewer, the
+sub-agent reader and wake-phrase matching. No models load and no audio device opens.
+
+By hand, from `.venv/bin/python`:
+
+- `tests/device_test.py` and `tests/tts_start_test.py`: checks that open no real device (the second uses fake streams).
+- `tests/pipeline_file_test.py WAV [--expect-send PATH | --expect-none]`: runs the real wake and dictation pipeline on
+  a 16 kHz WAV in place of the microphone. The Claude Code session is replaced by a recorder, so nothing is typed and no
+  session starts. `VOICE_AGENT_TEST_DIR` sets its scratch folder.
+
+To run the service without touching the devices: `KOKORO_MUTE=1` (speech is simulated), `VOICE_AGENT_NO_VOICE=1` (no
+voice input), `VOICE_AGENT_CONFIG=<file>` (separate settings), `VOICE_AGENT_PORT=<port>`, and
+`VOICE_AGENT_INPUT_FILE=<wav>` (voice input from a file). To write speech to a file:
+`curl -X POST localhost:8881/v1/audio/speech -d '{"input":"...","response_format":"wav"}' -o out.wav`.
+
+## Troubleshooting
+
+- **"speaker: ... not connected"**: the output device is missing. Connect it, or choose another output on purpose.
+- **"microphone: ... not connected"**: the same for the input. The engine keeps retrying.
+- **No sound from the mic**: macOS denied microphone access. Allow "Voice Agent" under Privacy & Security > Microphone,
+  then `make restart`. Until the first prompt is answered, `/status` and the web UI wait on the audio open.
+- **Typed dictation does nothing**: give "Voice Agent" Accessibility (and Automation for System Events). The start-up log
+  line says `microphone=... accessibility=...`.
+- **The app is not running**: check `make status` and the `*.stderr.log` files. Quit from the menu bar stays quit until
+  login. `make app` or `launchctl bootstrap` starts it again.
+- **Start-up is slow**: Canary takes about 30 s to load. Speech works once Kokoro is ready, a few seconds in.
+- **The HUD does not show**: check `voice-agent-ui.log` for `HUD: panel made` and `HUD: page says show=`. The HUD reads
+  the service's events, so the service must be up. `/hud` in a browser shows the page itself.

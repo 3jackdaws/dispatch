@@ -1,0 +1,200 @@
+"""Where dictation goes: the app in front (AppTarget), a new Claude Code window (launch), or a Claude Code session kept
+running in screen (AgentTarget, agent.py). Moved from knob-thing unchanged except for the imports."""
+import queue
+import threading
+
+class AppTarget:
+    """Types into one app with CGEvents: the one in front when dictation started, or a new Claude Code window.
+    Nothing is typed while another app is in front. Needs Accessibility permission for the app that runs
+    this (the settings app, or your terminal)."""
+
+    def __init__(self, emit, terminal=None):
+        from . import keys as claude_dial
+        from . import launch
+        self.dial, self.launch, self.emit = claude_dial, launch, emit
+        self.terminal = terminal  # where claude: wake phrases open Claude Code; None: the system's default
+        self.app = None  # bundle ID of the app we type into
+        self.opening = None  # the osascript opening a Claude Code window, until the window is up
+        self.blocked = None
+
+    def aim(self, action):
+        """Type into the app the action names from now on: TYPE (or None) is the app in front, "claude:<dir>"
+        a new Claude Code window there. True if that's somewhere new, so what was dictated stays behind."""
+        if self.launch.is_launch(action or ""):
+            self.app = self.terminal or self.launch.system_terminal()
+            try:
+                self.opening = self.launch.open_session(self.launch.directory(action), self.app)
+            except OSError as e:
+                self.emit({"event": "error", "message": f"can't open a terminal: {e}"})
+                self.app = None
+            return True
+        app, self.opening = self.dial.frontmost_app(), None
+        new, self.app = app != self.app, app
+        return new
+
+    def ready(self):
+        if self.opening:
+            code = self.opening.poll()
+            if code is None:
+                return False  # the window isn't up yet: what's said meanwhile is typed once it is
+            if code:
+                error = self.opening.stderr.read().strip() if self.opening.stderr else code
+                self.emit({"event": "error", "message": f"can't open Claude Code: {error}"})
+                self.app = None
+            self.opening = None
+        app = self.dial.frontmost_app()
+        ok = self.app is not None and app == self.app
+        if not ok and app != self.blocked:
+            self.emit({"event": "blocked", "app": app, "name": self.dial.app_name(app) if app else None,
+                       "want": self.app, "want_name": self.dial.app_name(self.app) if self.app else None})
+        self.blocked = None if ok else app
+        return ok
+
+    def type_text(self, text):
+        self.dial.type_text(text)
+
+    def backspace(self, n):
+        for _ in range(n):
+            self.dial.press("backspace")
+
+    def enter(self):
+        self.dial.press("enter")
+
+
+class AgentTarget:
+    """Dictation for a Claude Code session in screen (agent.py): kept here as it's said (the app shows it), then
+    pasted into the session on submit. Sending can take seconds (starting Claude Code), so a thread does it."""
+
+    def __init__(self, agent, emit):
+        self.agent, self.emit, self.text = agent, emit, ""
+        self.jobs = queue.Queue()
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def ready(self):
+        return True
+
+    def type_text(self, s):
+        self.text += s
+
+    def backspace(self, n):
+        self.text = self.text[:len(self.text) - n]
+
+    def enter(self):
+        self.jobs.put(("send", self.text))
+        self.text = ""
+
+    def session(self, kind):
+        """"clear" the session's context, or start a "new" one."""
+        self.jobs.put((kind, None))
+        return True
+
+    def work(self):
+        while True:
+            kind, text = self.jobs.get()
+            try:
+                self.agent.send(text) if kind == "send" else getattr(self.agent, kind)()
+            except Exception as e:  # noqa: BLE001 -- report it and keep the thread for the next prompt
+                self.emit({"event": "error", "message": f"Claude Code agent: {e}"})
+                continue
+            self.emit({"event": "agent", "did": kind, "session": self.agent.name, "text": text})
+
+
+class AgentRegistry:
+    """The agent sessions dictation can go to: one AgentTarget per directory, shared by every endpoint, since a session
+    is one conversation however many endpoints talk to it."""
+
+    def __init__(self):
+        self.targets = {}  # directory -> AgentTarget, kept so each keeps its thread
+        self.lock = threading.Lock()
+
+    def get(self, path, window, emit):
+        from . import agent
+        with self.lock:
+            if path not in self.targets:
+                self.targets[path] = AgentTarget(agent.Agent(path, window), emit)
+            return self.targets[path]
+
+
+class HomeTarget:
+    """Dictation to Home Assistant (a home wake phrase): kept as it's said, sent on submit, and the reply is spoken on
+    the endpoint's speaker (say). ask(text) -> the reply (home.ask), in a thread: it can take a few seconds."""
+
+    def __init__(self, emit, say, ask):
+        self.emit, self.say, self.ask = emit, say, ask
+        self.text = ""
+        self.jobs = queue.Queue()
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def ready(self):
+        return True
+
+    def type_text(self, s):
+        self.text += s
+
+    def backspace(self, n):
+        self.text = self.text[:len(self.text) - n]
+
+    def enter(self):
+        self.jobs.put(self.text)
+        self.text = ""
+
+    def work(self):
+        while True:
+            text = self.jobs.get()
+            if not text.strip():
+                continue
+            try:
+                reply = self.ask(text)
+            except Exception as e:  # noqa: BLE001 -- report it and keep the thread for the next request
+                self.emit({"event": "error", "message": f"Home Assistant: {e}"})
+                reply = "I couldn't reach Home Assistant."
+            self.emit({"event": "home", "text": text, "reply": reply})
+            self.say(reply)
+
+
+class Targets:
+    """Where dictation goes, as the wake phrase's action says: an app (AppTarget), an agent session, or Home Assistant."""
+
+    def __init__(self, emit, terminal=None, agent_window=30 * 60, registry=None, home=None):
+        from . import agent
+        from ..home import ask
+        self.agent, self.emit, self.window = agent, emit, agent_window
+        self.app = AppTarget(emit, terminal)
+        self.registry = registry or AgentRegistry()
+        self.home = home or HomeTarget(emit, lambda text: None, ask)
+        self.current = self.app
+
+    def aim(self, action):
+        if self.agent.is_agent(action or ""):
+            target = self.registry.get(self.agent.directory(action), self.window, self.emit)
+            new, self.current = self.current is not target, target
+            return new
+        if (action or "").strip().lower() == "home":
+            new, self.current = self.current is not self.home, self.home
+            return new
+        new = self.current is not self.app
+        self.current = self.app
+        return self.app.aim(action) or new
+
+    def agent_dir(self):
+        """The directory of the agent session dictation goes to, or None."""
+        target = getattr(self.current, "agent", None)
+        return target.path if target is not None else None
+
+    def session(self, kind):
+        """A session command: False if dictation isn't going to an agent, so it's only words."""
+        return hasattr(self.current, "session") and self.current.session(kind)
+
+    def ready(self):
+        return self.current.ready()
+
+    def type_text(self, s):
+        self.current.type_text(s)
+
+    def backspace(self, n):
+        self.current.backspace(n)
+
+    def enter(self):
+        self.current.enter()
+
+

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.notes-viewer</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/ian/ai/voice-agent/.venv/bin/python</string>
+		<string>-m</string>
+		<string>voice_agent.notes_viewer</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/ian/ai/voice-agent</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<!-- Read-only web app for the notes folder on the home LAN, port 8890 (see voice_agent/notes_viewer/README). -->
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<!-- The app's own log is ~/Library/Logs/notes-viewer.log (rotated by the app). This file catches crash output. -->
+	<key>StandardOutPath</key>
+	<string>/Users/ian/Library/Logs/notes-viewer.stderr.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/ian/Library/Logs/notes-viewer.stderr.log</string>
+</dict>
+</plist>

@@ -1,0 +1,35 @@
+/* An agent's conversation as chat bubbles (chat.js): the web UI's Agent panel and the HUD.
+   Uses the page's --accent, --bg, --panel, --line and --muted. */
+.conversation { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.conversation li { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; max-width: 85%; }
+.conversation li.user { align-self: flex-end; background: var(--accent); color: #fff; padding: 6px 10px; border-radius: 10px; }
+.conversation li.assistant { align-self: flex-start; background: var(--bg); padding: 6px 10px; border-radius: 10px; white-space: normal; }
+/* Claude's replies, from Markdown */
+.conversation li.assistant > :first-child { margin-top: 0; }
+.conversation li.assistant > :last-child { margin-bottom: 0; }
+.conversation li.assistant :is(p, ul, ol, pre, blockquote, table) { margin: 6px 0; }
+.conversation li.assistant :is(p, li, td, th) { white-space: pre-wrap; }
+.conversation li.assistant :is(h1, h2, h3, h4, h5, h6) { margin: 10px 0 4px; font-size: 13px; }
+.conversation li.assistant h1 { font-size: 16px; }
+.conversation li.assistant h2 { font-size: 14px; }
+.conversation li.assistant :is(ul, ol) { padding-left: 20px; }
+.conversation li.assistant li { margin: 2px 0; }
+.conversation li.assistant code { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px;
+  background: var(--panel); padding: 1px 4px; border-radius: 4px; }
+.conversation li.assistant pre { background: var(--panel); padding: 8px 10px; border-radius: 6px; overflow-x: auto; }
+.conversation li.assistant pre code { padding: 0; background: none; white-space: pre; }
+.conversation li.assistant blockquote { margin-left: 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.conversation li.assistant hr { border: 0; border-top: 1px solid var(--line); }
+.conversation li.assistant table { border-collapse: collapse; }
+.conversation li.assistant :is(th, td) { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
+.conversation li.assistant a { color: var(--accent); }
+.conversation li.tool { align-self: flex-start; color: var(--muted); font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
+.conversation li.command { align-self: center; color: var(--muted); font-size: 11px; }
+.conversation li.empty { align-self: center; color: var(--muted); }
+/* the agent is working: three dots in a reply bubble */
+.conversation li.thinking { display: flex; gap: 4px; padding: 10px 12px; }
+.conversation li.thinking span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted);
+  animation: thinking 1.2s ease-in-out infinite; }
+.conversation li.thinking span:nth-child(2) { animation-delay: 0.2s; }
+.conversation li.thinking span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes thinking { 0%, 60%, 100% { opacity: 0.3; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }

@@ -1,0 +1,36 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Build output (make app)
+app/build/
+
+# Old copies and cutover snapshots (about 1.8 GB; not part of the project)
+backup/
+
+# Logs and crash output
+*.log
+*.stderr.log
+
+# Model caches and weights (Kokoro and Canary come from the Hugging Face cache)
+.cache/
+huggingface/
+*.safetensors
+*.onnx
+*.gguf
+*.pt
+*.pth
+
+# Secrets and tokens (notes-viewer.token, Home Assistant, keys)
+*.token
+*.secret
+*.key
+*.pem
+*.p12
+.env
+.env.*
+
+# macOS
+.DS_Store
+._*

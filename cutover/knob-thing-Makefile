@@ -1,0 +1,88 @@
+# Detects the platform: macOS gets the app (below); Linux gets the separate version in linux/ (linux/linux.mk).
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Linux)
+include linux/linux.mk
+else
+# Homebrew python: Apple's /usr/bin/python3 has library validation and won't load the vendor dylib
+PYTHON ?= /opt/homebrew/bin/python3
+# Ulanzi Studio installer to extract the dylib from; downloaded from PKG_URL if not present.
+# The dylib inside is universal (arm64 + x86_64), so the Apple build works for Intel too.
+PKG ?= $(firstword $(wildcard Mac_*_Ulanzi_Studio_*.pkg))
+PKG_URL ?= https://www.ulanzistudio.com/deck/download/mac
+APP_LIB = /Applications/Ulanzi Studio.app/Contents/Frameworks/Ulanzi_Studio.dylib
+PKG_LIB = Ulanzi_Studio.pkg/Payload/Ulanzi Studio.app/Contents/Frameworks/Ulanzi_Studio.dylib
+
+.PHONY: tui claude app dist install info listen check lib test test-hw test-app linux-test
+
+tui: check
+	@$(PYTHON) scripts/dial_tui.py
+
+claude: check
+	@$(PYTHON) scripts/claude_dial.py
+
+# Settings app (Electron): layers + keybindings, runs scripts/dial_daemon.py
+app: check app/node_modules
+	@cd app && PYTHON=$(PYTHON) npm start --silent
+
+# Standalone "Ulanzi Dial.app" in dist/: the Python scripts and the SDK (if extracted to lib/) are copied
+# in; it runs them with $(PYTHON). Voice input is the voice-agent service (~/ai/voice-agent). Ad-hoc signed, so after
+# each rebuild macOS asks for Accessibility permission again.
+BUNDLE_ID = com.jackdaws.ulanzi-dial
+DIST_APP = dist/Ulanzi Dial-darwin-$(shell uname -m)/Ulanzi Dial.app
+dist: app/node_modules
+	@cd app && ./node_modules/.bin/electron-packager . --overwrite --quiet --out=../dist \
+		--app-bundle-id=$(BUNDLE_ID) --ignore='^/test'
+	@res="$(DIST_APP)/Contents/Resources" && mkdir -p "$$res/scripts" \
+		&& cp scripts/*.py "$$res/scripts/" \
+		&& if [ -f lib/Ulanzi_Studio.dylib ]; then mkdir -p "$$res/lib" && cp lib/Ulanzi_Studio.dylib "$$res/lib/"; fi \
+		&& printf '{"python": "%s", "repo": "%s", "bundleId": "%s"}\n' "$(PYTHON)" "$(CURDIR)" "$(BUNDLE_ID)" > "$$res/build.json"
+	@codesign --force --deep --sign - "$(DIST_APP)" 2>/dev/null && echo "built $(DIST_APP)"
+
+# Build, then copy to /Applications and open it
+install: dist
+	@rm -rf "/Applications/Ulanzi Dial.app" && ditto "$(DIST_APP)" "/Applications/Ulanzi Dial.app" \
+		&& open "/Applications/Ulanzi Dial.app" && echo "installed /Applications/Ulanzi Dial.app"
+
+app/node_modules: app/package.json
+	@cd app && npm install --silent && touch node_modules
+
+info: check
+	@$(PYTHON) scripts/ulanzi.py info
+
+listen: check
+	@$(PYTHON) scripts/ulanzi.py listen
+
+# Unit tests; no dial needed (hardware tests are skipped)
+test:
+	@$(PYTHON) -m unittest discover -s tests -t . -v
+
+# Also run the tests against a connected dial (restores any setting it changes)
+test-hw: check
+	@ULANZI_HW=1 $(PYTHON) -m unittest discover -s tests -t . -v
+
+# Settings app tests, no dial needed: logic unit tests (node --test), then an end-to-end
+# smoke test of the real window against tests/fake_daemon.py
+test-app: app/node_modules
+	@cd app && node --test test/*.test.js && PYTHON=$(PYTHON) ./node_modules/.bin/electron test/smoke.js
+
+# Pull Ulanzi_Studio.dylib out of the official installer without installing it.
+# Uses a local .pkg (PKG=...) if there is one, otherwise downloads it (~280 MB, deleted afterwards).
+lib:
+	@tmp=$$(mktemp -d) && pkg="$(PKG)" \
+		&& if [ -z "$$pkg" ]; then echo "downloading Ulanzi Studio from $(PKG_URL)"; \
+			pkg="$$tmp/UlanziStudio.pkg"; curl -fL --progress-bar -o "$$pkg" "$(PKG_URL)"; fi \
+		&& pkgutil --expand-full "$$pkg" "$$tmp/x" && mkdir -p lib && cp "$$tmp/x/$(PKG_LIB)" lib/; \
+		rc=$$?; rm -rf "$$tmp"; test $$rc -eq 0 && echo "extracted lib/Ulanzi_Studio.dylib"; exit $$rc
+
+# Ulanzi Studio holds the dial connection; warn if it's running
+check:
+	@test -f lib/Ulanzi_Studio.dylib -o -f "$(APP_LIB)" -o -n "$$ULANZI_LIB" || { echo "no Ulanzi_Studio.dylib: run 'make lib' or install Ulanzi Studio"; exit 1; }
+	@! pgrep -xq UlanziDeck || echo "warning: Ulanzi Studio is running, quit it first"
+endif
+
+# The Linux version's tests (linux/), in a Linux container: privileged, so key sending is tested through
+# the container's /dev/uinput
+.PHONY: linux-test
+linux-test:
+	@docker run --rm --privileged -e PYTHONDONTWRITEBYTECODE=1 -v "$(CURDIR)/linux":/src:ro -w /src \
+		python:3.12-slim python -m unittest discover -s tests -t . -v

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dispatch">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="description" content="Dispatch: the notes folder and Claude Code output, read-only.">
+<title>Dispatch</title>
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/vendor/hl-light.css" media="(prefers-color-scheme: light)">
+<link rel="stylesheet" href="/static/vendor/hl-dark.css" media="(prefers-color-scheme: dark)">
+</head>
+<body>
+<header class="topbar">
+  <button id="back" class="icon-btn" aria-label="Back" hidden>&#8249;</button>
+  <h1 id="title">Dispatch</h1>
+  <div id="actions" class="actions"></div>
+</header>
+<main id="app" class="app" aria-live="polite">
+  <p class="muted pad">Loading&hellip;</p>
+</main>
+<nav class="tabbar" aria-label="Sections">
+  <a href="#/files" data-tab="files">Files</a>
+  <a href="#/agent" data-tab="agent">Agent</a>
+  <a href="#/voice" data-tab="voice">Voice</a>
+</nav>
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
+<script src="/static/vendor/highlight.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

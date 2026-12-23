@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dispatch</title>
+<link rel="stylesheet" href="/static/chat.css">
+<script>try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --panel:#eef0f4; --ink:#1d2330; --muted:#667085; --line:#e3e6ec; --ok:#117a3d; --warn:#b15a00; --bad:#b42318; --accent:#2b5bd7; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg:#15171c; --card:#1e2128; --panel:#2a2e37; --ink:#e7eaf0; --muted:#9aa3b2; --line:#2e333d; --ok:#4cc38a; --warn:#f0a040; --bad:#ff7a6b; --accent:#7aa2ff; }
+  }
+  :root[data-theme="dark"] { --bg:#15171c; --card:#1e2128; --panel:#2a2e37; --ink:#e7eaf0; --muted:#9aa3b2; --line:#2e333d; --ok:#4cc38a; --warn:#f0a040; --bad:#ff7a6b; --accent:#7aa2ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display:flex; align-items:center; gap:6px 12px; padding:8px 16px 0; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:1; flex-wrap:wrap; }
+  header > button { margin:0; padding:4px 10px; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--muted); display:inline-block; }
+  .dot.ok { background:var(--ok); } .dot.warn { background:var(--warn); } .dot.bad { background:var(--bad); }
+  main { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:14px; padding:14px 16px 40px; max-width:1200px; margin:0 auto; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; min-width:0; }
+  section h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; font-weight:600; }
+  section h3 { font-size:13px; margin:0 0 8px; font-weight:600; }
+  .kv { display:grid; grid-template-columns: 110px 1fr; gap:4px 10px; margin:0 0 8px; }
+  .kv div:nth-child(odd) { color:var(--muted); }
+  .wide { grid-column: 1 / -1; }
+  button { font:inherit; padding:6px 12px; border-radius:7px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; margin:0 6px 6px 0; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--bad); }
+  button.on { background:var(--bad); border-color:var(--bad); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  button.small { padding:3px 8px; margin:0; }
+  select, input[type=text], input[type=number] { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); max-width:100%; }
+  label { display:block; color:var(--muted); font-size:12px; margin:8px 0 3px; }
+  label.check { display:inline-flex; gap:6px; align-items:center; color:var(--ink); font-size:14px; margin:0; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .spacer { flex:1; }
+  .meter { height:14px; background:var(--bg); border:1px solid var(--line); border-radius:7px; overflow:hidden; margin:6px 0; }
+  .meter > div { height:100%; width:0; background:var(--ok); transition:width .15s linear; }
+  pre { margin:0; max-height:260px; overflow:auto; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px; font:12px/1.4 ui-monospace, Menlo, monospace; white-space:pre-wrap; word-break:break-word; }
+  .msg { color:var(--muted); font-size:12px; min-height:1em; }
+  .err { color:var(--bad); }
+  .pill { display:inline-block; padding:2px 9px; border-radius:10px; font-size:12px; background:var(--panel); color:var(--muted); }
+  .pill.ok { background:color-mix(in srgb, var(--ok) 20%, transparent); color:var(--ok); }
+  .pill.bad { background:color-mix(in srgb, var(--bad) 20%, transparent); color:var(--bad); }
+  .bar { width:180px; height:6px; border-radius:3px; background:var(--line); overflow:hidden; }
+  .bar[hidden] { display:none; }
+  .bar > div { height:100%; width:0; background:var(--accent); border-radius:3px; }
+  .bar.unknown > div { width:30%; animation:sweep 1.4s ease-in-out infinite alternate; }
+  @keyframes sweep { from { margin-left:0; } to { margin-left:70%; } }
+  #vText { margin:10px 0 0; color:var(--muted); font-size:13px; }
+  #vText.live { color:var(--ink); }
+  #vText .partial { color:var(--muted); }
+  #liveBubble .partial { opacity:0.7; }
+  .warnbox { margin-top:10px; padding:8px 10px; border-radius:7px; background:color-mix(in srgb, var(--bad) 12%, transparent); color:var(--bad); font-size:13px; }
+  .warnbox button { margin:0 0 0 8px; }
+  .group { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+  .fields { display:grid; grid-template-columns: 130px minmax(0, auto); gap:8px 12px; align-items:center; justify-content:start; }
+  .fields > label:not(.check) { margin:0; font-size:13px; }
+  #settings:not(.on) .dim { opacity:.5; }
+  #wake { border-collapse:separate; border-spacing:0 6px; margin:4px 0 8px; }
+  #wake td { padding:0 8px 0 0; }
+  #wake input.phrase { width:150px; }
+  #wake input.dir { width:190px; }
+  #wake.off input.phrase { color:var(--muted); }
+  .tablewrap { overflow-x:auto; }
+  #endpoints { border-collapse:collapse; width:100%; margin:6px 0 4px; }
+  #endpoints td { padding:7px 10px 7px 0; border-top:1px solid var(--line); vertical-align:middle; }
+  #endpoints tr.dim { opacity:.55; }
+  #endpoints td.empty { color:var(--muted); }
+  :root { color-scheme: light dark; } :root[data-theme="light"] { color-scheme: light; } :root[data-theme="dark"] { color-scheme: dark; }
+  nav { display:flex; gap:2px; width:100%; margin:0 0 -1px; overflow-x:auto; }
+  nav button { margin:0; border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); padding:8px 14px; }
+  nav button:hover { color:var(--ink); }
+  nav button[aria-selected="true"] { color:var(--ink); border-bottom-color:var(--accent); font-weight:600; }
+  #theme { margin:0; }
+  #agentLog { overflow-y:auto; padding:4px 2px; min-height:0; }
+  /* the Agent tab fills the window below the header: the page doesn't scroll, the conversation and sub-agents do */
+  body[data-tab="agent"] { height:100vh; height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+  body[data-tab="agent"] main { flex:1; min-height:0; width:100%; padding-bottom:14px; grid-template-rows:minmax(0, 1fr); }
+  body[data-tab="agent"] #agent { display:flex; flex-direction:column; min-height:0; }
+  body[data-tab="agent"] .agentBody { flex:1; min-height:0; grid-template-rows:minmax(0, 2fr) minmax(0, 1fr); }
+  #agentWhere code { font:12px ui-monospace, Menlo, monospace; background:var(--panel); padding:1px 5px; border-radius:4px; }
+  /* the sub-agents panel: beside the conversation on wide screens, below it on narrow ones */
+  .agentBody { display:grid; grid-template-columns: minmax(0, 1fr); gap:14px; }
+  #subagents { min-width:0; min-height:0; display:flex; flex-direction:column; }
+  #subList { list-style:none; margin:0; padding:2px; display:flex; flex-direction:column; gap:8px; flex:1; min-height:0; overflow-y:auto; }
+  #subList li { padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); overflow-wrap:anywhere; }
+  #subList li.finished { opacity:.6; }
+  #subList li.empty { border:0; background:none; padding:0; color:var(--muted); }
+  #subList .top { display:flex; gap:8px; align-items:center; font-weight:600; }
+  #subList .top .dot { flex:none; }
+  #subList .meta { color:var(--muted); font-size:12px; }
+  #subList .doing { margin-top:4px; font:12px/1.4 ui-monospace, Menlo, monospace; white-space:pre-wrap; }
+  @media (min-width: 720px) { .agentBody, body[data-tab="agent"] .agentBody { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows:minmax(0, 1fr); } }
+  @media (max-width: 480px) {
+    main { padding:12px 16px 40px; } .kv { grid-template-columns: 90px 1fr; } .fields { grid-template-columns: 1fr; }
+    #wake, #wake tbody, #wake tr, #wake td { display:block; } #wake tr { margin-bottom:10px; } #wake td { padding:0 0 4px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <span id="dot" class="dot"></span>
+  <h1>Dispatch</h1>
+  <span id="summary" class="msg">connecting...</span>
+  <span style="flex:1"></span>
+  <button id="stop">Stop speaking</button>
+  <button id="restartAudio">Restart audio</button>
+  <button id="restart" class="danger">Restart service</button>
+  <select id="theme" title="Appearance"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  <nav role="tablist">
+    <button role="tab" data-tab="agent">Agent</button>
+    <button role="tab" data-tab="voice">Voice input</button>
+    <button role="tab" data-tab="audio">Audio</button>
+    <button role="tab" data-tab="activity">Activity</button>
+  </nav>
+</header>
+
+<main>
+  <section id="settings" class="wide" data-tab="voice">
+    <div class="row">
+      <label class="check"><input type="checkbox" id="vEnabled"> <b>Voice input</b></label>
+      <span id="vPill" class="pill">off</span>
+      <div id="vProgress" class="bar" hidden><div></div></div>
+      <span class="spacer"></span>
+      <button id="listen" class="small" disabled>Listen</button>
+      <button id="mute" class="small">Mute mic</button>
+    </div>
+    <p id="vText"></p>
+    <div id="perms"></div>
+    <div id="vMsg" class="msg err"></div>
+
+    <div class="group dim">
+      <h3>Wake phrases</h3>
+      <label class="check" title="Listen all the time for the wake phrases"><input type="checkbox" id="vWakeOn"> Listen for wake phrases</label>
+      <table id="wake"><tbody></tbody></table>
+      <button id="addWake" class="small" title="Another phrase that starts dictation somewhere">+ Wake phrase</button>
+    </div>
+
+    <div class="group dim">
+      <h3>Sending</h3>
+      <div class="fields">
+        <label for="vSubmit">Submit word</label>
+        <input id="vSubmit" type="text" spellcheck="false" style="width:160px">
+        <label for="vAuto" title="Send without the submit word once you go quiet. Smart waits about 2 s after a finished sentence and 8 s after one that trails off (“and”, “um”). The HUD counts down a second before: keep talking to stop it, or say “hold on”.">Auto-submit</label>
+        <select id="vAuto">
+          <option value="off">Off</option><option value="smart">Smart</option><option value="2">After 2 s</option>
+          <option value="3">After 3 s</option><option value="5">After 5 s</option><option value="10">After 10 s</option>
+        </select>
+        <label for="vSound" title="Played when a prompt is sent">Submit sound</label>
+        <span class="row"><select id="vSound"></select><button id="vSoundPlay" class="small" title="Play it">▶</button></span>
+      </div>
+    </div>
+
+    <div class="group dim">
+      <h3>Agents and Claude Code</h3>
+      <div class="fields">
+        <label for="vWindow" title="An agent keeps its context while prompts come within this long of each other; after that, the next prompt clears it">Keeps context for</label>
+        <span><input id="vWindow" type="number" min="1" max="1440" style="width:80px"> min between prompts</span>
+        <label for="vTerminal" title="Where wake phrases that open a new Claude Code session open it">Terminal</label>
+        <select id="vTerminal"></select>
+        <label for="hudOn" title="While dictating to an agent, show what's said at the top right of the screen, then the agent's replies">HUD</label>
+        <label class="check"><input type="checkbox" id="hudOn"> Show the conversation at the top right of the screen</label>
+        <label for="hudHeight" title="The tallest the HUD grows, before the oldest messages go off the top">HUD height</label>
+        <span>up to <input id="hudHeight" type="number" min="20" max="100" step="5" style="width:70px"> % of the screen</span>
+      </div>
+    </div>
+
+    <div class="group dim">
+      <h3>On wake</h3>
+      <div class="fields">
+        <label for="vOnWake" title="A shell command run in the background as soon as listening starts (a wake phrase, Listen, or the dial), e.g. to cut off speech. Nothing is waited for.">Run command</label>
+        <input id="vOnWake" type="text" spellcheck="false" placeholder="none" style="width:320px">
+      </div>
+    </div>
+  </section>
+
+  <section id="agent" class="wide" data-tab="agent">
+    <div class="row" style="margin-bottom:10px">
+      <h2 style="margin:0">Agent</h2>
+      <select id="agentPick" title="Which agent"></select>
+      <span id="agentWhere" class="msg"></span>
+      <span class="spacer"></span>
+      <span id="agentStatus" class="pill"></span>
+    </div>
+    <div class="agentBody">
+      <ol id="agentLog" class="conversation"></ol>
+      <aside id="subagents">
+        <div class="row" style="margin-bottom:10px">
+          <h2 style="margin:0">Sub-agents</h2>
+          <span class="spacer"></span>
+          <span id="subCount" class="pill"></span>
+        </div>
+        <ol id="subList"></ol>
+      </aside>
+    </div>
+  </section>
+
+  <section data-tab="audio">
+    <h2>Speech output</h2>
+    <div class="kv">
+      <div>Kokoro</div><div id="tReady">-</div>
+      <div>Speaking</div><div id="tSpeaking">-</div>
+      <div>Queued</div><div id="tQueued">-</div>
+    </div>
+    <label for="ttsVoice">Voice (blend with +)</label>
+    <input id="ttsVoice" type="text" size="36">
+    <label for="ttsSpeed">Speed (0.25 to 4)</label>
+    <input id="ttsSpeed" type="number" step="0.05" min="0.25" max="4" style="width:90px">
+    <div class="row" style="margin-top:10px"><button id="saveTts" class="primary">Save voice and speed</button><span id="ttsMsg" class="msg"></span></div>
+  </section>
+
+  <section class="wide" data-tab="audio">
+    <h2>Audio endpoints</h2>
+    <div class="msg">Each endpoint has a microphone and a speaker. It listens for its wake phrases on its own microphone and answers on its own speaker. It may only do what its permissions allow; anything else is refused and said aloud.</div>
+    <div class="tablewrap"><table id="endpoints"><tbody></tbody></table></div>
+    <div class="row"><button id="addEndpoint" class="primary">Add endpoint</button><span id="epsMsg" class="msg"></span></div>
+    <div id="epEditor" class="group" hidden>
+      <h3 id="epTitle">Endpoint</h3>
+      <div class="fields">
+        <label for="epName">Name</label><input id="epName" type="text" spellcheck="false" style="width:220px">
+        <label for="epIn">Microphone</label><select id="epIn"></select>
+        <label for="epOut">Speaker</label><select id="epOut"></select>
+      </div>
+      <div class="kv" style="margin-top:10px">
+        <div>Microphone</div><div id="epInState">-</div>
+        <div>Speaker</div><div id="epOutState">-</div>
+      </div>
+      <div class="meter" aria-label="input level"><div id="epLevel"></div></div>
+      <div class="row"><button id="epTest">Test mic</button><span id="epLevelText" class="msg"></span></div>
+      <label class="check"><input type="checkbox" id="epEnabled"> <b>Enabled</b></label>
+      <label>Permissions</label>
+      <div id="epPerms" class="row"></div>
+      <div class="row"><span class="msg">Presets:</span><button id="epPrivate" class="small">Private</button><button id="epPublic" class="small">Public</button></div>
+      <label>Wake phrases it responds to</label>
+      <div id="epPhrases" class="row"></div>
+      <div class="row" style="margin-top:10px"><button id="epSave" class="primary">Save endpoint</button><button id="epCancel">Cancel</button><span class="spacer"></span><button id="epDelete" class="danger">Delete</button></div>
+    </div>
+  </section>
+
+  <section class="wide" data-tab="activity">
+    <h2>Recent events</h2>
+    <pre id="events"></pre>
+  </section>
+
+  <section class="wide" data-tab="activity">
+    <h2>Log (last lines)</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<script src="/static/chat.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let status = null;
+let voiceEv = null, transcript = null; // the last voice event, and what's being dictated
+// The prompt being said to an agent {dir, text, partial, sent}: shown as its bubble while it's said and corrected,
+// until the agent's transcript has the message itself
+let dictating = null;
+const agents = {}; // directory -> {directory, name, session, messages}
+const subagents = {}; // directory -> {directory, name, subagents: [{description, type, status, started, ended, doing, ...}]}
+let agentDir = null;
+
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && (j.error || (j.errors || []).join("; "))) || ("HTTP " + r.status));
+  return j;
+}
+function flash(el, text, bad) { el.textContent = text; el.className = "msg" + (bad ? " err" : ""); }
+
+function fillDevices(sel, names, chosen, sysDefault) {
+  const want = ["System default", ...names];
+  if (chosen && !want.includes(chosen)) want.push(chosen);
+  const key = JSON.stringify(want) + chosen;
+  if (sel.dataset.key === key) return;
+  sel.dataset.key = key;
+  sel.innerHTML = want.map(n => {
+    const label = n === "System default" ? `System default${sysDefault ? " (" + sysDefault + ")" : ""}` : n + (names.includes(n) ? "" : "  (not connected)");
+    return `<option value="${esc(n)}"${n === chosen ? " selected" : ""}>${esc(label)}</option>`;
+  }).join("");
+}
+
+// -- voice input settings: each change is saved and applied at once
+
+const voiceCfg = () => status ? status.config.voice : null;
+async function setVoice(changes) {
+  try { await api("/v1/voice/settings", { voice: changes }); flash($("vMsg"), "", false); }
+  catch (e) { flash($("vMsg"), e.message, true); }
+  delete $("wake").dataset.key; // show what was kept, also when a change was refused
+  await refresh();
+}
+async function setHud(changes) {
+  try { await api("/v1/config", { hud: changes }); } catch (e) { flash($("vMsg"), e.message, true); }
+  await refresh();
+}
+
+// "agent:~/notes" -> ["agent", "~/notes"]; "type" -> ["type", ""]
+function wakeAction(action) {
+  if (/^home$/i.test((action || "").trim())) return ["home", ""];
+  const m = /^(claude|agent):(.*)$/i.exec(action || "");
+  return m ? [m[1].toLowerCase(), m[2].trim()] : ["type", ""];
+}
+const wakeSpec = (kind, dir) => kind === "claude" || kind === "agent" ? `${kind}:${(dir || "").trim() || "~"}` : kind;
+
+function voiceStatus(ev, phrases) {
+  const state = ev ? ev.state : "off", reason = (ev && ev.reason) || "";
+  switch (state) {
+    case "loading": return ["loading model…", "", "The speech model takes about half a minute to load"];
+    case "idle": {
+      const say = (phrases || []).map(p => `“${p}”`);
+      if (!say.length) return ["ready", "ok", reason || "Wake phrase off"];
+      return [say.length > 2 ? "say a wake phrase" : `say ${say.join(" or ")}`, "ok", reason || say.join(", ")];
+    }
+    case "listening": return ["listening", "bad", reason];
+    case "off": return ["off", "", reason];
+    default: return [state, "bad", reason];
+  }
+}
+
+// While voice input loads: each stage's event says where the bar starts and ends and how long the stage should take.
+function renderProgress(ev) {
+  const bar = $("vProgress");
+  bar.hidden = !(ev && ev.state === "loading");
+  if (bar.hidden || bar.ev === ev) return;
+  bar.ev = ev;
+  const fill = bar.firstChild;
+  bar.classList.toggle("unknown", ev.progress == null);
+  fill.style.transition = "none";
+  fill.style.width = ev.progress == null ? "" : `${ev.progress * 100}%`;
+  if (ev.progress == null || ev.next == null) return;
+  void fill.offsetWidth;
+  fill.style.transition = `width ${ev.eta}s linear`;
+  fill.style.width = `${ev.next * 100}%`;
+}
+
+const editing = id => document.activeElement === $(id);
+
+function renderVoice() {
+  const v = voiceCfg(), hud = status.config.hud, sv = status.voice;
+  $("vEnabled").checked = v.enabled;
+  $("settings").classList.toggle("on", v.enabled);
+  $("vWakeOn").checked = v.wake;
+  if (!editing("vSubmit")) $("vSubmit").value = v.submit_word;
+  const auto = $("vAuto");
+  if (![...auto.options].some(o => o.value === String(v.auto_submit))) auto.append(el("option", { value: String(v.auto_submit) }, `After ${v.auto_submit} s`));
+  auto.value = String(v.auto_submit);
+  const sounds = ["none", ...(sv.sounds || [])];
+  if ($("vSound").dataset.key !== sounds.join()) {
+    $("vSound").dataset.key = sounds.join();
+    $("vSound").replaceChildren(...sounds.map(s => el("option", { value: s }, s === "none" ? "None" : s)));
+  }
+  $("vSound").value = v.submit_sound;
+  if (!editing("vWindow")) $("vWindow").value = v.agent_window;
+  const terms = [["", "System default"], ...Object.entries(sv.terminals || {})];
+  if ($("vTerminal").dataset.key !== JSON.stringify(terms)) {
+    $("vTerminal").dataset.key = JSON.stringify(terms);
+    $("vTerminal").replaceChildren(...terms.map(([id, name]) => el("option", { value: id }, name)));
+  }
+  $("vTerminal").value = v.terminal || "";
+  $("hudOn").checked = hud.enabled;
+  $("hudHeight").disabled = !hud.enabled;
+  if (!editing("hudHeight")) $("hudHeight").value = hud.height;
+  if (!editing("vOnWake")) $("vOnWake").value = v.on_wake;
+  renderWakePhrases(v);
+
+  const ev = voiceEv || { state: sv.state, reason: sv.reason };
+  const phrases = v.wake && v.wake_phrases.map(w => w.phrase);
+  const [text, cls, tip] = voiceStatus(ev, phrases);
+  $("vPill").textContent = text; $("vPill").className = "pill " + cls; $("vPill").title = tip;
+  renderProgress(ev);
+  const listen = $("listen");
+  listen.disabled = !v.enabled || !["idle", "listening"].includes(ev.state);
+  listen.textContent = ev.state === "listening" ? "Stop" : "Listen";
+  listen.classList.toggle("on", ev.state === "listening");
+  $("mute").textContent = sv.muted ? "Unmute mic" : "Mute mic";
+
+  const out = $("vText"), t = transcript;
+  out.classList.toggle("live", !!(t && (t.text || t.partial)));
+  if (t && (t.text || t.partial)) {
+    out.replaceChildren(t.text + (t.text && t.partial ? " " : ""), el("span", { className: "partial" }, t.partial));
+  } else if (ev.state === "loading" && ev.reason) {
+    out.textContent = ev.reason[0].toUpperCase() + ev.reason.slice(1) + "…" + (ev.left ? ` About ${ev.left} s to go.` : "");
+  } else if (sv.muted) {
+    out.textContent = "The microphone is muted. Voice input is paused.";
+  } else {
+    const intro = phrases && phrases.length ? "Say a wake phrase" : "Click Listen";
+    out.textContent = v.enabled
+      ? `${intro}, talk, then say “${v.submit_word}”${v.auto_submit !== "off" ? " or go quiet (“hold on” to think)" : ""}. ` +
+        "Text goes where the wake phrase says. “Scratch that” undoes a phrase, “cancel” all of it."
+      : "Dictate into apps and to Claude Code, transcribed on this Mac with NVIDIA Canary-Qwen 2.5B.";
+  }
+  const p = status.permissions || {};
+  const missing = [["microphone", "Microphone", "voice input hears silence"], ["accessibility", "Accessibility", "it can't type into apps"]]
+    .filter(([k]) => p[k] === false);
+  $("perms").replaceChildren(...missing.map(([k, name, why]) => el("div", { className: "warnbox" },
+    `macOS hasn't given this service ${name} access, so ${why}.`,
+    el("button", { className: "small", onclick: () => api("/v1/open-settings", { what: k }) }, "Open Settings"))));
+}
+
+// -- audio endpoints: a microphone and a speaker each, and what each may do (the service checks it before anything runs)
+
+const CAPS = [["agent", "Claude Code agents (agent:)"], ["terminal", "New Claude Code windows (claude:)"],
+              ["type", "Typing into the app in front (type)"], ["home", "Home control (Home Assistant)"]];
+const PRESET = { private: { agent: true, terminal: true, type: true, home: true },
+                 public: { agent: false, terminal: false, type: false, home: true } };
+let epEdit = null, draft = null, epLevelTimer = null, epsKey = "";
+
+const stateText = st => `<span class="${st.state === "error" || st.state === "reconnecting" ? "err" : ""}">${esc(st.state)}</span>: ${esc(st.message || "")}`;
+
+function renderEndpoints(list) {
+  const key = JSON.stringify(list.map(e => [e.id, e.name, e.enabled, e.input, e.output, e.state, e.permissions]));
+  if (key === epsKey) return;
+  epsKey = key;
+  const rows = list.map(ep => {
+    const bad = ep.enabled && (["reconnecting", "error"].includes(ep.state.input.state) || ep.state.output.state === "error");
+    const word = !ep.enabled ? "off" : bad ? (ep.state.input.message || ep.state.output.message || "problem") : "ready";
+    const can = CAPS.filter(([k]) => ep.permissions[k]).map(([, n]) => n.split(" (")[0]);
+    return el("tr", { className: ep.enabled ? "" : "dim" },
+      el("td", {}, el("label", { className: "check", title: "Listen on this endpoint" },
+        el("input", { type: "checkbox", checked: ep.enabled, onchange: e => saveEndpoint(ep.id, { enabled: e.target.checked }) }))),
+      el("td", {}, el("b", {}, ep.name)),
+      el("td", {}, `${ep.input} → ${ep.output}`),
+      el("td", {}, el("span", { className: "pill " + (bad ? "bad" : ep.enabled ? "ok" : ""), title: word }, bad ? "problem" : word)),
+      el("td", { className: "msg" }, can.length ? can.join(", ") : "nothing"),
+      el("td", {}, el("button", { className: "small", onclick: () => openEditor(ep.id) }, "Edit")));
+  });
+  $("endpoints").querySelector("tbody").replaceChildren(...(rows.length ? rows
+    : [el("tr", {}, el("td", { className: "empty" }, "No endpoints."))]));
+}
+
+async function saveEndpoint(id, changes) {
+  try { await api(`/v1/endpoints/${id}`, changes); flash($("epsMsg"), ""); }
+  catch (e) { flash($("epsMsg"), e.message, true); }
+  refresh();
+}
+
+function renderPerms() {
+  $("epPerms").replaceChildren(...CAPS.map(([k, label]) => el("label", { className: "check" },
+    el("input", { type: "checkbox", checked: !!draft.permissions[k], onchange: e => { draft.permissions[k] = e.target.checked; } }), " " + label)));
+}
+
+// The wake phrases the endpoint answers to: all of them (null), or the ones ticked.
+function renderPhrases() {
+  const all = status.config.voice.wake_phrases.map(w => w.phrase);
+  const every = draft.wake_phrases === null;
+  const boxes = [el("label", { className: "check" }, el("input", { type: "checkbox", checked: every, onchange: e => {
+    draft.wake_phrases = e.target.checked ? null : [...all]; renderPhrases(); } }), " All wake phrases")];
+  if (!every) for (const p of all) boxes.push(el("label", { className: "check" }, el("input", { type: "checkbox",
+    checked: draft.wake_phrases.includes(p), onchange: e => {
+      draft.wake_phrases = e.target.checked ? [...draft.wake_phrases, p] : draft.wake_phrases.filter(x => x !== p);
+      renderPhrases(); } }), " " + p));
+  $("epPhrases").replaceChildren(...boxes);
+}
+
+function openEditor(id) {
+  const ep = id === "new" ? { name: "", enabled: true, input: "System default", output: "System default", permissions: PRESET.public, wake_phrases: null }
+    : status && status.endpoints.find(e => e.id === id);
+  if (!ep) return;
+  epEdit = id;
+  draft = { name: ep.name, enabled: ep.enabled, input: ep.input, output: ep.output, permissions: { ...ep.permissions },
+    wake_phrases: ep.wake_phrases ? [...ep.wake_phrases] : null };
+  $("epTitle").textContent = id === "new" ? "New endpoint" : `Endpoint: ${ep.name}`;
+  $("epName").value = draft.name;
+  $("epEnabled").checked = draft.enabled;
+  $("epDelete").hidden = id === "new";
+  $("epTest").disabled = id === "new";
+  renderPerms();
+  renderPhrases();
+  $("epEditor").hidden = false;
+  $("epName").focus();
+  if (status) renderEditor(status);
+}
+
+function closeEditor() {
+  stopEpLevel();
+  epEdit = draft = null;
+  $("epEditor").hidden = true;
+}
+
+// The editor's device pickers and the states of its devices, on each status. The fields it's typing in aren't touched.
+function renderEditor(s) {
+  if (!epEdit || !draft) return;
+  fillDevices($("epIn"), [...s.audio.devices.inputs], draft.input, s.audio.default.input);
+  fillDevices($("epOut"), [...s.audio.devices.outputs], draft.output, s.audio.default.output);
+  const ep = s.endpoints.find(e => e.id === epEdit);
+  $("epInState").innerHTML = ep ? stateText(ep.state.input) : "-";
+  $("epOutState").innerHTML = ep ? stateText(ep.state.output) : "-";
+}
+
+function stopEpLevel() {
+  if (epLevelTimer) { clearInterval(epLevelTimer); epLevelTimer = null; }
+  $("epTest").textContent = "Test mic";
+  $("epLevel").style.width = "0";
+  $("epLevelText").textContent = "";
+}
+
+$("addEndpoint").onclick = () => openEditor("new");
+$("epCancel").onclick = closeEditor;
+$("epPrivate").onclick = () => { draft.permissions = { ...PRESET.private }; renderPerms(); };
+$("epPublic").onclick = () => { draft.permissions = { ...PRESET.public }; renderPerms(); };
+$("epIn").onchange = e => { draft.input = e.target.value; };
+$("epOut").onchange = e => { draft.output = e.target.value; };
+$("epSave").onclick = async () => {
+  const body = { name: $("epName").value, enabled: $("epEnabled").checked, input: draft.input, output: draft.output,
+    permissions: draft.permissions, wake_phrases: draft.wake_phrases };
+  try {
+    if (epEdit === "new") await api("/v1/endpoints", body); else await api(`/v1/endpoints/${epEdit}`, body);
+    closeEditor();
+    flash($("epsMsg"), "saved");
+  } catch (e) { flash($("epsMsg"), e.message, true); }
+  refresh();
+};
+$("epDelete").onclick = async () => {
+  if (!epEdit || epEdit === "new" || !confirm(`Delete the endpoint “${draft.name}”? Its microphone and speaker stop listening and speaking.`)) return;
+  const r = await fetch(`/v1/endpoints/${epEdit}`, { method: "DELETE" });
+  const j = await r.json().catch(() => ({}));
+  if (r.ok) { closeEditor(); flash($("epsMsg"), "deleted"); }
+  else flash($("epsMsg"), (j.errors || ["could not delete it"]).join("; "), true);
+  refresh();
+};
+$("epTest").onclick = () => {
+  if (epLevelTimer) return stopEpLevel();
+  $("epTest").textContent = "Stop test";
+  const id = epEdit;
+  epLevelTimer = setInterval(async () => {
+    try {
+      const l = await api(`/v1/audio/level?endpoint=${encodeURIComponent(id)}`);
+      $("epLevel").style.width = Math.min(100, Math.round(Math.sqrt(l.rms) * 250)) + "%";
+      $("epLevelText").textContent = `level ${l.rms.toFixed(3)} (peak ${l.peak.toFixed(2)})`;
+    } catch (e) { $("epLevelText").textContent = e.message; }
+  }, 200);
+};
+
+// The wake phrases, each with what it does. Rebuilt only when the saved phrases change, so a field keeps its focus.
+function renderWakePhrases(v) {
+  const table = $("wake");
+  table.classList.toggle("off", !v.wake);
+  const key = JSON.stringify(v.wake_phrases);
+  if (table.dataset.key === key) return;
+  table.dataset.key = key;
+  const phrases = v.wake_phrases;
+  const change = (n, w) => setVoice({ wake_phrases: phrases.map((p, i) => i === n ? { ...p, ...w } : p) });
+  const remove = n => setVoice({ wake_phrases: phrases.filter((_, i) => i !== n) });
+  const rows = phrases.map((w, n) => {
+    const [kind, where] = wakeAction(w.action);
+    const phrase = el("input", { type: "text", className: "phrase", value: w.phrase, spellcheck: false, placeholder: "hey claude",
+      onchange: () => phrase.value.trim() ? change(n, { phrase: phrase.value }) : remove(n) });
+    const does = el("select", { title: "What this wake phrase does", onchange: () => change(n, { action: wakeSpec(does.value, where) }) },
+      el("option", { value: "type" }, "types into the app in front"),
+      el("option", { value: "claude" }, "opens a new Claude Code session in"),
+      el("option", { value: "agent", title: "Claude Code kept running in screen, in auto mode; “clear context” and “new session” manage it" },
+        "sends to the Claude Code agent in"),
+      el("option", { value: "home", title: "Home Assistant's Assist: what's said is sent to it and its reply is spoken" },
+        "controls the house (Home Assistant)"));
+    does.value = kind;
+    const cells = [el("td", {}, phrase), el("td", {}, does)];
+    if (kind === "claude" || kind === "agent") {
+      const dir = el("input", { type: "text", className: "dir", value: where, spellcheck: false, placeholder: "~/code/project",
+        title: "Directory to run Claude Code in", onchange: () => change(n, { action: wakeSpec(kind, dir.value) }) });
+      const choose = el("button", { className: "small", title: "Pick the directory", onclick: async () => {
+        const r = await api("/v1/choose-folder", {}).catch(() => null);
+        if (r && r.path) change(n, { action: wakeSpec(kind, r.path) });
+      } }, "Choose…");
+      cells.push(el("td", {}, dir), el("td", {}, choose));
+    } else {
+      cells.push(el("td", {}), el("td", {}));
+    }
+    cells.push(el("td", {}, el("button", { className: "small", title: "Remove this wake phrase", onclick: () => remove(n) }, "✕")));
+    return el("tr", {}, ...cells);
+  });
+  table.querySelector("tbody").replaceChildren(...rows);
+}
+
+$("vEnabled").onchange = e => setVoice({ enabled: e.target.checked });
+$("vWakeOn").onchange = e => setVoice({ wake: e.target.checked });
+$("vSubmit").onchange = e => setVoice({ submit_word: e.target.value });
+$("vAuto").onchange = e => setVoice({ auto_submit: e.target.value });
+$("vSound").onchange = e => { if (e.target.value !== "none") api("/v1/audio/chime", { sound: e.target.value }).catch(() => {}); setVoice({ submit_sound: e.target.value }); };
+$("vSoundPlay").onclick = () => $("vSound").value !== "none" && api("/v1/audio/chime", { sound: $("vSound").value }).catch(e => flash($("vMsg"), e.message, true));
+$("vWindow").onchange = e => setVoice({ agent_window: Number(e.target.value) || 30 });
+$("vTerminal").onchange = e => setVoice({ terminal: e.target.value || null });
+$("vOnWake").onchange = e => setVoice({ on_wake: e.target.value.trim() });
+$("hudOn").onchange = e => setHud({ enabled: e.target.checked });
+$("hudHeight").onchange = e => setHud({ height: Number(e.target.value) || 50 });
+$("addWake").onclick = () => {
+  const phrases = voiceCfg().wake_phrases, used = new Set(phrases.map(w => w.phrase.toLowerCase()));
+  let phrase = "hey computer";
+  for (let n = 2; used.has(phrase); n++) phrase = `hey computer ${n}`;
+  setVoice({ wake_phrases: [...phrases, { phrase, action: "type" }] });
+};
+$("listen").onclick = () => api("/v1/voice/command", { cmd: "toggle" }).catch(e => flash($("vMsg"), e.message, true));
+
+// -- agents: each agent: wake phrase's Claude Code session, as a conversation
+
+// "~/notes" from the settings and "/Users/me/notes" from the service are the same agent
+const homeless = d => d.replace(/^(~|\/Users\/[^/]+)(?=\/|$)/, "").replace(/\/+$/, "");
+const sameDir = (a, b) => homeless(a) === homeless(b);
+function agentDirs() {
+  const dirs = status ? voiceCfg().wake_phrases.map(w => wakeAction(w.action)).filter(([k]) => k === "agent").map(([, d]) => d) : [];
+  const known = Object.keys(agents);
+  return [...new Set([...dirs.map(d => known.find(k => sameDir(k, d)) || d), ...known])];
+}
+function renderAgent() {
+  const dirs = agentDirs();
+  if (!dirs.length) {
+    $("agentPick").hidden = true;
+    $("agentWhere").textContent = $("agentStatus").textContent = "";
+    $("agentLog").dataset.key = "";
+    $("agentLog").replaceChildren(el("li", { className: "empty" }, "No agents: add a wake phrase that sends to a Claude Code agent (Voice input tab)."));
+    renderSubagents();
+    return;
+  }
+  if (!dirs.includes(agentDir)) agentDir = dirs[0];
+  renderSubagents();
+  const pick = $("agentPick");
+  pick.hidden = dirs.length < 2;
+  if (pick.dataset.key !== dirs.join("\n")) { pick.dataset.key = dirs.join("\n"); pick.replaceChildren(...dirs.map(d => el("option", { value: d }, d))); }
+  pick.value = agentDir;
+  const t = Object.values(agents).find(x => sameDir(x.directory, agentDir));
+  $("agentWhere").replaceChildren(dirs.length < 2 ? agentDir + "  " : "",
+    t ? el("code", { title: "Run this in a terminal to watch or take over; ctrl-a d leaves it running" }, `screen -r ${t.name}`) : "");
+  const msgs = t ? t.messages : [], last = msgs[msgs.length - 1];
+  const working = last && (last.role === "user" || last.role === "tool");
+  $("agentStatus").textContent = !t || !t.session ? "no session yet" : working ? "working…" : "waiting";
+  $("agentStatus").className = "pill" + (working ? " bad" : t && t.session ? " ok" : "");
+  const log = $("agentLog");
+  const key = `${agentDir}:${t && t.session}:${msgs.length}`;
+  if (log.dataset.key === key) return renderLive();
+  log.dataset.key = key;
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  log.replaceChildren(...(msgs.length ? msgs.map(window.chat.item)
+    : [el("li", { className: "empty" }, "Nothing yet: say the agent’s wake phrase, a request, then the submit word.")]));
+  if (atBottom || log.dataset.session !== String(t && t.session)) log.scrollTop = log.scrollHeight;
+  log.dataset.session = String(t && t.session);
+  renderLive();
+}
+// The bubble for what's being said to the agent shown, after its conversation
+function renderLive() {
+  const log = $("agentLog"), d = dictating;
+  const show = d && sameDir(d.dir, agentDir) && (d.text || d.partial);
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  let li = $("liveBubble");
+  if (!show) { if (li) li.remove(); }
+  else {
+    if (!li) li = el("li", { className: "user", id: "liveBubble" });
+    li.replaceChildren(d.text + (d.text && d.partial ? " " : ""), el("span", { className: "partial" }, d.partial));
+    if (log.lastElementChild !== li) log.append(li);
+  }
+  const empty = log.querySelector(".empty");
+  if (empty) empty.hidden = !!show;
+  if (show && atBottom) log.scrollTop = log.scrollHeight;
+}
+// Follows the voice events: a wake for an agent starts the bubble, stopping without sending drops it, the agent's
+// transcript having the message (onAgentTranscript) ends it
+function onDictation(e) {
+  if (e.event === "voice") {
+    if (e.state === "listening" && e.agent) {
+      if (!dictating || dictating.sent || !sameDir(dictating.dir, e.agent)) dictating = { dir: e.agent, text: "", partial: "" };
+    } else if (dictating && !dictating.sent) dictating = null;
+  } else if (e.event === "transcript") {
+    if (!dictating || dictating.sent) return;
+    dictating = { ...dictating, text: e.text || "", partial: e.partial || "" };
+  } else if (e.event === "submitted") {
+    if (!dictating) return;
+    dictating = { ...dictating, text: e.text || dictating.text, partial: "", sent: true };
+  } else if (e.event === "error") {
+    if (!dictating || !dictating.sent) return;
+    dictating = null;
+  } else return;
+  renderLive();
+}
+$("agentPick").onchange = e => { agentDir = e.target.value; renderAgent(); };
+function onAgentTranscript(ev) {
+  const before = !ev.reset && agents[ev.directory] ? agents[ev.directory].messages : [];
+  agents[ev.directory] = { ...ev, messages: [...before, ...ev.messages].slice(-300) };
+  if (dictating && dictating.sent && sameDir(dictating.dir, ev.directory) && ev.messages.some(m => m.role === "user")) dictating = null;
+  renderAgent();
+}
+function onSubagents(ev) {
+  subagents[ev.directory] = ev;
+  renderAgent();
+}
+async function loadAgents() {
+  try { for (const a of (await api("/v1/agents")).agents) agents[a.directory] = a; } catch (e) {}
+  try { for (const s of (await api("/v1/subagents")).subagents) subagents[s.directory] = s; } catch (e) {}
+  renderAgent();
+}
+
+// The sub-agents panel: the running ones, then the finished ones; elapsed time is counted from when each started
+function elapsed(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+function subagentItem(s) {
+  const running = s.status === "running";
+  const start = Date.parse(s.started), took = isNaN(start) ? "" : elapsed((s.ended ? Date.parse(s.ended) : Date.now()) - start);
+  const when = isNaN(start) ? "" : " · " + new Date(start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return el("li", { className: running ? "" : "finished", title: s.description || "" },
+    el("div", { className: "top" }, el("span", { className: "dot " + (running ? "warn" : s.status === "completed" ? "ok" : "bad") }),
+      el("span", {}, s.description || "(no description)")),
+    el("div", { className: "meta" }, `${s.type}${when} · ${running ? "running " + took : s.status + " after " + took}`),
+    el("div", { className: "doing" }, running ? (s.doing || "starting…") : s.doing || ""));
+}
+function renderSubagents() {
+  const s = agentDir && Object.values(subagents).find(x => sameDir(x.directory, agentDir));
+  const runs = s ? s.subagents : [], running = runs.filter(r => r.status === "running").length;
+  $("subCount").textContent = running ? `${running} running` : runs.length ? "none running" : "";
+  $("subList").replaceChildren(...(runs.length ? runs.map(subagentItem)
+    : [el("li", { className: "empty" }, "None yet: the sub-agents Claude Code starts in this session show here.")]));
+}
+
+// -- status
+
+function render(s) {
+  status = s;
+  const inp = s.audio.input, out = s.audio.output, v = s.voice;
+  const bad = inp.state === "reconnecting" || inp.state === "error" || out.state === "error";
+  let dot = "ok", summary = "";
+  if (v.state === "listening") summary = "listening";
+  else if (v.state === "loading") { summary = "loading voice input"; dot = "warn"; }
+  else if (v.state === "off") summary = v.reason || "voice input off";
+  else summary = "idle";
+  if (bad) { dot = "bad"; summary = (inp.message || out.message || "audio problem"); }
+  if (s.tts.speaking && !bad) summary = "speaking; " + summary;
+  $("dot").className = "dot " + dot;
+  $("summary").textContent = summary;
+  renderVoice();
+  renderAgent();
+  $("tReady").textContent = s.tts.ready ? "ready" : (s.tts.load_error ? "failed: " + s.tts.load_error : "loading");
+  $("tSpeaking").textContent = s.tts.speaking ? "yes" : "no";
+  $("tQueued").textContent = s.tts.queued;
+  const tv = s.tts.voice || {};
+  if (!editing("ttsVoice")) $("ttsVoice").value = tv.voice || "";
+  if (!editing("ttsSpeed")) $("ttsSpeed").value = tv.speed || "";
+  renderEndpoints(s.endpoints);
+  renderEditor(s);
+}
+
+async function refresh() {
+  try { render(await api("/status")); }
+  catch (e) { $("dot").className = "dot bad"; $("summary").textContent = "service not responding (" + e.message + ")"; }
+}
+
+function addEvent(line) {
+  const pre = $("events");
+  pre.textContent += line + "\n";
+  const lines = pre.textContent.split("\n");
+  if (lines.length > 200) pre.textContent = lines.slice(-200).join("\n");
+  pre.scrollTop = pre.scrollHeight;
+}
+function startEvents() {
+  const es = new EventSource("/v1/events");
+  es.onopen = loadAgents;
+  es.onmessage = m => {
+    let e; try { e = JSON.parse(m.data); } catch (x) { return; }
+    const t = new Date().toLocaleTimeString();
+    if (e.channel === "voice") onDictation(e);
+    if (e.event === "settings") { if (status) { status.config = e.config; renderVoice(); renderAgent(); } return; }
+    if (e.event === "agent-transcript") { onAgentTranscript(e); return; }
+    if (e.event === "subagents") { onSubagents(e); return; }
+    if (e.event === "transcript") {
+      transcript = e; if (status) renderVoice();
+      if (e.text || e.partial) addEvent(`${t} transcript: ${e.text || ""} ${e.partial ? "... " + e.partial : ""}`);
+      return;
+    }
+    if (e.event === "voice") {
+      voiceEv = e; if (e.state !== "listening") transcript = null;
+      if (e.state !== "loading") addEvent(`${t} voice: ${e.state}${e.reason ? " (" + e.reason + ")" : ""}`);
+      if (status) renderVoice();
+      return;
+    }
+    if (e.event === "audio" || e.channel === "audio") { addEvent(`${t} audio: ${e.event === "input" || e.event === "output" ? e.event + " " + e.state + " " + (e.message || "") : e.event}`); refresh(); return; }
+    addEvent(`${t} ${e.event}: ${e.text || e.message || e.name || e.app || ""}`);
+    if (e.event === "error") flash($("vMsg"), e.message || "", true);
+    if (e.event === "error" || e.event === "submitted" || e.event === "agent") refresh();
+  };
+  es.onerror = () => {}; // EventSource reconnects by itself
+}
+
+async function refreshLog() {
+  try {
+    const r = await api("/v1/log?lines=120");
+    const pre = $("log"); const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+    pre.textContent = r.lines.join("\n");
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  } catch (e) {}
+}
+
+$("stop").onclick = () => api("/v1/audio/stop", {}).then(refresh).catch(e => alert(e.message));
+$("restartAudio").onclick = async () => { try { await api("/v1/audio/restart", {}); } catch (e) { alert(e.message); } setTimeout(refresh, 500); };
+$("restart").onclick = async () => {
+  if (!confirm("Restart the Dispatch service? It comes back in a few seconds.")) return;
+  try { await api("/v1/service/restart", {}); } catch (e) {}
+  $("summary").textContent = "restarting..."; setTimeout(refresh, 4000);
+};
+$("mute").onclick = () => api("/v1/config", { muted: !(status && status.voice.muted) }).then(refresh).catch(e => alert(e.message));
+$("saveTts").onclick = async () => {
+  try {
+    await api("/v1/config", { tts: { voice: $("ttsVoice").value.trim(), speed: parseFloat($("ttsSpeed").value) } });
+    flash($("ttsMsg"), "saved");
+  } catch (e) { flash($("ttsMsg"), e.message, true); }
+  refresh();
+};
+refresh(); startEvents(); refreshLog();
+setInterval(refresh, 2000);
+setInterval(refreshLog, 2000);
+
+// Tabs (the one shown is in the address: #agent) and the appearance (kept in this browser)
+const TABS = [...document.querySelectorAll("nav button")].map(b => b.dataset.tab);
+function showTab() {
+  const tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : TABS[0];
+  document.body.dataset.tab = tab;
+  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  document.querySelectorAll("main > section").forEach(sec => { sec.hidden = sec.dataset.tab !== tab; });
+  if (tab === "agent") { const log = $("agentLog"); log.scrollTop = log.scrollHeight; }
+}
+document.querySelectorAll("nav button").forEach(b => { b.onclick = () => { history.replaceState(null, "", "#" + b.dataset.tab); showTab(); }; });
+window.addEventListener("hashchange", showTab);
+showTab();
+$("theme").value = document.documentElement.dataset.theme || "auto";
+$("theme").onchange = e => {
+  const t = e.target.value;
+  if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  try { localStorage.setItem("theme", t); } catch (err) {}
+};
+</script>
+</body>
+</html>

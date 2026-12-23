@@ -1,0 +1,433 @@
+"""A Claude Code session kept running in a detached GNU screen, that voice input sends prompts to
+(wake phrases like "agent:~/notes"). Nothing has to be in front: the text is pasted into the screen.
+
+Claude Code runs in auto permission mode, so it can work without anyone at the keyboard, and is told (SPOKEN)
+to speak a short summary with `~/.local/bin/speak` when it's done. Watch it, or take
+over, with `screen -r <name>` (session_name() gives the name). The same session is kept while it's in use;
+after `window` seconds without a prompt, the next one starts with /clear. "clear context" sends /clear,
+"new session" restarts Claude Code. The first time in a directory, Claude Code asks whether to trust it:
+nothing is sent until the user has answered that themselves (screen -r).
+
+Claude Code writes each session's transcript to ~/.claude/projects/<directory, - for /.>/<session>.jsonl
+(/clear starts a new one); Transcript follows the newest one and turns it into messages for the app.
+"""
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+from .launch import in_home
+
+PREFIX = "agent:"
+# Nobody watches the screen, so the agent says what it did out loud.
+SPOKEN = ("You are running headless: the user gave this request by voice and isn't watching the terminal. "
+          "When you finish a request, or need the user's input, run `~/.local/bin/speak` with a short spoken summary, "
+          "without waiting for it to finish (run it in the background): "
+          "one or two plain sentences on what you did or what you need, no code, paths or markdown. "
+          "Example: ~/.local/bin/speak \"Done. The tests pass and I committed the fix.\"")
+COMMAND = ["claude", "--permission-mode", "auto", "--append-system-prompt", SPOKEN]
+SCREENS = ["/opt/homebrew/bin/screen", "/usr/local/bin/screen", "/usr/bin/screen"]  # Homebrew's is newer
+# The settings app may run without the shell's PATH: look here for claude too.
+PATHS = ["~/.local/bin", "~/.claude/local", "/opt/homebrew/bin", "/usr/local/bin"]
+STARTUP_SEC = 4  # Claude Code takes this long before it reads its input
+ENTER_DELAY_SEC = 0.3  # Enter right after a paste would be part of the paste
+# Set by a Claude Code session for what it runs; the agent is a session of its own (the app may have been
+# started from Claude Code, e.g. make app there).
+SESSION_ENV = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+               "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_EXECPATH",
+               "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"}
+TRUST_PROMPT = "trust this folder"  # Claude Code's first run in a directory: only the user may answer that
+STAMPS = os.path.expanduser("~/Library/Caches/ulanzi-dial")  # when each session last got a prompt
+PROJECTS = os.path.expanduser("~/.claude/projects")
+MAX_MESSAGES = 300  # of a transcript, kept for the app
+TOOL_ARGS = ["description", "command", "file_path", "path", "pattern", "url", "query", "prompt"]  # what a tool call shows
+
+
+def is_agent(spec):
+    return spec.strip().lower().startswith(PREFIX)
+
+
+def directory(spec):
+    """The directory an agent: spec runs Claude Code in (see launch.in_home)."""
+    return in_home(spec.strip()[len(PREFIX):])
+
+
+def session_name(path):
+    """The screen session's name for a directory: readable, and unique per directory."""
+    base = re.sub(r"[^\w-]+", "-", os.path.basename(os.path.normpath(path))).strip("-") or "home"
+    return f"dial-{base}-{hashlib.sha1(os.path.normpath(path).encode()).hexdigest()[:6]}"
+
+
+def find_screen():
+    return next((s for s in SCREENS if os.access(s, os.X_OK)), shutil.which("screen"))
+
+
+def find_claude():
+    path = os.pathsep.join([os.environ.get("PATH", "")] + [os.path.expanduser(p) for p in PATHS])
+    return shutil.which(COMMAND[0], path=path)
+
+
+class Agent:
+    """One directory's Claude Code session. run is subprocess.run's stand-in for tests."""
+
+    def __init__(self, path, window=30 * 60, run=subprocess.run, sleep=time.sleep, clock=time.time,
+                 screen=None, claude=None, stamps=STAMPS):
+        self.path, self.window = path, window
+        self.run, self.sleep, self.clock = run, sleep, clock
+        self.screen = screen or find_screen()
+        self.claude = claude or find_claude()
+        self.name = session_name(path)
+        self.stamp = os.path.join(stamps, f"agent-{self.name}")
+
+    def screen_cmd(self, *args):
+        return self.run([self.screen, "-S", self.name, "-p", "0", *args], capture_output=True, text=True)
+
+    def running(self):
+        out = self.run([self.screen, "-ls", self.name], capture_output=True, text=True).stdout
+        return re.search(rf"^\s*\d+\.{re.escape(self.name)}\s", out, re.M) is not None
+
+    def start(self):
+        if not self.screen:
+            raise OSError("GNU screen isn't installed (brew install screen)")
+        if not self.claude:
+            raise OSError("can't find the claude command")
+        env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
+        self.run([self.screen, "-dmS", self.name, self.claude, *COMMAND[1:]], cwd=self.path, env=env, check=True)
+        self.forget()
+        self.sleep(STARTUP_SEC)
+
+    def screen_text(self):
+        """What the session's window shows now."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "screen.txt")
+            self.screen_cmd("-X", "hardcopy", path)
+            for _ in range(10):  # screen writes it a moment later
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        return f.read()
+                self.sleep(0.05)
+        return ""
+
+    def check_trusted(self):
+        if TRUST_PROMPT in self.screen_text():
+            raise OSError(f"Claude Code asks whether to trust {self.path}. Answer it yourself "
+                          f"(screen -r {self.name}, then ctrl-a d to leave it running), then say it again")
+
+    def stop(self):
+        if self.running():
+            self.screen_cmd("-X", "quit")
+
+    def type(self, text):
+        """Paste text literally (screen's stuff would read ^ and \\ as escapes), then press Enter."""
+        if text:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as f:
+                f.write(text)
+            try:
+                self.screen_cmd("-X", "readbuf", f.name)
+                self.screen_cmd("-X", "paste", ".")
+            finally:
+                os.unlink(f.name)
+            self.sleep(ENTER_DELAY_SEC)
+        self.screen_cmd("-X", "stuff", "\r")
+
+    def last_prompt(self):
+        try:
+            return os.path.getmtime(self.stamp)
+        except OSError:
+            return None
+
+    def forget(self):
+        """A fresh conversation: the next prompt doesn't need a /clear first."""
+        try:
+            os.unlink(self.stamp)
+        except OSError:
+            pass
+
+    def send(self, text):
+        """Send a prompt, starting Claude Code if it isn't running, or clearing it if it has been idle."""
+        if not self.running():
+            self.start()
+            self.check_trusted()
+        else:
+            self.check_trusted()
+            last = self.last_prompt()
+            if last is not None and self.clock() - last > self.window:
+                self.type("/clear")
+        self.type(text)
+        os.makedirs(os.path.dirname(self.stamp), exist_ok=True)
+        with open(self.stamp, "w"):
+            pass  # its mtime says when
+
+    def clear(self):
+        """Clear the context of the running session (nothing to do if none is running)."""
+        if self.running():
+            self.check_trusted()
+            self.type("/clear")
+        self.forget()
+
+    def new(self):
+        """Restart Claude Code."""
+        self.stop()
+        self.start()
+
+
+def transcript_dirs(path, projects=PROJECTS):
+    """Where Claude Code keeps the transcripts of sessions in path (as given, and with symlinks resolved)."""
+    return [os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", p)) for p in dict.fromkeys([path, os.path.realpath(path)])]
+
+
+def latest_transcript(path, projects=PROJECTS):
+    files = [f for d in transcript_dirs(path, projects) for f in glob.glob(os.path.join(d, "*.jsonl"))]
+    return max(files, key=os.path.getmtime, default=None)
+
+
+def _clip(text, n=200):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def tool_label(block):
+    """A tool_use block -> what the call does, e.g. "Bash Check recent activity" (clipped)."""
+    args = block.get("input") or {}
+    arg = next((args[k] for k in TOOL_ARGS if isinstance(args.get(k), str) and args[k].strip()), "")
+    return _clip(f"{block.get('name', 'tool')} {arg}".strip())
+
+
+def messages(entry):
+    """One transcript line -> messages for the app: {"role": "user" | "assistant" | "tool" | "command", "text",
+    "time"}. Leaves out thinking, tool results, and what Claude Code adds to the conversation itself."""
+    kind, msg = entry.get("type"), entry.get("message") or {}
+    if kind not in ("user", "assistant") or entry.get("isMeta") or entry.get("isSidechain"):
+        return []
+    content = msg.get("content")
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+    out = []
+    for b in blocks:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "text" and b.get("text", "").strip():
+            text = b["text"].strip()
+            if kind == "user" and text.startswith("<"):  # a slash command, its output, a reminder…
+                command = re.search(r"<command-name>(.*?)</command-name>", text)
+                if command:
+                    out.append({"role": "command", "text": command[1].strip()})
+                continue
+            out.append({"role": kind, "text": text})
+        elif b.get("type") == "tool_use":
+            out.append({"role": "tool", "text": tool_label(b)})
+    for m in out:
+        m["time"] = entry.get("timestamp")
+    return out
+
+
+def turn_start(entry):
+    """A transcript line that starts a turn -> "notice" (a background task finished, e.g. Claude's own `say`)
+    or "prompt"; None for any other line."""
+    content = (entry.get("message") or {}).get("content")
+    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
+        return None
+    texts = [content] if isinstance(content, str) else [
+        b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"]
+    if not texts:
+        return None  # a tool result
+    return "notice" if texts[0].lstrip().startswith("<task-notification>") else "prompt"
+
+
+class Transcript:
+    """Follows the newest transcript of a directory's sessions, reading only what was added since."""
+
+    def __init__(self, path, projects=PROJECTS):
+        self.path, self.projects = path, projects
+        self.file, self.offset, self.rest = False, 0, b""  # False: not looked yet (None: no transcript)
+        self.notice = False  # in a turn a task notification started: Claude's reply to it is left out
+
+    @property
+    def session(self):
+        return os.path.basename(self.file)[:-len(".jsonl")] if self.file else None
+
+    def poll(self):
+        """-> (reset, new messages), or None if nothing changed. reset: a different session (or the first
+        look), whose messages these are from the start (the last MAX_MESSAGES)."""
+        latest = latest_transcript(self.path, self.projects)
+        reset = latest != self.file
+        if reset:
+            self.file, self.offset, self.rest, self.notice = latest, 0, b"", False
+        if not self.file:
+            return (True, []) if reset else None
+        try:
+            with open(self.file, "rb") as f:
+                f.seek(self.offset)
+                data = f.read()
+        except OSError:
+            return (True, []) if reset else None
+        self.offset += len(data)
+        *lines, self.rest = (self.rest + data).split(b"\n")
+        new = []
+        for line in lines:
+            try:
+                entry = json.loads(line)
+                turn = turn_start(entry)
+                if turn:
+                    self.notice = turn == "notice"
+                if not (self.notice and entry.get("type") == "assistant"):
+                    new += messages(entry)
+            except (ValueError, AttributeError):
+                continue
+        if not reset and not new:
+            return None
+        return reset, new[-MAX_MESSAGES:]
+
+
+SUBAGENT_TOOLS = ("Agent", "Task")  # the tool that runs a sub-agent (Task in older Claude Code)
+SUBAGENT_KEEP = 8  # finished sub-agents kept for the panel
+REPORT_MAX = 8000  # characters of a finished sub-agent's report that the pages get
+ASYNC_LAUNCHED = "Async agent launched"  # a background run's result: it hasn't finished yet
+
+
+def _json(line):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _added_lines(path, tail):
+    """The whole lines a file gained since tail ([offset, partial line]) was last read; none if it isn't there yet."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(tail[0])
+            data = f.read()
+    except OSError:
+        return []
+    tail[0] += len(data)
+    *lines, tail[1] = (tail[1] + data).split(b"\n")
+    return lines
+
+
+def _result_text(content):
+    """A tool_result's content (a string, or text blocks) as one string."""
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict))
+
+
+def _tag(body, name):
+    m = re.search(rf"<{name}>(.*?)</{name}>", body, re.S)
+    return m[1].strip() if m else ""
+
+
+def _activity(run, entry):
+    """A line of a sub-agent's own transcript: counts its tool calls and keeps what it's doing now."""
+    content = (entry.get("message") or {}).get("content")
+    if entry.get("type") != "assistant" or not isinstance(content, list):
+        return
+    for b in content:
+        if isinstance(b, dict) and b.get("type") == "tool_use":
+            run["doing"], run["calls"] = tool_label(b), run["calls"] + 1
+        elif isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip():
+            run["doing"] = _clip(b["text"])
+            run["report"] = b["text"].strip()  # the last text is the report, once the run has finished
+
+
+class Subagents:
+    """The sub-agents (the Agent tool's runs) of one Claude Code session: what each is for, whether it's running,
+    completed or failed, when it started and ended, and what it's doing now: its latest tool call or text, from its
+    own transcript in the session's subagents/ folder. Follows the session's transcript, reading only what was added."""
+
+    def __init__(self):
+        self.file = None  # the session's transcript, being followed
+        self.tail = [0, b""]  # how far that has been read
+        self.runs = {}  # tool_use id -> a run (see _parent); "agent" is its agentId, once it's known
+        self.tails = {}  # tool_use id -> how far the run's own transcript has been read
+        self.settled = set()  # finished runs whose own transcript has been read to the end
+
+    def poll(self, file):
+        """The sub-agents of the session whose transcript is file, for the panel: the running ones, then the last
+        SUBAGENT_KEEP finished, newest first. A different session (file) starts from nothing."""
+        if file != self.file:
+            self.__init__()
+            self.file = file
+        if not file:
+            return []
+        for line in _added_lines(file, self.tail):
+            entry = _json(line)
+            if entry:
+                self._parent(entry)
+        self._prune()
+        folder = file[:-len(".jsonl")]
+        for rid, run in self.runs.items():
+            if not run["agent"] or rid in self.settled:
+                continue
+            path = os.path.join(folder, "subagents", f"agent-{run['agent']}.jsonl")
+            for line in _added_lines(path, self.tails.setdefault(rid, [0, b""])):
+                entry = _json(line)
+                if entry:
+                    _activity(run, entry)
+            if run["status"] != "running":
+                self.settled.add(rid)
+        return [self._view(run) for run in self._ordered()]
+
+    @staticmethod
+    def _view(run):
+        """A run as the pages get it: no agent ID, and the report (clipped) only once it has finished."""
+        out = {k: v for k, v in run.items() if k not in ("agent", "report")}
+        done = run["status"] != "running" and run.get("report")
+        out["report"] = run["report"][:REPORT_MAX] if done else None
+        return out
+
+    def _parent(self, entry):
+        """A line of the session's transcript: a sub-agent started, a run's result, or a task notification."""
+        ts, kind = entry.get("timestamp"), entry.get("type")
+        content = (entry.get("message") or {}).get("content")
+        if kind == "assistant" and isinstance(content, list):
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in SUBAGENT_TOOLS:
+                    args = b.get("input") or {}
+                    self.runs[b.get("id")] = {
+                        "id": b.get("id"), "description": _clip(args.get("description") or args.get("prompt") or "", 200),
+                        "type": args.get("subagent_type") or "general-purpose",
+                        "background": args.get("run_in_background") in (True, "true"),
+                        "status": "running", "started": ts, "ended": None, "doing": "", "calls": 0, "agent": None,
+                        "report": None}
+        elif kind == "user" and isinstance(content, list):
+            for b in content:
+                run = self.runs.get(b.get("tool_use_id")) if isinstance(b, dict) and b.get("type") == "tool_result" else None
+                if run:
+                    text = _result_text(b.get("content"))
+                    found = re.search(r"agentId: ([0-9a-f]+)", text)
+                    run["agent"] = found[1] if found else run["agent"]
+                    if ASYNC_LAUNCHED not in text:  # a run in the foreground: its result is its report
+                        run["report"] = text.strip() or run["report"]
+                        self._finish(run, "failed" if b.get("is_error") else "completed", ts)
+        text = entry.get("content") if kind == "queue-operation" else content
+        if isinstance(text, str) and "<task-notification>" in text:
+            for body in re.findall(r"<task-notification>(.*?)</task-notification>", text, re.S):
+                run = self.runs.get(_tag(body, "tool-use-id"))
+                if run:
+                    run["agent"] = run["agent"] or _tag(body, "task-id")
+                    self._finish(run, "completed" if _tag(body, "status") == "completed" else "failed", ts)
+
+    @staticmethod
+    def _finish(run, status, ts):
+        run["status"], run["ended"] = status, ts
+
+    def _prune(self):
+        """Drops the finished runs beyond the last SUBAGENT_KEEP (the running ones are always kept)."""
+        finished = sorted((r for r in self.runs.values() if r["status"] != "running"),
+                          key=lambda r: r["ended"] or "", reverse=True)
+        for run in finished[SUBAGENT_KEEP:]:
+            del self.runs[run["id"]]
+            self.tails.pop(run["id"], None)
+            self.settled.discard(run["id"])
+
+    def _ordered(self):
+        runs = list(self.runs.values())
+        running = sorted((r for r in runs if r["status"] == "running"), key=lambda r: r["started"] or "", reverse=True)
+        finished = sorted((r for r in runs if r["status"] != "running"), key=lambda r: r["ended"] or "", reverse=True)
+        return running + finished

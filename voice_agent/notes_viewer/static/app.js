@@ -1,0 +1,619 @@
+/* Notes viewer: a hash-routed, read-only client for /api. No build step; marked, DOMPurify and highlight.js are vendored.
+ *   #/files/<enc folder>   folder listing (newest first)
+ *   #/view/<enc file>      one file: markdown, html (full screen), image, pdf, text
+ *   #/agent                Claude Code sessions for the notes folder
+ *   #/agent/<session id>   one session's prompts and replies, refreshed while open
+ *   #/voice                the voice agent: its service (start, stop, restart) and each endpoint's mute and devices
+ */
+(() => {
+  'use strict';
+
+  const app = document.getElementById('app');
+  const titleEl = document.getElementById('title');
+  const backBtn = document.getElementById('back');
+  const actionsEl = document.getElementById('actions');
+
+  const POLL_MS = 4000;
+  const LIVE_FADE_MS = 8000; // the live transcription goes this long after the last words
+  const SHOW_LAST = 150; // turns rendered at once in a session; earlier ones load on request
+  const TEXT_LIMIT = 2_000_000;
+  const BADGE = { folder: 'DIR', markdown: 'MD', html: 'HTML', image: 'IMG', pdf: 'PDF', text: 'TXT', binary: 'BIN' };
+  const KIND_LABEL = { folder: 'Folder', markdown: 'Markdown', html: 'HTML', image: 'Image', pdf: 'PDF', text: 'Text', binary: 'File' };
+
+  let pollTimer = null;
+  let renderId = 0; // guards against an old async render finishing after a newer route
+
+  // ---- small helpers -------------------------------------------------------------------------------------
+
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'html') el.innerHTML = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of kids.flat()) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  const enc = (s) => encodeURIComponent(s);
+  const rawUrl = (p, download) => `/api/raw?path=${enc(p)}${download ? '&download=1' : ''}`;
+  const baseName = (p) => p.split('/').filter(Boolean).pop() || 'Notes';
+  const parentOf = (p) => p.split('/').filter(Boolean).slice(0, -1).join('/');
+
+  function fmtSize(n) {
+    if (n == null) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1048576).toFixed(1)} MB`;
+  }
+
+  function fmtWhen(x) {
+    const d = typeof x === 'number' ? new Date(x * 1000) : new Date(x);
+    const secs = (Date.now() - d.getTime()) / 1000;
+    if (secs < 60) return 'just now';
+    if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
+    if (secs < 86400) return `${Math.floor(secs / 3600)} h ago`;
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
+      ', ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function fmtClock(x) {
+    const d = new Date(x);
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return sameDay
+      ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+      : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+
+  // a relative link inside a document, resolved against the document's folder
+  function resolveRel(dir, rel) {
+    let decoded = rel;
+    try { decoded = decodeURIComponent(rel); } catch (_) { /* keep as written */ }
+    const out = dir ? dir.split('/').filter(Boolean) : [];
+    for (const seg of decoded.split('/')) {
+      if (seg === '' || seg === '.') continue;
+      if (seg === '..') out.pop();
+      else out.push(seg);
+    }
+    return out.join('/');
+  }
+
+  const isLocalRef = (s) => s && !/^[a-z][a-z0-9+.-]*:/i.test(s) && !s.startsWith('//') && !s.startsWith('#') && !s.startsWith('/');
+
+  // ---- api -----------------------------------------------------------------------------------------------
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, { credentials: 'same-origin', ...opts });
+    if (res.status === 304) return res;
+    if (res.status === 401) {
+      throw new Error('Not authorised on this device. Open the link that includes ?token= once.');
+    }
+    if (!res.ok) {
+      let msg = `Error ${res.status}`;
+      try { msg = (await res.json()).error || msg; } catch (_) { /* not json */ }
+      throw new Error(msg);
+    }
+    return res;
+  }
+
+  // ---- chrome: title, back button, actions, tabs --------------------------------------------------------
+
+  function setChrome({ title, back = null, actions = [], tab = null }) {
+    titleEl.textContent = title;
+    document.title = title === 'Dispatch' ? 'Dispatch' : `${title} - Dispatch`;
+    if (back) {
+      backBtn.hidden = false;
+      backBtn.onclick = () => { location.hash = back; };
+    } else {
+      backBtn.hidden = true;
+      backBtn.onclick = null;
+    }
+    actionsEl.replaceChildren(...actions);
+    for (const a of document.querySelectorAll('.tabbar a')) {
+      a.classList.toggle('on', a.dataset.tab === tab);
+    }
+  }
+
+  function showError(msg) {
+    app.replaceChildren(h('div', { class: 'center' }, h('p', null, msg)));
+  }
+
+  function stopPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  // the voice agent's transcription, live at the top of a conversation (a stream from /api/voice/events)
+  let liveSrc = null;
+  let liveTimer = null;
+
+  function stopLive() {
+    if (liveSrc) liveSrc.close();
+    liveSrc = null;
+    clearTimeout(liveTimer);
+    liveTimer = null;
+  }
+
+  function startLive(bar) {
+    stopLive();
+    const text = bar.querySelector('.live-text');
+    const show = (msg, cls) => {
+      bar.className = `live-bar ${cls}`;
+      text.textContent = msg;
+      bar.hidden = false;
+    };
+    const hide = () => { bar.hidden = true; };
+    liveSrc = new EventSource('/api/voice/events');
+    liveSrc.onmessage = (m) => {
+      let ev;
+      try { ev = JSON.parse(m.data); } catch (_) { return; }
+      if (ev.event === 'offline') return show('Dispatch offline', 'offline');
+      if (ev.event !== 'transcript') return;
+      clearTimeout(liveTimer);
+      const said = [ev.text, ev.partial].filter(Boolean).join(' ').trim();
+      if (!said) return hide();
+      show(said, 'live');
+      liveTimer = setTimeout(hide, LIVE_FADE_MS); // stale text goes once the speech has stopped
+    };
+  }
+
+  function liveBar() {
+    return h('div', { class: 'live-bar', hidden: true },
+      h('span', { class: 'live-dot' }), h('span', { class: 'live-text' }));
+  }
+
+  // the sub-agents of a session (the Agent tool's runs), at the bottom of the conversation
+  const SUB_STATE = { running: 'Running', completed: 'Done', failed: 'Failed' };
+
+  function subagentsNode(runs) {
+    if (!runs || !runs.length) return null;
+    return h('div', { class: 'subs' },
+      h('div', { class: 'section' }, `Sub-agents (${runs.length})`),
+      h('div', { class: 'list' }, runs.map((r) => {
+        const meta = [
+          r.type,
+          r.background ? 'background' : null,
+          r.calls ? `${r.calls} tool call${r.calls === 1 ? '' : 's'}` : null,
+          r.started ? fmtClock(r.started) : null,
+        ].filter(Boolean).join(' · ');
+        return h('details', { class: `sub ${r.status}` },
+          h('summary', null,
+            h('span', { class: `pill ${r.status === 'completed' ? 'live' : r.status === 'failed' ? 'muted-pill' : ''}` },
+              SUB_STATE[r.status] || r.status),
+            h('span', { class: 'name' }, r.description || 'Sub-agent')),
+          h('div', { class: 'meta' }, meta),
+          r.status === 'running' && r.doing ? h('div', { class: 'meta' }, `Now: ${r.doing}`) : null,
+          r.report
+            ? h('div', { class: 'sub-report' }, renderMarkdown(r.report, ''))
+            : h('p', { class: 'meta' }, r.status === 'running' ? 'Still running.' : 'No report.'));
+      })));
+  }
+
+  // ---- folders -------------------------------------------------------------------------------------------
+
+  function crumbs(path) {
+    const parts = path.split('/').filter(Boolean);
+    const nodes = [h('a', { href: '#/files/' }, 'Notes')];
+    let acc = '';
+    for (const p of parts) {
+      acc = acc ? `${acc}/${p}` : p;
+      nodes.push(' / ', h('a', { href: `#/files/${enc(acc)}` }, p));
+    }
+    return h('div', { class: 'crumbs' }, ...nodes);
+  }
+
+  async function renderFolder(path, id) {
+    setChrome({
+      title: path ? baseName(path) : 'Dispatch',
+      back: path ? `#/files/${enc(parentOf(path))}` : null,
+      tab: 'files',
+    });
+    const data = await (await api(`/api/list?path=${enc(path)}`)).json();
+    if (id !== renderId) return;
+    const rows = data.entries.map((e) => h('a', {
+      class: 'row',
+      href: e.type === 'dir' ? `#/files/${enc(e.path)}` : `#/view/${enc(e.path)}`,
+    },
+      h('span', { class: `badge ${e.kind}` }, BADGE[e.kind] || 'FILE'),
+      h('span', { class: 'main' },
+        h('div', { class: 'name' }, e.name),
+        h('div', { class: 'meta' },
+          [KIND_LABEL[e.kind] || 'File', e.size != null ? fmtSize(e.size) : null, fmtWhen(e.mtime)]
+            .filter(Boolean).join(' · '))),
+      h('span', { class: 'chev' }, '›')));
+    app.replaceChildren(h('div', { class: 'column' },
+      crumbs(path),
+      rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'muted' }, 'Nothing here yet.')));
+    app.scrollTop = 0;
+  }
+
+  // ---- one file ------------------------------------------------------------------------------------------
+
+  function renderMarkdown(text, dir) {
+    const html = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }));
+    const body = h('div', { class: 'md' });
+    body.innerHTML = html;
+    for (const img of body.querySelectorAll('img')) {
+      const src = img.getAttribute('src');
+      if (isLocalRef(src)) img.setAttribute('src', rawUrl(resolveRel(dir, src.split('#')[0])));
+    }
+    for (const a of body.querySelectorAll('a[href]')) {
+      const href = a.getAttribute('href');
+      if (href.startsWith('#')) {
+        a.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          const target = document.getElementById(decodeURIComponent(href.slice(1)));
+          if (target) target.scrollIntoView();
+        });
+      } else if (isLocalRef(href)) {
+        const [p] = href.split('#');
+        a.setAttribute('href', `#/view/${enc(resolveRel(dir, p))}`);
+      } else {
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+      }
+    }
+    for (const el of body.querySelectorAll('pre code')) {
+      try { hljs.highlightElement(el); } catch (_) { /* leave it plain */ }
+    }
+    return body;
+  }
+
+  async function renderFile(path, id) {
+    const parent = parentOf(path);
+    const name = baseName(path);
+    const listing = await (await api(`/api/list?path=${enc(parent)}`)).json();
+    if (id !== renderId) return;
+    const entry = listing.entries.find((e) => e.path === path);
+    if (!entry) return showError('That file is not in the notes folder any more.');
+    if (entry.type === 'dir') { location.hash = `#/files/${enc(path)}`; return; }
+
+    const back = `#/files/${enc(parent)}`;
+    const actions = [
+      h('a', { class: 'btn', href: rawUrl(path), target: '_blank', rel: 'noopener' }, 'Raw'),
+      h('a', { class: 'btn', href: rawUrl(path, true) }, 'Download'),
+    ];
+    setChrome({ title: name, back, actions, tab: 'files' });
+    app.scrollTop = 0;
+
+    if (entry.kind === 'html') {
+      app.classList.add('full');
+      const frame = h('iframe', { class: 'fill', src: rawUrl(path), title: name });
+      app.replaceChildren(frame);
+      return;
+    }
+    app.classList.remove('full');
+
+    if (entry.kind === 'image') {
+      app.replaceChildren(h('div', { class: 'column' }, h('img', { class: 'image-view', src: rawUrl(path), alt: name })));
+      return;
+    }
+    if (entry.kind === 'pdf') {
+      app.classList.add('full');
+      app.replaceChildren(h('iframe', { class: 'fill', src: rawUrl(path), title: name }));
+      return;
+    }
+    if (entry.kind === 'binary' || (entry.size != null && entry.size > TEXT_LIMIT)) {
+      app.replaceChildren(h('div', { class: 'center' },
+        h('p', null, entry.kind === 'binary' ? 'This file type cannot be shown here.' : 'This file is too large to show here.'),
+        h('a', { class: 'btn primary', href: rawUrl(path, true) }, `Download ${fmtSize(entry.size)}`)));
+      return;
+    }
+
+    const text = await (await api(rawUrl(path))).text();
+    if (id !== renderId) return;
+    if (entry.kind === 'markdown') {
+      app.replaceChildren(h('div', { class: 'column' }, renderMarkdown(text, parent)));
+    } else {
+      app.replaceChildren(h('pre', { class: 'text-view' }, text));
+    }
+    app.scrollTop = 0;
+  }
+
+  // ---- agent: sessions and one conversation --------------------------------------------------------------
+
+  async function renderSessions(id) {
+    setChrome({ title: 'Agent', tab: 'agent' });
+    const data = await (await api('/api/sessions')).json();
+    if (id !== renderId) return;
+    const current = data.sessions.find((s) => s.current);
+    const rows = data.sessions.map((s) => h('a', { class: 'row', href: `#/agent/${s.id}` },
+      h('span', { class: 'badge text' }, 'AI'),
+      h('span', { class: 'main' },
+        h('div', { class: 'name' }, s.title, s.current ? h('span', { class: 'pill live' }, 'live') : null),
+        h('div', { class: 'meta' }, `${s.turns} messages · ${fmtWhen(new Date(s.updated).getTime() / 1000)}`)),
+      h('span', { class: 'chev' }, '›')));
+    app.replaceChildren(h('div', { class: 'column' },
+      current ? h('a', { class: 'btn primary', href: `#/agent/${current.id}`, style: 'display:block;text-align:center;padding:12px;margin-bottom:14px' }, 'Open the current session') : null,
+      h('p', { class: 'muted small' }, 'Conversations with Claude Code in the notes folder, newest first.'),
+      rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'muted' }, 'No sessions yet.')));
+    app.scrollTop = 0;
+  }
+
+  function turnNode(t) {
+    const when = t.time ? h('div', { class: 'stamp' }, fmtClock(t.time)) : null;
+    if (t.role === 'user') {
+      return h('div', { class: 'turn user' }, h('div', { class: 'bubble' }, t.text), when);
+    }
+    const parts = [];
+    if (t.text) {
+      const body = h('div', { class: 'md' });
+      body.innerHTML = DOMPurify.sanitize(marked.parse(t.text, { gfm: true, breaks: false }));
+      for (const a of body.querySelectorAll('a[href]')) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); }
+      for (const el of body.querySelectorAll('pre code')) { try { hljs.highlightElement(el); } catch (_) { /* plain */ } }
+      parts.push(h('div', { class: 'bubble' }, body));
+    }
+    if (t.tools) parts.push(h('div', { class: 'tools' }, `ran ${t.tools} tool${t.tools === 1 ? '' : 's'}`));
+    if (when) parts.push(when);
+    return h('div', { class: 'turn assistant' }, ...parts);
+  }
+
+  async function renderSession(sid, id) {
+    setChrome({
+      title: 'Conversation',
+      back: '#/agent',
+      tab: 'agent',
+      actions: [h('button', { class: 'btn', onclick: () => { app.scrollTop = app.scrollHeight; } }, 'Latest')],
+    });
+    const box = h('div', { class: 'chat' });
+    const bar = liveBar();
+    app.replaceChildren(bar, box);
+    app.classList.remove('full');
+    startLive(bar);
+
+    let etag = null;
+    let showing = SHOW_LAST;
+    let first = true;
+    let last = null;
+
+    const draw = (data) => {
+      setChrome({
+        title: data.title || 'Conversation',
+        back: '#/agent',
+        tab: 'agent',
+        actions: [h('button', { class: 'btn', onclick: () => { app.scrollTop = app.scrollHeight; } }, 'Latest')],
+      });
+      const turns = data.turns;
+      const start = Math.max(0, turns.length - showing);
+      const nodes = [];
+      if (start > 0) {
+        nodes.push(h('button', { class: 'btn more', onclick: () => { showing += SHOW_LAST; last = null; refresh(true); } },
+          `Show ${Math.min(start, SHOW_LAST)} earlier`));
+      }
+      for (const t of turns.slice(start)) nodes.push(turnNode(t));
+      if (!turns.length) nodes.push(h('p', { class: 'muted' }, 'No messages yet.'));
+      const subs = subagentsNode(data.subagents);
+      if (subs) nodes.push(subs);
+      box.replaceChildren(...nodes);
+    };
+
+    const refresh = async (force = false) => {
+      if (document.hidden && !force) return;
+      try {
+        const res = await api(`/api/session/${enc(sid)}`, { headers: etag && !force ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
+        if (id !== renderId) return;
+        if (res.status === 304) return;
+        const data = await res.json();
+        etag = res.headers.get('ETag') || etag;
+        const nearBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
+        draw(data);
+        last = data;
+        if (first || nearBottom) app.scrollTop = app.scrollHeight;
+        first = false;
+      } catch (e) {
+        if (id === renderId && !last) showError(e.message);
+      }
+    };
+
+    await refresh(true);
+    stopPolling();
+    pollTimer = setInterval(() => refresh(false), POLL_MS);
+  }
+
+  // ---- voice: the voice agent's service, and each audio endpoint's mute and devices -----------------------
+
+  const VOICE_POLL_MS = 5000;
+  const SYSTEM_DEFAULT = 'System default';
+  const CONTROL_HEADERS = { 'Content-Type': 'application/json', 'X-Notes-Viewer': '1' };
+  const DONE = {
+    start: 'Started. It can take a few seconds to answer.',
+    stop: 'Stopped.',
+    restart: 'Restarted. It can take a few seconds to answer.',
+  };
+
+  // a control call (POST, with the header the server requires); the error text is shown on the page
+  async function voiceControl(url, body) {
+    return (await api(url, { method: 'POST', headers: CONTROL_HEADERS, body: JSON.stringify(body || {}) })).json();
+  }
+
+  function serviceCard(data, busy, act) {
+    const svc = data.service;
+    const [word, tone] = svc.answering ? ['Running', 'ok'] : svc.loaded ? ['Not answering', 'warn'] : ['Stopped', 'off'];
+    const facts = [svc.pid ? `pid ${svc.pid}` : null, data.voice && svc.answering ? `voice input: ${data.voice.state}` : null]
+      .filter(Boolean).join(' · ');
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('span', { class: `dot ${tone}` }), h('span', null, `Dispatch: ${word}`)),
+      facts ? h('div', { class: 'meta' }, facts) : null,
+      data.error ? h('div', { class: 'meta' }, data.error) : null,
+      h('div', { class: 'btns' },
+        h('button', { class: 'btn', disabled: svc.answering || busy || null, onclick: () => act('start') }, 'Start'),
+        h('button', { class: 'btn', disabled: !svc.loaded || busy || null, onclick: () => act('restart') }, 'Restart'),
+        h('button', {
+          class: 'btn danger',
+          disabled: !svc.loaded || busy || null,
+          onclick: () => {
+            if (confirm('Stop Dispatch? Speech, voice input and every endpoint stay off until you start it again.')) {
+              act('stop');
+            }
+          },
+        }, 'Stop')));
+  }
+
+  function endpointRow(ep, devices, on, change) {
+    const muted = !ep.enabled;
+    const live = muted ? 'muted' : ep.voice ? ep.voice.state : 'not listening';
+    const pick = (side, label) => {
+      const names = (side === 'input' ? devices.inputs : devices.outputs).filter((n) => n !== SYSTEM_DEFAULT);
+      const current = ep[side];
+      const options = [SYSTEM_DEFAULT, ...names];
+      if (!options.includes(current)) options.push(current); // a device that is not connected keeps its place
+      const gone = (o) => o !== SYSTEM_DEFAULT && !names.includes(o);
+      const select = h('select', {
+        class: 'pick',
+        'aria-label': `${ep.name} ${label.toLowerCase()}`,
+        disabled: !on || null,
+        onchange: (ev) => change(ep.id, { [side]: ev.target.value }),
+      }, options.map((o) => h('option', { value: o, selected: o === current || null },
+        o === current && gone(o) ? `${o} (not connected)` : o)));
+      const msg = ep.state && ep.state[side] && ep.state[side].message;
+      return h('label', { class: 'field' },
+        h('span', { class: 'field-label' }, label), select,
+        msg ? h('span', { class: 'meta' }, msg) : null);
+    };
+    return h('div', { class: 'ep' },
+      h('div', { class: 'card-head' }, h('span', null, ep.name),
+        h('span', { class: `pill ${muted ? 'muted-pill' : 'live'}` }, live)),
+      h('label', { class: 'switch' },
+        h('span', null, 'Muted'),
+        h('input', {
+          type: 'checkbox',
+          role: 'switch',
+          checked: muted || null,
+          disabled: !on || null,
+          onchange: (ev) => change(ep.id, { enabled: !ev.target.checked }),
+        }),
+        h('span', { class: 'track' })),
+      pick('input', 'Microphone'),
+      pick('output', 'Speaker'));
+  }
+
+  function voiceView(data, busy, note, act, change) {
+    const on = data.service.answering;
+    const devices = data.devices || { inputs: [], outputs: [] };
+    return h('div', { class: 'column' },
+      serviceCard(data, busy, act),
+      note ? h('p', { class: 'note small' }, note) : null,
+      h('h2', { class: 'section' }, 'Endpoints'),
+      h('p', { class: 'muted small' }, on
+        ? 'Muted closes the endpoint\'s microphone and refuses what it hears. It says "Muted" on its speaker, and "Unmuted" when it is back.'
+        : 'Dispatch is not answering. Start it to change these.'),
+      data.endpoints.length
+        ? h('div', { class: 'list' }, data.endpoints.map((ep) => endpointRow(ep, devices, on, change)))
+        : h('p', { class: 'muted' }, 'No endpoints.'));
+  }
+
+  async function renderVoice(id) {
+    setChrome({ title: 'Voice', tab: 'voice' });
+    let last = null; // the status as it was last drawn
+    let shown = null; // its JSON, so an unchanged poll doesn't redraw the page
+    let note = ''; // what the last action said
+    let busy = false; // a service action is in flight
+
+    const draw = () => {
+      if (last) app.replaceChildren(voiceView(last, busy, note, act, change));
+    };
+
+    const load = async (force = false) => {
+      if (document.hidden && !force) return;
+      try {
+        const data = await (await api('/api/voice/status', { cache: 'no-store' })).json();
+        if (id !== renderId) return;
+        const key = JSON.stringify(data);
+        const picking = document.activeElement && document.activeElement.tagName === 'SELECT';
+        if (!force && (key === shown || picking)) return; // don't close an open device list under the finger
+        shown = key;
+        last = data;
+        draw();
+      } catch (e) {
+        if (id === renderId) showError(e.message);
+      }
+    };
+
+    const act = async (name) => {
+      if (busy) return;
+      busy = true;
+      note = '';
+      draw();
+      try {
+        const r = await voiceControl(`/api/voice/service/${name}`);
+        note = r.ok ? DONE[name] : `Could not ${name} it: ${r.output || 'see the notes viewer log'}`;
+      } catch (e) {
+        note = e.message;
+      }
+      busy = false;
+      if (id === renderId) await load(true);
+    };
+
+    const change = async (eid, body) => {
+      note = '';
+      try {
+        await voiceControl(`/api/voice/endpoints/${enc(eid)}`, body);
+      } catch (e) {
+        note = e.message;
+      }
+      if (id === renderId) await load(true); // the page shows what the service now has, even after an error
+    };
+
+    await load(true);
+    stopPolling();
+    pollTimer = setInterval(() => load(false), VOICE_POLL_MS);
+  }
+
+  // ---- router --------------------------------------------------------------------------------------------
+
+  function parseHash() {
+    const raw = location.hash.replace(/^#\/?/, '');
+    const slash = raw.indexOf('/');
+    const section = slash === -1 ? raw : raw.slice(0, slash);
+    const rest = slash === -1 ? '' : raw.slice(slash + 1);
+    let arg = '';
+    try { arg = decodeURIComponent(rest); } catch (_) { arg = rest; }
+    return { section: section || 'files', arg };
+  }
+
+  async function route() {
+    const id = ++renderId;
+    stopPolling();
+    stopLive();
+    app.classList.remove('full');
+    const { section, arg } = parseHash();
+    try {
+      if (section === 'agent') {
+        if (arg) await renderSession(arg, id);
+        else await renderSessions(id);
+      } else if (section === 'voice') {
+        await renderVoice(id);
+      } else if (section === 'view') {
+        await renderFile(arg, id);
+      } else {
+        await renderFolder(arg, id);
+      }
+    } catch (e) {
+      if (id === renderId) {
+        setChrome({ title: 'Dispatch', tab: section === 'agent' || section === 'voice' ? section : 'files' });
+        showError(e.message);
+      }
+    }
+  }
+
+  window.addEventListener('hashchange', route);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && location.hash.startsWith('#/agent/')) {
+      route();
+    }
+  });
+  if (!location.hash || location.hash === '#') {
+    history.replaceState(null, '', '#/files/');
+  }
+  route();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* needs https or localhost; the app works without it */ });
+  }
+})();
