@@ -75,10 +75,15 @@ than 30 days are dropped. Speech with no wake phrase is kept too, as "not for us
 **Parakeet, a second opinion.** Canary-Qwen is an LLM and can write fluent text for noise ("Transcript" for a hiss, "Um"
 for silence). Parakeet TDT 0.6B (`mlx-community/parakeet-tdt-0.6b-v2`, through `parakeet-mlx` on Apple silicon) runs on
 every finished phrase too, on its own thread, so sending never waits for it. Its text, the mean and lowest token
-confidence, the agreement with Canary (1 minus the word error rate of the two normalised texts), whether it heard nothing,
-and its time go on the phrase's record as `check`. The Transcripts tab shows the agreement (amber below 80%, red below
-50%, or "Parakeet heard nothing"), and the two texts with the differing words marked when a phrase is opened. Parakeet
-changes nothing that is sent or woken. If it fails to load, Canary runs alone and the log says so. Its first load
+confidence, the agreement with Canary, whether it heard nothing, and its time go on the phrase's record as `check`. The
+agreement comes from one alignment of the two texts (`check.align`): each column is a pair of words, or a word only one
+model wrote, with a similarity: 1 for the same word, part credit for a near-miss (a word spelled or sounding nearly the
+same, "Lee"/"Lane", "requests"/"request", "okay"/"ok"; two different spellings that sound alike score at most 0.9), 0
+for a miss. The agreement is the sum of the similarities over the columns, divided by their number, and the sentences
+get the same score over their own columns. The Transcripts tab shows the agreement (amber below 80%, red below 50%, or
+"Parakeet heard nothing"), the two texts word by word (near-misses lightly marked with the other model's word as a
+tooltip, misses strongly), and each sentence's score when a phrase has more than one.
+Parakeet changes nothing that is sent or woken. If it fails to load, Canary runs alone and the log says so. Its first load
 downloads about 1.2 GB into the Hugging Face cache, as Canary's does. Check logic: `voice_agent/check.py`; model and
 checker: `voice_agent/voice/parakeet.py`.
 
@@ -289,7 +294,7 @@ output in `notes-viewer.stderr.log`), `make notes-uninstall`, `make notes-icons`
 | `voice_agent/tts.py` | Kokoro generation and playback |
 | `voice_agent/web.py` | the HTTP API and server-sent events |
 | `voice_agent/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
-| `voice_agent/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the agreement, the word diff, and the background checker |
+| `voice_agent/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the agreement, the alignment and agreement, and the background checker |
 | `voice_agent/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
 | `voice_agent/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
 | `voice_agent/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |

@@ -114,6 +114,11 @@
   #trList .said .who { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
   #trList .said .pk { color:var(--muted); font-size:13px; }
   #trList .said .meta { font-size:11px; color:var(--muted); margin-left:6px; }
+  #trList .said.two + .said.two { margin-top:4px; padding-top:4px; border-top:1px dashed var(--line); }
+  #trList .said .pct { margin-left:6px; font-size:11px; color:var(--muted); }
+  #trList .said .pct.weak { color:var(--warn); font-weight:600; }
+  #trList .said mark { background:color-mix(in srgb, var(--warn) 35%, transparent); color:inherit; border-radius:3px; }
+  #trList .said .near { background:color-mix(in srgb, var(--accent) 14%, transparent); border-radius:3px; }
   #trList .said mark { background:color-mix(in srgb, var(--warn) 35%, transparent); color:inherit; border-radius:3px; }
   #trMore[hidden] { display:none; }
   @media (min-width: 720px) { .agentBody, body[data-tab="agent"] .agentBody { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows:minmax(0, 1fr); } }
@@ -902,14 +907,34 @@ function trCheckBadge(c, text) {
 }
 // What was heard: with a check, both models' texts on labelled lines (Canary-Qwen's is the one that's used), the
 // words they don't share highlighted, and Parakeet's confidence; without one, just the text
+// The two texts word by word, from the alignment (check.align): [canary line, parakeet line]. A word the models share
+// is plain; a near-miss is lightly marked, its tooltip the other model's word; a word only one of them wrote, or a pair
+// that differs, is marked strongly.
+function trLines(cols) {
+  const side = who => cols.filter(c => c[who] != null).map(c => {
+    const w = c[who], st = c[3];
+    if (st === "same") return esc(w);
+    if (st === "near") return `<span class="near" title="${esc((who ? "Canary: " : "Parakeet: ") + (c[1 - who] || ""))}">${esc(w)}</span>`;
+    return `<mark>${esc(w)}</mark>`;
+  }).join(" ");
+  return [side(0), side(1)];
+}
 function trSaid(text, c) {
   if (!c || c.text === undefined) return `<div class="said">${esc(text) || "<i>no words</i>"}</div>`;
-  const words = list => list && list.length ? list.map(([w, same]) => same ? esc(w) : `<mark>${esc(w)}</mark>`).join(" ") : "<i>nothing</i>";
-  const d = c.diff || { canary: [], parakeet: [] };
+  const cols = c.alignment || [];
   const conf = c.mean_confidence == null ? "" : `confidence ${c.mean_confidence.toFixed(2)}, lowest ${c.min_confidence.toFixed(2)}`;
   const meta = [conf, c.ms == null ? "" : `${Math.round(c.ms)} ms`].filter(Boolean).join(" · ");
-  return `<div class="said two"><span class="who">Canary</span><span>${d.canary && d.canary.length ? words(d.canary) : esc(text) || "<i>no words</i>"}</span>
-    <span class="who">Parakeet</span><span class="pk">${words(d.parakeet)}${meta ? `<span class="meta">${esc(meta)}</span>` : ""}</span></div>`;
+  const sents = c.sentences || [];
+  if (sents.length > 1) { // each sentence with its own score (a weak one coloured); the model's timing once below
+    return sents.map(s => {
+      const [a, b] = trLines(cols.slice(s.from, s.to));
+      return `<div class="said two"><span class="who">Canary</span><span>${a || "<i>nothing</i>"}<span class="pct${s.agreement < 0.5 ? " weak" : ""}">${Math.round(s.agreement * 100)}%</span></span>
+        <span class="who">Parakeet</span><span class="pk">${b || "<i>nothing</i>"}</span></div>`;
+    }).join("") + (meta ? `<div class="said"><span class="meta">${esc(meta)}</span></div>` : "");
+  }
+  const [a, b] = trLines(cols);
+  return `<div class="said two"><span class="who">Canary</span><span>${a || esc(text) || "<i>no words</i>"}</span>
+    <span class="who">Parakeet</span><span class="pk">${b || "<i>nothing</i>"}${meta ? `<span class="meta">${esc(meta)}</span>` : ""}</span></div>`;
 }
 // A group's texts: Canary-Qwen's joined, and Parakeet's joined from its parts' checks (when any part has one)
 function trGroupSaid(g) {

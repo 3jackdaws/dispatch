@@ -59,13 +59,16 @@ def group(rows, gap=GROUP_GAP_SEC):
 
 
 def _shown(r):
-    """A record as the page shows it: its check with the word diff against Canary's text (check.diff), and the
-    agreement worked out again, so records stored before a change to how it's scored show the current score."""
+    """A record as the page shows it: its check with the alignment of the two texts (check.align), each sentence's score
+    (check.sentences), and the agreement worked out again from that alignment, so records stored before a change to how
+    it's scored show the current score."""
     c = r.get("check")
     if not isinstance(c, dict) or "text" not in c:
         return r
-    return {**r, "check": {**c, "agreement": round(compare.agreement(r.get("text"), c["text"]), 3),
-                           "diff": compare.diff(r.get("text"), c["text"])}}
+    text, parakeet = r.get("text"), c["text"]
+    return {**r, "check": {**c, "agreement": round(compare.agreement(text, parakeet), 3),
+                           "alignment": compare.align(text, parakeet),
+                           "sentences": compare.sentences(text, parakeet)}}
 
 
 class History:

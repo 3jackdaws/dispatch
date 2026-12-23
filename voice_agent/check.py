@@ -7,7 +7,6 @@ that gives part credit for a near-miss: a word spelled or sounding nearly the sa
 "request", "okay" and "ok") costs less than a whole word. It's over the longer of the two, so 1.0 is the same words
 and 0.0 is nothing in common.
 """
-import difflib
 import re
 
 
@@ -62,40 +61,101 @@ def similar(a, b):
     if a == b:
         return 1.0
     sa, sb = sounds(a), sounds(b)
-    s = max(1 - _edits(a, b) / max(len(a), len(b)), 1 - _edits(sa, sb) / max(len(sa), len(sb), 1))
+    s = 1 - _edits(a, b) / max(len(a), len(b))
+    if min(len(sa), len(sb)) >= 2:  # a key of one consonant ("see" is "s") matches far too many words: spelling only
+        s = max(s, 1 - _edits(sa, sb) / max(len(sa), len(sb)))
     return s if s >= NEAR else 0.0
 
 
+HOMOPHONE_MAX = 0.9  # two different spellings that sound alike score at most this: "same" is only the identical word
+_ENDS = re.compile(r"[.!?][\"')\]]*$")  # a word that ends a sentence
+
+
+def _words(text):
+    """(word as written, key) for each word with letters or digits. The key is its normalised letters, so "Hello," is
+    "hello" and "well-known" is "wellknown". Words that are only punctuation aren't compared."""
+    out = []
+    for w in str(text or "").split():
+        key = "".join(normalise(w))
+        if key:
+            out.append((w, key))
+    return out
+
+
+def align(canary, parakeet):
+    """One alignment of the two texts, as columns (canary word or None, parakeet word or None, similarity, status):
+    status is "same" (the identical word), "near" (a near-miss, see similar), "differ" (paired, nothing alike),
+    "canary-only" or "parakeet-only" (a word the other model didn't write). It's the backtrace of the same soft edit
+    distance agreement() used to take, so the columns are the score's own work."""
+    a, b = _words(canary), _words(parakeet)
+    n, m = len(a), len(b)
+    cost = [[0.0] * (m + 1) for _ in range(n + 1)]  # the least cost of lining up a[:i] with b[:j]
+    move = [[""] * (m + 1) for _ in range(n + 1)]  # the step that gave it: diagonal (pair), up (canary-only), left
+    sim = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        cost[i][0], move[i][0] = float(i), "u"
+    for j in range(1, m + 1):
+        cost[0][j], move[0][j] = float(j), "l"
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            s = similar(a[i - 1][1], b[j - 1][1])
+            if a[i - 1][1] != b[j - 1][1]:
+                s = min(s, HOMOPHONE_MAX)
+            sim[i][j] = s
+            options = [(cost[i - 1][j - 1] + 1 - s, "d"), (cost[i - 1][j] + 1, "u"), (cost[i][j - 1] + 1, "l")]
+            cost[i][j], move[i][j] = min(options, key=lambda o: o[0])  # ties: the earlier option, a pair first
+    cols = []
+    i, j = n, m
+    while i or j:
+        step = move[i][j]
+        if step == "d":
+            s = sim[i][j]
+            status = "same" if a[i - 1][1] == b[j - 1][1] else "near" if s > 0 else "differ"
+            cols.append((a[i - 1][0], b[j - 1][0], round(s, 3), status))
+            i, j = i - 1, j - 1
+        elif step == "u":
+            cols.append((a[i - 1][0], None, 0.0, "canary-only"))
+            i -= 1
+        else:
+            cols.append((None, b[j - 1][0], 0.0, "parakeet-only"))
+            j -= 1
+    cols.reverse()
+    return cols
+
+
 def agreement(canary, parakeet):
-    """How far the two texts agree, from 0.0 to 1.0 (see the module): 1 minus their word edit distance, where
-    substituting a near-miss costs only what the words differ by, over the longer text's word count."""
-    a, b = normalise(canary), normalise(parakeet)
-    if not a and not b:
+    """How far the two texts agree, from 0.0 to 1.0: the similarities of the alignment's columns over their number, so
+    the score and the highlighting are the same work. The same words are 1.0; a near-miss counts for part; a word one
+    model didn't write counts for nothing. Two texts with no words at all agree."""
+    cols = align(canary, parakeet)
+    if not cols:
         return 1.0
-    prev = [float(j) for j in range(len(b) + 1)]
-    for i, x in enumerate(a, 1):
-        cur = [float(i)]
-        for j, y in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + 1 - similar(x, y)))
-        prev = cur
-    return max(0.0, 1.0 - prev[-1] / max(len(a), len(b)))
+    return sum(c[2] for c in cols) / len(cols)
 
 
-def diff(canary, parakeet):
-    """The two texts word by word, with the words they don't share marked: {"canary": [[word, same], ...],
-    "parakeet": [[word, same], ...]}. The words are as written (case and punctuation kept); "same" is about the
-    normalised word, so "Hello," and "hello" agree."""
-    a_words = str(canary or "").split()
-    b_words = str(parakeet or "").split()
-    a_norm = ["".join(normalise(w)) for w in a_words]  # a word's key: its normalised letters ("" for a lone mark)
-    b_norm = ["".join(normalise(w)) for w in b_words]
-    a_same, b_same = [False] * len(a_words), [False] * len(b_words)
-    for block in difflib.SequenceMatcher(None, a_norm, b_norm, autojunk=False).get_matching_blocks():
-        for k in range(block.size):
-            a_same[block.a + k] = True
-            b_same[block.b + k] = True
-    return {"canary": [[w, s] for w, s in zip(a_words, a_same)],
-            "parakeet": [[w, s] for w, s in zip(b_words, b_same)]}
+def sentences(canary, parakeet):
+    """The texts split into sentences, each with its Canary text, its Parakeet text and its own agreement: the columns
+    of the alignment, cut after a word that ends a sentence in Canary's text. Where Canary has no sentence punctuation
+    at all, Parakeet's is used. "from" and "to" are the sentence's columns in align(). A sentence is never empty."""
+    cols = align(canary, parakeet)
+    canary_punct = any(_ENDS.search(w) for w in str(canary or "").split())
+    out, cur = [], []
+    for k, c in enumerate(cols):
+        cur.append(k)
+        ends = (c[0] is not None and _ENDS.search(c[0])) or (not canary_punct and c[1] is not None and _ENDS.search(c[1]))
+        if ends:
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    result = []
+    for idx in out:
+        group = [cols[k] for k in idx]
+        result.append({"canary": " ".join(c[0] for c in group if c[0]),
+                       "parakeet": " ".join(c[1] for c in group if c[1]),
+                       "agreement": round(sum(c[2] for c in group) / len(group), 3),
+                       "from": idx[0], "to": idx[-1] + 1})
+    return result
 
 
 def summary(canary, parakeet_text, mean_confidence=None, min_confidence=None, ms=None, model=None):
