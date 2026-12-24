@@ -24,6 +24,7 @@ import uuid
 
 from . import house_guard
 from .voice import agent
+from .voice.targets import origin_tag
 
 HOUSE_DIR = os.path.expanduser(os.environ.get("DISPATCH_HOUSE_DIR") or "~/.dispatch/house")
 CLAUDE_JSON = os.path.expanduser("~/.claude.json")  # where Claude Code keeps its MCP servers (the home-assistant entry)
@@ -129,10 +130,11 @@ def _forget():
 LAST = {"at": None, "ok": None, "detail": ""}  # the last request: when, whether it was answered, and what went wrong (status)
 
 
-def ask(text, run=subprocess.run, claude=None):
-    """What the house agent says in reply to text (_ask), and the outcome kept in LAST for the Status tab."""
+def ask(text, run=subprocess.run, claude=None, origin=None):
+    """What the house agent says in reply to text (_ask), and the outcome kept in LAST for the Status tab. origin is the
+    endpoint (room) the request was said on, which the agent is told."""
     try:
-        reply = _ask(text, run=run, claude=claude)
+        reply = _ask(origin_tag(origin) + text, run=run, claude=claude)
     except HouseError as e:
         LAST.update(at=time.time(), ok=False, detail=str(e)[:200])
         raise

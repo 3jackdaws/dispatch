@@ -3,6 +3,12 @@ running in screen (AgentTarget, agent.py)."""
 import queue
 import threading
 
+
+def origin_tag(name):
+    """The words that open a prompt sent to Claude, naming the endpoint (room) it was said on; "" when unknown."""
+    return f"[from {name}] " if name else ""
+
+
 class AppTarget:
     """Types into one app with CGEvents: the one in front when dictation started, or a new Claude Code window.
     Nothing is typed while another app is in front. Needs Accessibility permission for the app that runs
@@ -16,19 +22,21 @@ class AppTarget:
         self.app = None  # bundle ID of the app we type into
         self.opening = None  # the osascript opening a Claude Code window, until the window is up
         self.blocked = None
+        self.launched = False  # True while dictation goes to a window opened for Claude Code
 
     def aim(self, action):
         """Type into the app the action names from now on: TYPE (or None) is the app in front, "claude:<dir>"
         a new Claude Code window there. True if that's somewhere new, so what was dictated stays behind."""
         if self.launch.is_launch(action or ""):
             self.app = self.terminal or self.launch.system_terminal()
+            self.launched = True
             try:
                 self.opening = self.launch.open_session(self.launch.directory(action), self.app)
             except OSError as e:
                 self.emit({"event": "error", "message": f"can't open a terminal: {e}"})
                 self.app = None
             return True
-        app, self.opening = self.keys.frontmost_app(), None
+        app, self.opening, self.launched = self.keys.frontmost_app(), None, False
         new, self.app = app != self.app, app
         return new
 
@@ -155,13 +163,14 @@ class HomeTarget:
 class Targets:
     """Where dictation goes, as the wake phrase's action says: an app (AppTarget), an agent session, or Home Assistant."""
 
-    def __init__(self, emit, terminal=None, agent_window=30 * 60, registry=None, home=None):
+    def __init__(self, emit, terminal=None, agent_window=30 * 60, registry=None, home=None, origin=None):
         from . import agent
         from ..home import ask
         self.agent, self.emit, self.window = agent, emit, agent_window
         self.app = AppTarget(emit, terminal)
         self.registry = registry or AgentRegistry()
         self.home = home or HomeTarget(emit, lambda text: None, ask)
+        self.origin = origin or (lambda: None)  # the endpoint's name, for the tag on prompts to Claude
         self.current = self.app
 
     def aim(self, action):
@@ -175,6 +184,12 @@ class Targets:
         new = self.current is not self.app
         self.current = self.app
         return self.app.aim(action) or new
+
+    def prefix(self):
+        """What opens the prompt in the dictation: the origin tag when it goes to a Claude Code session (an agent, or a
+        window opened for Claude Code). Typed dictation and Home Assistant get none."""
+        to_claude = self.current is not self.home and (self.current is not self.app or self.app.launched)
+        return origin_tag(self.origin()) if to_claude else ""
 
     def agent_dir(self):
         """The directory of the agent session dictation goes to, or None."""

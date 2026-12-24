@@ -178,10 +178,10 @@ class TalkButton:
 
 @dataclass
 class Dictation:
-    """What we've typed into the prompt. target needs type_text(s), backspace(n), enter() and
+    """What we've typed into the prompt. target needs type_text(s), backspace(n), enter(), prefix() and
     ready() -> bool (False while typing would go to the wrong app; nothing is typed then)."""
 
-    target: object
+    target: object  # also prefix() -> the text that opens the prompt (targets.Targets)
     phrases: list = field(default_factory=list)  # finished phrases
     shown: str = ""  # exactly what we have typed into the prompt
 
@@ -195,9 +195,15 @@ class Dictation:
             out = join(out, p)
         return out
 
+    def wanted(self, partial=""):
+        """What the prompt should show: the committed phrases plus partial, opened by the target's prefix (nothing when
+        there's no text)."""
+        body = join(self.committed(), punctuate(partial))
+        return self.target.prefix() + body if body else ""
+
     def render(self, partial=""):
         """Make the prompt show the committed phrases plus partial. False if the target isn't ready."""
-        want = join(self.committed(), punctuate(partial))
+        want = self.wanted(partial)
         if want == self.shown:
             return True
         if not self.target.ready():
@@ -214,7 +220,7 @@ class Dictation:
 
     def behind(self):
         """True if the prompt doesn't show everything dictated yet (the target wasn't ready)."""
-        return self.committed() != self.shown
+        return self.wanted() != self.shown
 
     def forget(self):
         """Start afresh, leaving what was typed where it is (dictation moves to another app)."""

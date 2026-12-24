@@ -288,8 +288,14 @@ class Service:
         args = SimpleNamespace(name=ep["name"], partial_every=0.6, end_silence=0.8, idle_timeout=20, vad_threshold=0.5,
                                device=None, wake=[], submit_word="submit", terminal=None, agent_window=30,
                                on_wake="", auto_submit="smart")
+        def origin():
+            return (self.endpoint(eid) or ep)["name"]
+
+        def home_ask(text):
+            return self.ask_home(text, origin=origin())
+
         target = Targets(emit, v.get("terminal") or None, float(v["agent_window"]) * 60, registry=self.agent_targets,
-                         home=HomeTarget(emit, say, self.ask_home))
+                         home=HomeTarget(emit, say, home_ask), origin=origin)
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
                                    permit=permit, keep=keep)
         pipe.muted = bool(self.config.get()["muted"])
@@ -370,12 +376,13 @@ class Service:
         pipe.cmds.put(cmd)
         return True
 
-    def ask_home(self, text):
+    def ask_home(self, text, origin=None):
         """The reply to a home request. The house agent (house.py) answers when the voice settings say "agent". If it
-        can't (no claude, a failed or slow run), Home Assistant's Assist answers, so home control doesn't just stop."""
+        can't (no claude, a failed or slow run), Home Assistant's Assist answers, so home control doesn't just stop.
+        origin: the endpoint the request was said on (the house agent is told; Assist gets the words as they were)."""
         if self.config.get()["voice"].get("home_mode", "agent") == "agent":
             try:
-                return house.ask(text)
+                return house.ask(text, origin=origin)
             except house.HouseError as e:
                 log.warning("the house agent failed, Assist answers instead: %s", e)
         return ask(text)

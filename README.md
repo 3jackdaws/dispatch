@@ -51,6 +51,8 @@ A wake phrase counts at the start of what you say, not in the middle of a senten
 | `agent:<dir>` | The prompt goes to a Claude Code session running in the background (`screen -r` to watch it). It keeps its context for 30 minutes between wakes |
 | `home` | A Claude agent that can only use Home Assistant handles it, and speaks the reply. Falls back to Home Assistant's Assist if the agent fails |
 
+A prompt to a Claude Code session (`claude:`, `agent:`) starts with the endpoint it was said on, such as `[from Kitchen] turn on the lights`, and the house agent is told the same. Typed dictation (`type`) is only the words, and Assist gets the words as they were said.
+
 Dictation is sent when you say the submit word (`submit`), or by itself after a pause (`auto_submit`: `smart`, a
 number of seconds, or `off`).
 

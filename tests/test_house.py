@@ -181,6 +181,13 @@ class AskTest(Workspace):
         house.ask("and the desk?", run=run, claude="/usr/bin/claude")
         self.assertIn("--resume", calls[1][0])  # the same session, within its window
 
+    def test_the_agent_is_told_which_endpoint_the_request_came_from(self):
+        run, calls = self.fake_run()
+        house.ask("lights off", run=run, claude="/usr/bin/claude", origin="Kitchen")
+        self.assertEqual(calls[0][0][-1], "[from Kitchen] lights off")
+        house.ask("lights on", run=run, claude="/usr/bin/claude")
+        self.assertEqual(calls[1][0][-1], "lights on", "no endpoint, no tag")
+
     def test_a_failed_run_is_an_error_and_forgets_the_session(self):
         run, _ = self.fake_run(rc=1, stderr="boom")
         with self.assertRaises(house.HouseError):
@@ -241,7 +248,7 @@ class Service(unittest.TestCase):
         with mock.patch.object(service.house, "ask", return_value="The lights are off.") as agent_ask, \
                 mock.patch.object(service, "ask") as assist:
             self.assertEqual(self.svc.ask_home("what lights are on?"), "The lights are off.")
-        agent_ask.assert_called_once_with("what lights are on?")
+        agent_ask.assert_called_once_with("what lights are on?", origin=None)
         assist.assert_not_called()
 
     def test_a_failed_house_agent_falls_back_to_assist(self):

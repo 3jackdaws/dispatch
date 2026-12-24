@@ -15,6 +15,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from dispatch import audio, devices, endpoints, home
+from dispatch.voice.targets import Targets
 from dispatch.config import SPEAKERPHONE, Config
 from dispatch.service import Bus, Service
 from dispatch.voice import pipeline
@@ -434,6 +435,17 @@ GLOBAL_PHRASES = [{"phrase": "Input", "action": "type"}, {"phrase": "Computer", 
 class WakeTargets(unittest.TestCase):
     """An endpoint's own list of wake phrases: a plain phrase takes the global default, {phrase, action} its own target,
     and the permissions decide which targets are allowed."""
+
+    def test_only_prompts_to_claude_are_tagged_with_the_endpoint(self):
+        targets = Targets(lambda ev: None, origin=lambda: "Kitchen")
+        self.assertEqual(targets.prefix(), "", "typed into the app in front")
+        targets.app.launched = True  # a Claude Code window opened by a claude: wake phrase
+        self.assertEqual(targets.prefix(), "[from Kitchen] ")
+        targets.current = object()  # any other session, such as an agent's
+        self.assertEqual(targets.prefix(), "[from Kitchen] ")
+        targets.current = targets.home  # Home Assistant is told the endpoint by the service, not by the words
+        self.assertEqual(targets.prefix(), "")
+        self.assertEqual(Targets(lambda ev: None).prefix(), "", "no endpoint name, no tag")
 
     def test_both_forms_are_stored_one_way(self):
         ep = endpoints.normalise({"id": "k", "wake_phrases": ["hey claude", {"phrase": " Computer ", "action": "HOME"},

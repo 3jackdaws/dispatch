@@ -73,6 +73,9 @@ class FakeTarget:
     def ready(self):
         return True
 
+    def prefix(self):
+        return ""
+
     def type_text(self, s):
         self.text += s
 
@@ -81,6 +84,13 @@ class FakeTarget:
 
     def enter(self):
         pass
+
+
+class TaggedTarget(FakeTarget):
+    """A target for a Claude Code session: the prompt opens with the endpoint's tag."""
+
+    def prefix(self):
+        return "[from Kitchen] "
 
 
 def make_vi(wake_on=None):
@@ -124,6 +134,44 @@ def hear(vi, blocks):
 
 def states(vi):
     return [e["state"] for e in vi.events if e.get("event") == "voice"]
+
+
+class PromptTag(unittest.TestCase):
+    """The tag that names the endpoint opens a prompt to Claude, while it is being dictated, and goes with the words."""
+
+    def test_the_tag_opens_the_prompt_and_is_kept_while_words_are_added(self):
+        target = TaggedTarget()
+        d = Dictation(target)
+        d.phrases.append("turn on the lights")
+        self.assertTrue(d.render())
+        self.assertEqual(target.text, "[from Kitchen] turn on the lights")
+        self.assertFalse(d.behind())
+
+    def test_no_words_no_tag_and_clearing_takes_the_tag_back(self):
+        target = TaggedTarget()
+        d = Dictation(target)
+        d.render()
+        self.assertEqual(target.text, "")
+        d.phrases.append("lights")
+        d.render()
+        d.clear()
+        self.assertEqual(target.text, "")
+
+    def test_typed_dictation_gets_no_tag(self):
+        target = FakeTarget()
+        d = Dictation(target)
+        d.phrases.append("turn on the lights")
+        d.render()
+        self.assertEqual(target.text, "turn on the lights")
+
+    def test_submit_sends_the_tagged_prompt(self):
+        target = TaggedTarget()
+        sent = []
+        target.enter = lambda: sent.append(target.text)
+        d = Dictation(target)
+        d.phrases.append("turn on the lights")
+        self.assertTrue(d.submit())
+        self.assertEqual(sent, ["[from Kitchen] turn on the lights"])
 
 
 class WakeInSpeech(unittest.TestCase):
