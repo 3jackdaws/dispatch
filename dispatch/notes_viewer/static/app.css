@@ -63,7 +63,7 @@ a { color: var(--accent); text-decoration: none; }
 button, input { font: inherit; }
 /* the home-screen app: the page runs to the screen's bottom edge (iOS can leave the bottom inset out of a fixed inset:0) */
 @media (display-mode: standalone) {
-  body { bottom: auto; height: 100lvh; }
+  body { bottom: auto; height: 100dvh; }
 }
 .muted { color: var(--muted); }
 .pad { padding: 16px; }
