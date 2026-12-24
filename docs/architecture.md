@@ -1,0 +1,120 @@
+# Architecture
+
+## Name
+
+Dispatch is the name the user sees: the menu bar item, the web UI, the HUD, the microphone prompt and the notes viewer
+on the phone. The folder (`~/ai/voice-agent`), the Python package (`voice_agent`), the launchd labels
+(`local.voice-agent*`), the bundle ID (`com.ian.voice-agent`) and the app's path (`~/Applications/Voice Agent.app`)
+keep the old name on purpose. macOS ties the microphone and Accessibility grants to the bundle ID and path, and
+renaming either could silently lose them.
+
+## Processes
+
+It is one app, `Voice Agent.app`, with two processes from the same executable, so Activity Monitor and the privacy
+prompts name the app rather than `python`:
+
+| Process | LaunchAgent | What it does |
+| --- | --- | --- |
+| Service (`Voice Agent --service`) | `local.voice-agent` | Speech models, TTS, voice input, the HTTP API and the web UI on 127.0.0.1:8881 |
+| UI (`Voice Agent`) | `local.voice-agent-ui` | Menu bar item, HUD and the web UI window. Loads no models; it only polls the service |
+| Notes viewer (`python -m voice_agent.notes_viewer`) | `local.notes-viewer` | Phone web app on port 8890. Its own process, run from `.venv`, not in the bundle |
+
+- **Restarts**: both app jobs start at login and restart after a crash (`KeepAlive` with `SuccessfulExit=false`). The
+  service's restart exits with status 75 and launchd starts it again. Quit in the menu bar unloads both jobs, so they
+  stay quit until the next login.
+- **Why two processes**: speech recognition held the GIL and froze the menu bar and HUD. The UI polls `/status`
+  once a second from a worker thread, and counts the service as down only after 3 failed polls in a row.
+- **Windows**: the web UI is a WKWebView window opened from the menu bar. A second launch (from Finder, say) shows the
+  running window instead (single-instance lock `~/Library/Caches/com.ian.voice-agent/ui.lock`, then SIGUSR1). The app
+  has no Dock icon (`LSUIElement`).
+- **Build**: `app/build.sh` assembles `app/build/Voice Agent.app`. A small C host (`app/launcher.c`) loads
+  libpython from the bundle and runs `voice_agent/` and `menubar.py` in its own process. The stdlib and packages come
+  from `.venv` as copy-on-write clones. The code is copied in, so rebuild after changing `voice_agent/` or
+  `menubar.py`. The signature is ad hoc with the designated requirement set to the bundle ID, so the privacy grants
+  survive rebuilds.
+
+## Audio engine
+
+- Devices are read every 2 s from CoreAudio (`devices.py`).
+- The input is reopened when its device disappears or changes ID, when no audio arrives for 2 s, when the stream
+  stops, or after 3 callback errors within 5 s. A missing microphone is retried every 2 s.
+- Output is opened for each speech job and closed after 2 s idle. Chimes play through sounddevice on the same output.
+  afplay is not used, because it follows the system default.
+- Input and output on the same device (a speakerphone) are each found by name and side. Opening a Bluetooth headset's
+  output can drop its mic, and the watchdog reopens the input.
+- The speech models are loaded once and shared by all endpoints.
+
+## Parakeet check
+
+Canary-Qwen is an LLM and can write fluent text for noise ("Transcript" for a hiss, "Um" for silence). Parakeet TDT
+0.6B (`mlx-community/parakeet-tdt-0.6b-v2`, through `parakeet-mlx`) runs on every finished phrase too, on its own
+thread, so sending never waits for it. Its text, the mean and lowest token confidence, the agreement with Canary,
+whether it heard nothing, and its time go on the phrase's record as `check`.
+
+The agreement comes from one alignment of the two texts (`check.align`): each column is a pair of words, or a word only
+one model wrote, with a similarity: 1 for the same word, part credit for a near-miss (a word spelled or sounding nearly
+the same, "Lee"/"Lane", "requests"/"request", "okay"/"ok"; two different spellings that sound alike score at most 0.9),
+0 for a miss. The agreement is the sum of the similarities over the columns, divided by their number, and the sentences
+get the same score over their own columns.
+
+Parakeet changes nothing that is sent or woken. If it fails to load, Canary runs alone and the log says so. Its first
+load downloads about 1.2 GB into the Hugging Face cache. Code: `voice_agent/check.py` (alignment and agreement),
+`voice_agent/voice/parakeet.py` (model and checker).
+
+## House agent
+
+`voice_agent/house.py` runs `claude -p` in `~/.dispatch/house` (not the notes folder, so no notes CLAUDE.md applies),
+with the `home-assistant` MCP server copied from `~/.claude.json` into a private (0600) config in that folder. The
+restriction is layered, and each layer is enough on its own to stop anything else:
+
+1. `--tools ""` and `--disallowedTools` (Bash, Read, Write, Edit, WebFetch, WebSearch, Agent, Task, Skill, and the rest).
+2. `--strict-mcp-config`, with only that server.
+3. `--allowedTools "mcp__home-assistant__*"` and `--permission-mode dontAsk`: anything not allowed is refused, not asked.
+4. A `PreToolUse` hook (`voice_agent/house_guard.py`, passed in `--settings`) that denies any tool whose name does not
+   start with `mcp__home-assistant__`. It only ever takes calls away, and it denies input it can't read.
+5. `--setting-sources ""`, so user and project settings (hooks, allow rules) are not loaded.
+
+The session is kept for 30 minutes after the last request. Its transcripts are in
+`~/.claude/projects/-Users-ian--dispatch-house`. A failed, timed-out (90 s) or missing `claude` falls back to Assist
+for that request (`home.py`).
+
+## Phone endpoint
+
+While the notes app is open and in front, the page holds one session with the service (one per phone; a second page
+takes it over). Its microphone is sent (16 kHz, 16-bit, in POSTs of 320 ms, at most 16 KB and 48 KB/s) only while the
+button is held or continuous listening is on, and the service feeds it to the pipeline as a microphone's blocks
+(`audio.WebMic`). Replies and chimes come back on the same event stream as PCM16, paced to play in real time
+(`browser.WebSink`), and play through Web Audio on the phone. The phone's microphone is not sent while a reply plays,
+so it doesn't hear itself. Going to the background ends the session, which ends listening on both sides.
+
+The phone never reaches the service directly: the notes viewer relays its calls (`notes_viewer/voice_control.py`).
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `voice_agent/app.py`, `__main__.py` | entry point (`python -m voice_agent`): logging, service, HTTP server |
+| `voice_agent/service.py` | wires the audio engine, TTS and each endpoint's voice input together; the event bus |
+| `voice_agent/audio.py`, `devices.py` | the audio engine (watchdog, reopening, output, chimes); device list and IDs from CoreAudio |
+| `voice_agent/endpoints.py` | endpoints: permissions, presets, and the check every action goes through |
+| `voice_agent/config.py` | settings in `~/.config/voice-agent/config.json`, and the migration from before endpoints |
+| `voice_agent/tts.py` | Kokoro generation and playback |
+| `voice_agent/web.py` | the HTTP API and server-sent events |
+| `voice_agent/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
+| `voice_agent/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the alignment and agreement, and the background checker |
+| `voice_agent/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
+| `voice_agent/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
+| `voice_agent/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
+| `voice_agent/log.py` | the service log (rotated) and the recent lines for the UI |
+| `voice_agent/browser.py` | a phone as an endpoint: its page's session, the talk button, its audio both ways (`WebSink`) |
+| `voice_agent/status.py` | the Status tab's checks and their cache (`GET /v1/status`) |
+| `voice_agent/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
+| `voice_agent/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
+| `voice_agent/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button) |
+| `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
+| `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
+| `launchd/` | the three LaunchAgents (`make app` and `make notes-install` copy them to `~/Library/LaunchAgents`) |
+| `tests/` | the unit tests (`test_*.py`) and the by-hand scripts (see [development.md](development.md)) |
+| `cutover/` | scripts and copies from the migration from knob-thing. Historical; not needed to run the app |
+
+`backup/` (gitignored, about 1.8 GB) holds old copies from earlier changes.
