@@ -11,6 +11,9 @@
   --radius: 12px;
   --top: 52px;
   --tabs: 56px;
+  /* the space under the tab bar: most of the home indicator's inset is given back, so the tabs sit
+     at the bottom of the screen rather than a whole inset above it */
+  --bottom: max(4px, calc(env(safe-area-inset-bottom) - 26px));
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -58,6 +61,10 @@ body {
 }
 a { color: var(--accent); text-decoration: none; }
 button, input { font: inherit; }
+/* the home-screen app: the page runs to the screen's bottom edge (iOS can leave the bottom inset out of a fixed inset:0) */
+@media (display-mode: standalone) {
+  body { bottom: auto; height: 100lvh; }
+}
 .muted { color: var(--muted); }
 .pad { padding: 16px; }
 .small { font-size: 13px; }
@@ -116,8 +123,8 @@ button, input { font: inherit; }
 .tabbar {
   flex: 0 0 auto;
   display: flex;
-  height: calc(var(--tabs) + env(safe-area-inset-bottom));
-  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  height: calc(var(--tabs) + var(--bottom));
+  padding: 0 env(safe-area-inset-right) var(--bottom) env(safe-area-inset-left);
   background: var(--bar-bg);
   backdrop-filter: saturate(1.4) blur(12px);
   -webkit-backdrop-filter: saturate(1.4) blur(12px);
@@ -247,30 +254,10 @@ button, input { font: inherit; }
 .app.full { overflow: hidden; position: relative; }
 .app.full > .fill { position: absolute; inset: 0; }
 
-/* the live transcription at the top of a conversation, and the sub-agents at its bottom */
-.live-bar {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 0 0 4px;
-  padding: 10px 14px;
-  background: var(--bar-bg);
-  backdrop-filter: saturate(1.4) blur(12px);
-  -webkit-backdrop-filter: saturate(1.4) blur(12px);
-  border-bottom: 1px solid var(--line);
-  font-size: 15px;
-}
-.live-bar[hidden] { display: none; }
-.live-bar .live-dot { width: 9px; height: 9px; margin-top: 7px; border-radius: 50%; background: #cf222e; flex: 0 0 auto; }
-.live-bar.live .live-text { color: var(--fg); overflow-wrap: anywhere; }
-.live-bar.offline .live-dot { background: var(--muted); }
-.live-bar.offline .live-text { color: var(--muted); }
-.live-bar.live .live-dot { animation: pulse 1.2s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: 0.3; } }
-.live-bar .live-text { min-width: 0; }
+/* what's being said to the agent, as a bubble after the conversation (app.js startLive), and the sub-agents */
+.live-turn { margin: 0 0 14px; padding: 0 12px; }
+.live-turn[hidden] { display: none; }
+.live-turn .bubble .partial { opacity: 0.6; }
 .subs { margin: 18px 4px 24px; }
 .subs .section { margin: 0 0 8px; }
 .sub { border-top: 1px solid var(--line); }
@@ -312,3 +299,24 @@ button, input { font: inherit; }
 .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch input:disabled + .track { opacity: 0.5; }
 .pill.muted-pill { color: #cf222e; border-color: #cf222e; }
+
+/* the phone's microphone (phone.js): a bar above the tab bar, in an agent session only, with the button and a line
+   that says what it is doing */
+.micbar {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+  padding: 6px max(16px, env(safe-area-inset-right)) 6px max(16px, env(safe-area-inset-left));
+  background: var(--bar-bg); border-top: 1px solid var(--line);
+}
+body:not(.in-session) .micbar { display: none; }
+.phone-mic {
+  flex: 0 0 auto; width: 52px; height: 52px; padding: 0; border-radius: 50%; border: 1px solid var(--line);
+  background: var(--panel); color: var(--fg); display: grid; place-items: center; cursor: pointer;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; transition: transform 0.1s;
+}
+.phone-mic svg { width: 24px; height: 24px; fill: currentColor; }
+.phone-mic[data-state="listening"] { color: #1a7f37; border-color: #1a7f37; }
+.phone-mic[data-state="dictating"] { background: #1a7f37; color: #fff; border-color: #1a7f37; }
+.phone-mic[data-state="holding"] { background: #cf222e; color: #fff; border-color: #cf222e; transform: scale(1.06); }
+.phone-mic[data-state="offline"] { opacity: 0.5; }
+.phone-status { margin: 0; font-size: 13px; color: var(--muted); flex: 1 1 auto; min-width: 0; text-align: right; }

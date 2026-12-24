@@ -66,6 +66,8 @@
   #wake input.phrase { width:150px; }
   #wake input.dir { width:190px; }
   #wake.off input.phrase { color:var(--muted); }
+  .phrase-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:4px 0; }
+  .phrase-row input.dir { width:170px; }
   .tablewrap { overflow-x:auto; }
   #endpoints { border-collapse:collapse; width:100%; margin:6px 0 4px; }
   #endpoints td { padding:7px 10px 7px 0; border-top:1px solid var(--line); vertical-align:middle; }
@@ -108,8 +110,6 @@
   #trList .why { margin-top:2px; color:var(--muted); font-size:12px; }
   #trList li.note { border:0; background:none; padding:0; color:var(--muted); }
   #trList .top button { margin:0; padding:1px 8px; font-size:12px; }
-  #trList ol.parts { list-style:none; margin:8px 0 0; padding:0 0 0 12px; border-left:2px solid var(--line); }
-  #trList ol.parts li.row { margin-bottom:6px; }
   #trList .said.two { display:grid; grid-template-columns:max-content minmax(0, 1fr); gap:3px 8px; align-items:baseline; }
   #trList .said .who { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
   #trList .said .pk { color:var(--muted); font-size:13px; }
@@ -126,6 +126,15 @@
     main { padding:12px 16px 40px; } .kv { grid-template-columns: 90px 1fr; } .fields { grid-template-columns: 1fr; }
     #wake, #wake tbody, #wake tr, #wake td { display:block; } #wake tr { margin-bottom:10px; } #wake td { padding:0 0 4px; }
   }
+  /* Status tab: the checks from /v1/status, grouped by service */
+  .statusGroup { margin:0 0 14px; }
+  .statusGroup h3 { margin:8px 0 4px; }
+  .statusRow { display:grid; grid-template-columns:12px minmax(150px, 240px) 1fr; gap:2px 10px; align-items:baseline; padding:4px 0; border-top:1px solid var(--line); }
+  .statusRow .dot { align-self:center; }
+  .statusName { font-weight:500; }
+  .statusDetail { color:var(--muted); word-break:break-word; }
+  .statusLine { font:12px ui-monospace, Menlo, monospace; color:var(--muted); padding:0 0 2px 22px; white-space:pre-wrap; word-break:break-all; }
+  @media (max-width: 560px) { .statusRow { grid-template-columns:12px 1fr; } .statusDetail { grid-column:2; } }
 </style>
 </head>
 <body>
@@ -134,9 +143,6 @@
   <h1>Dispatch</h1>
   <span id="summary" class="msg">connecting...</span>
   <span style="flex:1"></span>
-  <button id="stop">Stop speaking</button>
-  <button id="restartAudio">Restart audio</button>
-  <button id="restart" class="danger">Restart service</button>
   <select id="theme" title="Appearance"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
   <nav role="tablist">
     <button role="tab" data-tab="agent">Agent</button>
@@ -144,6 +150,7 @@
     <button role="tab" data-tab="voice">Voice input</button>
     <button role="tab" data-tab="audio">Audio</button>
     <button role="tab" data-tab="activity">Activity</button>
+    <button role="tab" data-tab="status">Status</button>
   </nav>
 </header>
 
@@ -283,7 +290,7 @@
       <div id="epPerms" class="row"></div>
       <div class="row"><span class="msg">Presets:</span><button id="epPrivate" class="small">Private</button><button id="epPublic" class="small">Public</button></div>
       <label>Wake phrases it responds to</label>
-      <div id="epPhrases" class="row"></div>
+      <div id="epPhrases"></div>
       <div class="row" style="margin-top:10px"><button id="epSave" class="primary">Save endpoint</button><button id="epCancel">Cancel</button><span class="spacer"></span><button id="epDelete" class="danger">Delete</button></div>
     </div>
   </section>
@@ -296,6 +303,21 @@
   <section class="wide" data-tab="activity">
     <h2>Log (last lines)</h2>
     <pre id="log"></pre>
+  </section>
+
+  <section class="wide" data-tab="status">
+    <h2>Controls</h2>
+    <div class="row">
+      <button id="stop">Stop speaking</button>
+      <button id="restartAudio">Restart audio</button>
+      <button id="restart" class="danger">Restart service</button>
+    </div>
+  </section>
+
+  <section class="wide" data-tab="status">
+    <h2>Status</h2>
+    <div class="msg" id="statusSummary">checking&hellip;</div>
+    <div id="statusList"></div>
   </section>
 </main>
 
@@ -492,20 +514,68 @@ async function saveEndpoint(id, changes) {
 
 function renderPerms() {
   $("epPerms").replaceChildren(...CAPS.map(([k, label]) => el("label", { className: "check" },
-    el("input", { type: "checkbox", checked: !!draft.permissions[k], onchange: e => { draft.permissions[k] = e.target.checked; } }), " " + label)));
+    el("input", { type: "checkbox", checked: !!draft.permissions[k], onchange: e => { draft.permissions[k] = e.target.checked; renderPhrases(); } }), " " + label)));
 }
 
-// The wake phrases the endpoint answers to: all of them (null), or the ones ticked.
+// A target is what a wake phrase does on one endpoint: the permission it needs, and its words in the picker.
+const TARGET_CAP = { type: "type", home: "home", agent: "agent", claude: "terminal" };
+const TARGET_TEXT = { type: "types into the app in front", home: "controls the house (Home Assistant)",
+                      agent: "sends to the Claude Code agent in", claude: "opens a new Claude Code session in" };
+const targetText = action => {
+  const [kind, dir] = wakeAction(action);
+  return kind === "agent" || kind === "claude" ? `${TARGET_TEXT[kind]} ${dir || "~"}` : TARGET_TEXT[kind];
+};
+const allowedHere = action => draft.permissions[TARGET_CAP[wakeAction(action)[0]]] === true;
+const setTarget = (name, action) => {
+  draft.wake_phrases = draft.wake_phrases.map(w => w.phrase.toLowerCase() === name ? { ...w, action } : w);
+  renderPhrases();
+};
+
+// The wake phrases the endpoint answers to: all of them (null), or the ones ticked. Each ticked phrase goes to its
+// default target or to one of its own. The pickers offer only what the permissions allow. A target they don't allow is
+// flagged here, and the server refuses to save it (and would refuse it when heard).
 function renderPhrases() {
-  const all = status.config.voice.wake_phrases.map(w => w.phrase);
+  const all = status.config.voice.wake_phrases;
   const every = draft.wake_phrases === null;
-  const boxes = [el("label", { className: "check" }, el("input", { type: "checkbox", checked: every, onchange: e => {
-    draft.wake_phrases = e.target.checked ? null : [...all]; renderPhrases(); } }), " All wake phrases")];
-  if (!every) for (const p of all) boxes.push(el("label", { className: "check" }, el("input", { type: "checkbox",
-    checked: draft.wake_phrases.includes(p), onchange: e => {
-      draft.wake_phrases = e.target.checked ? [...draft.wake_phrases, p] : draft.wake_phrases.filter(x => x !== p);
-      renderPhrases(); } }), " " + p));
-  $("epPhrases").replaceChildren(...boxes);
+  const rows = [el("label", { className: "check" }, el("input", { type: "checkbox", checked: every, onchange: e => {
+    draft.wake_phrases = e.target.checked ? null : all.map(w => ({ phrase: w.phrase, action: null })); renderPhrases(); } }), " All wake phrases")];
+  for (const g of all) {
+    if (every) rows.push(allRow(g));
+    else rows.push(phraseRow(g, draft.wake_phrases.find(w => w.phrase.toLowerCase() === g.phrase.toLowerCase())));
+  }
+  $("epPhrases").replaceChildren(...rows);
+}
+
+// All phrases: each one's default target, flagged when this endpoint can't use it.
+function allRow(g) {
+  const cells = [el("span", {}, `${g.phrase} → ${targetText(g.action)}`)];
+  if (!allowedHere(g.action)) cells.push(el("span", { className: "err" }, "not allowed here: it is refused when heard"));
+  return el("div", { className: "phrase-row" }, ...cells);
+}
+
+// One phrase, ticked or not. Ticked, it has a target picker (its default, or one of its own), and a directory for agent:
+// and claude: targets. Its own target is kept in draft.wake_phrases as {phrase, action}; null means the default.
+function phraseRow(g, own) {
+  const name = g.phrase.toLowerCase();
+  const tick = el("input", { type: "checkbox", checked: !!own, onchange: e => {
+    const rest = draft.wake_phrases.filter(w => w.phrase.toLowerCase() !== name);
+    draft.wake_phrases = e.target.checked ? [...rest, { phrase: g.phrase, action: null }] : rest;
+    renderPhrases(); } });
+  const cells = [el("label", { className: "check" }, tick, " " + g.phrase)];
+  if (own) {
+    const [pick, where] = own.action ? wakeAction(own.action) : ["", ""];
+    const choose = el("select", { title: "Where this phrase goes on this endpoint",
+      onchange: e => setTarget(name, e.target.value ? wakeSpec(e.target.value, "") : null) },
+      el("option", { value: "" }, `default: ${targetText(g.action)}`),
+      ...Object.keys(TARGET_TEXT).filter(k => k === pick || draft.permissions[TARGET_CAP[k]]).map(k => el("option", { value: k },
+        TARGET_TEXT[k] + (draft.permissions[TARGET_CAP[k]] ? "" : " (not allowed)"))));
+    choose.value = pick;
+    cells.push(choose);
+    if (pick === "agent" || pick === "claude") cells.push(el("input", { type: "text", className: "dir", value: where, spellcheck: false,
+      placeholder: "~", title: "Directory to run Claude Code in", onchange: e => setTarget(name, wakeSpec(pick, e.target.value)) }));
+    if (!allowedHere(own.action || g.action)) cells.push(el("span", { className: "err" }, "not allowed here: pick another target or untick it"));
+  }
+  return el("div", { className: "phrase-row" }, ...cells);
 }
 
 function openEditor(id) {
@@ -514,7 +584,7 @@ function openEditor(id) {
   if (!ep) return;
   epEdit = id;
   draft = { name: ep.name, enabled: ep.enabled, input: ep.input, output: ep.output, permissions: { ...ep.permissions },
-    wake_phrases: ep.wake_phrases ? [...ep.wake_phrases] : null };
+    wake_phrases: ep.wake_phrases ? ep.wake_phrases.map(w => ({ ...w })) : null };
   $("epTitle").textContent = id === "new" ? "New endpoint" : `Endpoint: ${ep.name}`;
   $("epName").value = draft.name;
   $("epEnabled").checked = draft.enabled;
@@ -552,8 +622,8 @@ function stopEpLevel() {
 
 $("addEndpoint").onclick = () => openEditor("new");
 $("epCancel").onclick = closeEditor;
-$("epPrivate").onclick = () => { draft.permissions = { ...PRESET.private }; renderPerms(); };
-$("epPublic").onclick = () => { draft.permissions = { ...PRESET.public }; renderPerms(); };
+$("epPrivate").onclick = () => { draft.permissions = { ...PRESET.private }; renderPerms(); renderPhrases(); };
+$("epPublic").onclick = () => { draft.permissions = { ...PRESET.public }; renderPerms(); renderPhrases(); };
 $("epIn").onchange = e => { draft.input = e.target.value; };
 $("epOut").onchange = e => { draft.output = e.target.value; };
 $("epSave").onclick = async () => {
@@ -869,7 +939,7 @@ const TR_OUTCOMES = {
   cancelled: ["cancelled", ""], scratched: ["scratched", ""], held: ["held", ""],
   clear: ["cleared", ""], new: ["new session", ""],
 };
-const tr = { rows: [], next: null, since: null, shown: false, timer: null, open: new Set() }; // open: the groups expanded
+const tr = { rows: [], next: null, since: null, shown: false, timer: null };
 
 // "agent:~/notes" -> "Claude Code: ~/notes"; the app in front, the house and the rest in words
 function trTarget(action) {
@@ -959,26 +1029,26 @@ function trRow(r) {
     ${r.reason ? `<div class="why">${esc(r.reason)}</div>` : ""}
   </li>`;
 }
-// A group (phrases from one endpoint in quick succession, see transcripts.py) is one row: how many parts, what they
-// were, and the parts themselves when it's opened. A single phrase is just its row.
+// A group (one voice session, from its wake phrase to what ended it, see transcripts.py) is one row like a phrase's:
+// the wake heard, how it ended, all that was heard, and what was sent or cancelled.
 function trGroup(g) {
-  const key = `${g.endpoint}|${g.start}`, open = tr.open.has(key);
   const time = t => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const span = g.end - g.start >= 1 ? ` – ${time(g.end)}` : "";
-  const pills = Object.entries(g.outcomes).map(([o, n]) => {
-    const [label, tone] = TR_OUTCOMES[o] || [o, ""];
-    return `<span class="pill ${tone}">${n > 1 ? n + " × " : ""}${esc(label)}</span>`;
-  }).join("");
+  const last = g.parts[g.parts.length - 1], woke = g.parts.find(p => p.wake);
+  const [label, tone] = TR_OUTCOMES[last.outcome] || [last.outcome, ""];
+  const heard = woke ? `<span class="pill">heard “${esc(woke.wake)}”</span>` : "";
+  const ended = g.parts.filter(p => p.prompt && TR_PROMPT[p.outcome]).pop();
+  const why = g.parts.map(p => p.reason).filter(Boolean).pop();
   const quiet = Object.keys(g.outcomes).every(o => o === "ignored") ? " quiet" : "";
   // the agreement over the whole group, how many parts disagree badly on their own, and how many Parakeet heard nothing in
   const checks = (g.agreement != null ? trBadge(g.agreement, false) : "")
     + (g.weak ? `<span class="pill warn">${g.weak} × differs</span>` : "") + (g.silent ? trBadge(null, true, g.silent) : "");
   return `<li class="row${quiet}">
     <div class="top"><time>${time(g.start)}${span}</time>
-      <span class="pill">${esc(g.endpoint_name)}</span><span class="pill">${g.targets.map(a => esc(trTarget(a))).join(", ")}</span>${pills}${checks}
-      <button class="small" data-group="${esc(key)}" aria-expanded="${open}">${g.parts.length} parts ${open ? "▴" : "▾"}</button></div>
+      <span class="pill">${esc(g.endpoint_name)}</span><span class="pill">${g.targets.map(a => esc(trTarget(a))).join(", ")}</span>${heard}<span class="pill ${tone}">${esc(label)}</span>${checks}</div>
     ${trGroupSaid(g)}
-    ${open ? `<ol class="parts">${g.parts.map(p => trRow(p)).join("")}</ol>` : ""}
+    ${ended ? `<div class="sent">${TR_PROMPT[ended.outcome]}: ${esc(ended.prompt)}</div>` : ""}
+    ${why ? `<div class="why">${esc(why)}</div>` : ""}
   </li>`;
 }
 function trRender() {
@@ -1031,12 +1101,6 @@ $("trEndpoint").onchange = () => loadTranscripts(false);
 $("trRange").onchange = () => loadTranscripts(false);
 $("trRefresh").onclick = () => loadTranscripts(false);
 $("trMore").onclick = () => loadTranscripts(true);
-$("trList").onclick = e => {
-  const b = e.target.closest("[data-group]");
-  if (!b) return;
-  if (tr.open.has(b.dataset.group)) tr.open.delete(b.dataset.group); else tr.open.add(b.dataset.group);
-  trRender();
-};
 
 refresh(); startEvents(); refreshLog();
 setInterval(refresh, 2000);
@@ -1051,7 +1115,31 @@ function showTab() {
   document.querySelectorAll("main > section").forEach(sec => { sec.hidden = sec.dataset.tab !== tab; });
   if (tab === "agent") { const log = $("agentLog"); log.scrollTop = log.scrollHeight; }
   if (tab === "transcripts") loadTranscripts(false);
+  if (tab === "status") loadStatus();
 }
+
+// Status tab: the checks of every service (GET /v1/status), refreshed every few seconds while the tab is shown
+const STATUS_DOT = { ok: "ok", warn: "warn", down: "bad" };
+async function loadStatus() {
+  if (document.body.dataset.tab !== "status") return;
+  try {
+    const st = await (await fetch("/v1/status", { cache: "no-store" })).json();
+    const c = st.counts;
+    $("statusSummary").textContent = `${c.ok} ok · ${c.warn} warn · ${c.down} down · checked ${new Date(st.generated * 1000).toLocaleTimeString()}`;
+    $("statusList").replaceChildren(...st.groups.map(g => el("div", { className: "statusGroup" },
+      el("h3", {}, g.name),
+      ...g.items.flatMap(it => [
+        el("div", { className: "statusRow" },
+          el("span", { className: `dot ${STATUS_DOT[it.status] || "bad"}`, title: it.status }),
+          el("span", { className: "statusName" }, it.name),
+          el("span", { className: "statusDetail" }, it.detail)),
+        ...(it.recent || []).map(line => el("div", { className: "statusLine" }, line)),
+      ]))));
+  } catch (e) {
+    $("statusSummary").textContent = "The service is not answering.";
+  }
+}
+setInterval(loadStatus, 5000);
 document.querySelectorAll("nav button").forEach(b => { b.onclick = () => { history.replaceState(null, "", "#" + b.dataset.tab); showTab(); }; });
 window.addEventListener("hashchange", showTab);
 showTab();

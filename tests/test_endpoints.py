@@ -7,6 +7,7 @@ import os
 import queue
 import tempfile
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -305,6 +306,7 @@ def api_service():
     svc.tts = FakeTTS()
     svc.models, svc.pipes, svc.ep_voice, svc.loader = None, {}, {}, {}
     svc.voice_state, svc.pending, svc.started = {"state": "loading"}, [], 0.0
+    svc.asked = None
     svc.transcripts, svc.agents, svc.subagents, svc.subagent_events = {}, {}, {}, {}
     svc.no_voice = True
     svc.agent_targets = None
@@ -340,7 +342,59 @@ class EndpointsApi(unittest.TestCase):
         self.assertIn("no wake phrase 'Nope'", r.json()["errors"][0])
         r = self.client.post("/v1/endpoints", json={"name": "Den", "wake_phrases": ["computer"], "preset": "private"})
         self.assertEqual(r.status_code, 201)
-        self.assertEqual(r.json()["endpoints"][1]["wake_phrases"], ["computer"])
+        self.assertEqual(r.json()["endpoints"][1]["wake_phrases"], [{"phrase": "computer", "action": None}])
+
+    def test_wake_phrases_with_a_target_of_their_own(self):
+        self.svc.config.update({"voice": {"wake_phrases": GLOBAL_PHRASES}})
+        r = self.client.post("/v1/endpoints", json={"name": "Kitchen", "preset": "public",
+                                                    "wake_phrases": ["hey claude", "Computer"]})
+        self.assertEqual(r.status_code, 400, "Computer goes to agent:/tmp by default, which Public can't use")
+        self.assertIn("'Computer'", r.json()["errors"][0])
+        r = self.client.post("/v1/endpoints", json={"name": "Kitchen", "preset": "public", "wake_phrases": [
+            "hey claude", {"phrase": "Computer", "action": "HOME"}]})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["endpoints"][1]["wake_phrases"], [
+            {"phrase": "hey claude", "action": None}, {"phrase": "Computer", "action": "home"}])
+
+    def test_a_permission_cannot_go_off_under_a_target_it_gives(self):
+        self.svc.config.update({"voice": {"wake_phrases": GLOBAL_PHRASES}})
+        r = self.client.post("/v1/endpoints/office", json={"wake_phrases": [{"phrase": "Computer", "action": "agent:/tmp"}]})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = self.client.post("/v1/endpoints/office", json={"permissions": {"agent": False}})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("the agent permission is off", r.json()["errors"][0])
+        self.assertTrue(self.svc.endpoint("office")["permissions"]["agent"])
+        r = self.client.post("/v1/endpoints/office", json={"permissions": {"agent": False},
+                                                           "wake_phrases": [{"phrase": "Computer", "action": "home"}]})
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def test_a_listed_phrase_on_its_default_target_is_checked_against_permissions(self):
+        self.svc.config.update({"voice": {"wake_phrases": GLOBAL_PHRASES}})
+        r = self.client.post("/v1/endpoints", json={"name": "Den", "preset": "public", "wake_phrases": ["Input"]})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("'Input' goes to 'type'", r.json()["errors"][0])
+
+    def test_an_unrelated_change_is_not_held_up_by_an_old_target(self):
+        self.svc.config.update({"voice": {"wake_phrases": GLOBAL_PHRASES}})
+        stale = endpoints.normalise({"id": "den", "name": "Den", "permissions": endpoints.PRESETS["public"],
+                                     "wake_phrases": [{"phrase": "Computer", "action": "agent:/tmp"}]})
+        self.svc.config.update({"endpoints": [*self.svc.config.get()["endpoints"], stale]})
+        r = self.client.post("/v1/endpoints/den", json={"enabled": False})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertFalse(self.svc.endpoint("den")["enabled"])
+
+    def test_a_target_must_be_a_folder_that_exists(self):
+        self.svc.config.update({"voice": {"wake_phrases": GLOBAL_PHRASES}})
+        r = self.client.post("/v1/endpoints", json={"name": "Den", "preset": "private", "wake_phrases": [
+            {"phrase": "Computer", "action": "agent:/no/such/folder"}]})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("no directory /no/such/folder", r.json()["errors"][0])
+
+    def test_the_agent_sessions_follow_every_endpoints_targets(self):
+        self.svc.config.update({"voice": {"wake_phrases": GLOBAL_PHRASES}})
+        self.client.post("/v1/endpoints/office", json={"wake_phrases": [{"phrase": "Computer", "action": "agent:/usr"}]})
+        self.assertEqual(self.svc.wake_actions(), {"agent:/usr"}, "Computer's global default is no endpoint's target now")
+
 
     def test_update_changes_some_permissions_and_keeps_the_rest(self):
         self.client.post("/v1/endpoints", json={"name": "Lobby", "preset": "public"})
@@ -376,6 +430,23 @@ class EndpointsApi(unittest.TestCase):
         self.assertEqual(self.svc.tts.jobs[-1].output, "System default")
         self.assertEqual(self.client.post("/v1/audio/play", json={"input": "x", "endpoint": "Nobody"}).status_code, 400)
 
+    def test_a_reply_plays_where_the_agent_was_last_asked(self):
+        self.client.post("/v1/endpoints", json={"name": "Lobby", "preset": "public"})
+        self.client.post("/v1/endpoints/lobby", json={"output": "Fosi"})
+        self.svc.asked = ("lobby", time.monotonic())
+        self.client.post("/v1/audio/play", json={"input": "hello", "wait": False})
+        self.assertEqual(self.svc.tts.jobs[-1].output, "Fosi")
+        self.svc.asked = ("lobby", time.monotonic() - 31 * 60)  # past the 30 minute agent window: the default again
+        self.client.post("/v1/audio/play", json={"input": "hello", "wait": False})
+        self.assertEqual(self.svc.tts.jobs[-1].output, "System default")
+
+    def test_a_reply_goes_to_the_phone_that_asked_even_while_its_page_is_closed(self):
+        self.client.post("/v1/endpoints", json={"name": "Phone", "kind": "web"})
+        eid = [e for e in self.svc.config.get()["endpoints"] if e["name"] == "Phone"][0]["id"]
+        self.svc.asked = (eid, time.monotonic())
+        self.client.post("/v1/audio/play", json={"input": "hello", "wait": False})
+        self.assertEqual(self.svc.tts.jobs[-1].output, endpoints.web_device(eid))
+
     def test_level_is_per_endpoint(self):
         self.assertEqual(self.client.get("/v1/audio/level?endpoint=nobody").status_code, 404)
         self.assertEqual(self.client.get("/v1/audio/level").status_code, 200)
@@ -385,6 +456,75 @@ class EndpointsApi(unittest.TestCase):
         self.assertEqual(status["endpoints"][0]["name"], "Office")
         self.assertEqual(status["config"]["input"], SPEAKERPHONE)
         self.assertIn("input", status["audio"])
+
+GLOBAL_PHRASES = [{"phrase": "Input", "action": "type"}, {"phrase": "Computer", "action": "agent:/tmp"},
+                  {"phrase": "hey claude", "action": "home"}]
+
+
+class WakeTargets(unittest.TestCase):
+    """An endpoint's own list of wake phrases: a plain phrase takes the global default, {phrase, action} its own target,
+    and the permissions decide which targets are allowed."""
+
+    def test_both_forms_are_stored_one_way(self):
+        ep = endpoints.normalise({"id": "k", "wake_phrases": ["hey claude", {"phrase": " Computer ", "action": "HOME"},
+                                                              "computer", {"phrase": "Input", "action": "Type"}]})
+        self.assertEqual(ep["wake_phrases"], [{"phrase": "hey claude", "action": None},
+                                              {"phrase": "Computer", "action": "home"},
+                                              {"phrase": "Input", "action": "type"}], "a repeat keeps the first entry")
+        self.assertIsNone(endpoints.normalise({"id": "k"})["wake_phrases"], "no list: all of them")
+
+    def test_a_plain_phrase_takes_the_global_default_and_its_own_target_wins(self):
+        kitchen = endpoints.normalise({"id": "kitchen", "permissions": endpoints.PRESETS["public"],
+                                       "wake_phrases": ["hey claude", {"phrase": "Computer", "action": "home"}]})
+        self.assertEqual(endpoints.wake_phrases_for(kitchen, GLOBAL_PHRASES), [
+            {"phrase": "Computer", "action": "home"}, {"phrase": "hey claude", "action": "home"}])
+        office = endpoints.normalise({"id": "office", "permissions": endpoints.PRESETS["private"],
+                                      "wake_phrases": ["Input", "Computer"]})
+        self.assertEqual(endpoints.wake_phrases_for(office, GLOBAL_PHRASES), [
+            {"phrase": "Input", "action": "type"}, {"phrase": "Computer", "action": "agent:/tmp"}])
+
+    def test_the_global_default_is_followed_when_no_target_of_its_own(self):
+        ep = endpoints.normalise({"id": "den", "wake_phrases": ["Computer"]})
+        renamed = [{"phrase": "Computer", "action": "home"}]
+        self.assertEqual(endpoints.wake_phrases_for(ep, renamed), [{"phrase": "Computer", "action": "home"}])
+
+    def test_the_kitchen_is_refused_only_where_the_target_is_not_its_own(self):
+        kitchen = endpoints.normalise({"id": "kitchen", "permissions": endpoints.PRESETS["public"],
+                                       "wake_phrases": [{"phrase": "Computer", "action": "home"}]})
+        self.assertEqual(endpoints.check(kitchen, "home"), (True, "home"))
+        self.assertFalse(endpoints.check(kitchen, "agent:/tmp")[0], "the runtime guard still refuses an agent")
+
+    def test_target_errors_name_each_listed_phrase_the_permissions_do_not_allow(self):
+        public = endpoints.PRESETS["public"]
+        bad = endpoints.wake_list(["hey claude", "Computer", "Input"])
+        errors = endpoints.target_errors(bad, GLOBAL_PHRASES, public)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("'Input' goes to 'type'", errors[0], "in the order of the global list")
+        self.assertIn("'Computer' goes to 'agent:/tmp'", errors[1])
+        self.assertEqual(endpoints.target_errors(endpoints.wake_list([{"phrase": "Computer", "action": "home"}]),
+                                                 GLOBAL_PHRASES, public), [])
+        self.assertEqual(endpoints.target_errors(None, GLOBAL_PHRASES, public), [], "all phrases is refused when heard")
+
+    def test_clean_refuses_a_phrase_said_twice(self):
+        changes, errors = endpoints.clean({"wake_phrases": ["Computer", {"phrase": "computer", "action": "home"}]})
+        self.assertEqual(errors, ["wake phrase 'computer' is there twice"])
+        self.assertEqual(changes["wake_phrases"], [{"phrase": "Computer", "action": None}])
+        changes, errors = endpoints.clean({"wake_phrases": [{"phrase": "Computer", "action": "home"}]})
+        self.assertEqual((changes["wake_phrases"], errors), ([{"phrase": "Computer", "action": "home"}], []))
+
+    def test_the_pipeline_hears_each_phrase_as_its_target_here(self):
+        kitchen = endpoints.normalise({"id": "kitchen", "permissions": endpoints.PRESETS["public"],
+                                       "wake_phrases": ["hey claude", {"phrase": "Computer", "action": "home"}]})
+        vi = make_vi()
+        vi.commands = Commands([(w["phrase"], w["action"]) for w in endpoints.wake_phrases_for(kitchen, GLOBAL_PHRASES)],
+                               "submit")
+        vi.name, vi.say = "Kitchen", lambda text: None
+        vi.permit = lambda action: endpoints.check(kitchen, action)
+        with mock.patch.object(pipeline, "run_hook", lambda command, emit: None):
+            hear(vi, Speech.blocks("Computer what time is it") + Speech.silence())
+        self.assertTrue(vi.listening)
+        self.assertEqual(vi.action, "home")
+        self.assertEqual(vi.target.text, "what time is it")
 
 
 class MuteAnnouncements(unittest.TestCase):
@@ -435,6 +575,7 @@ class MuteAnnouncements(unittest.TestCase):
     def test_the_speaking_goes_to_the_endpoint_not_the_first_one(self):
         self.client.post("/v1/endpoints/lobby", json={"enabled": False})
         self.assertNotEqual(self.svc.tts.jobs[-1].output, self.svc.endpoint("office")["output"])
+
 
 
 if __name__ == "__main__":

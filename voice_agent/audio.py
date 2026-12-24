@@ -24,6 +24,7 @@ import sounddevice as sd
 
 from . import devices
 from .devices import SYSTEM_DEFAULT
+from .endpoints import is_web
 from .log import get
 
 log = get("audio")
@@ -90,6 +91,27 @@ class Mic:
             except queue.Empty:
                 pass
             self.blocks.put_nowait(block)
+
+
+class WebMic(Mic):
+    """The microphone of a web endpoint (browser.py): there is no device here. The phone's page sends its audio, which
+    is fed in as it arrives (feed), and the pipeline reads the 160 ms blocks like any other microphone's. The engine never
+    opens a device for it (the watchdog skips web endpoints), so it is open only while the page is sending."""
+
+    remote = True  # the pipeline words its "silent microphone" error for a phone, not for this Mac
+
+    def __init__(self, endpoint):
+        super().__init__(endpoint)
+        self.rest = np.zeros(0, np.float32)  # the samples after the last whole block, kept for the next feed
+
+    def feed(self, samples):
+        """Samples from the page (float32, 16 kHz, mono) in the order they were sent. Whole blocks go to the queue (push),
+        and what is left over waits for the next feed, so a POST need not hold a whole number of blocks."""
+        arr = np.concatenate([self.rest, samples]) if self.rest.size else samples
+        whole = arr.size - arr.size % IN_BLOCK
+        for i in range(0, whole, IN_BLOCK):
+            self.push(arr[i:i + IN_BLOCK].copy())
+        self.rest = arr[whole:].copy()
 
 
 class InputChannel:
@@ -306,9 +328,10 @@ class AudioEngine:
         self.config, self.emit = config, emit
         self.pa = threading.RLock()
         self.input_file = input_file  # test input: a WAV file played at real-time pace in place of the mic
-        self.mics = {}  # endpoint id -> Mic
+        self.mics = {}  # endpoint id -> Mic (WebMic for a web endpoint)
         self.inputs = {}  # input device name -> InputChannel, while something listens on it
         self.outputs = {}  # output device name -> OutputChannel
+        self.web_sink = None  # device name of a web endpoint -> its WebSink (browser.py), set by the service
         self.pa_key = None  # the device list PortAudio was last initialised with
         self.snap = devices.devices()
         self.snap_key = _list_key(self.snap)
@@ -322,9 +345,11 @@ class AudioEngine:
     # -- endpoints
 
     def mic(self, endpoint_id):
-        """The microphone of an endpoint (made on first use). The voice pipeline reads its blocks."""
+        """The microphone of an endpoint (made on first use). The voice pipeline reads its blocks. A web endpoint's is a
+        WebMic, fed by its page (browser.py)."""
         if endpoint_id not in self.mics:
-            self.mics[endpoint_id] = Mic(endpoint_id)
+            ep = next((e for e in self.config.get()["endpoints"] if e["id"] == endpoint_id), None)
+            self.mics[endpoint_id] = WebMic(endpoint_id) if ep and is_web(ep) else Mic(endpoint_id)
         return self.mics[endpoint_id]
 
     def drop_mic(self, endpoint_id):
@@ -457,7 +482,8 @@ class AudioEngine:
         wanted = {}
         for ep in endpoints:
             mic = self.mic(ep["id"])
-            mic.device = ep["input"] if ep["enabled"] else None
+            # a web endpoint's input is its page, not a device: nothing is opened for it here
+            mic.device = ep["input"] if ep["enabled"] and not is_web(ep) else None
             if mic.device and mic.wanted(now):
                 wanted.setdefault(mic.device, []).append(mic)
         for mid in [m for m in self.mics if m not in {ep["id"] for ep in endpoints}]:
@@ -517,6 +543,10 @@ class AudioEngine:
             return
         if data.ndim > 1:
             data = data.mean(axis=1)
+        if is_web(name):  # a phone: its page plays the sound, at the sound's own rate (no device is opened here)
+            if self.web_sink is not None:
+                self.web_sink(name).clip(data.astype(np.float32), sr)
+            return
         # Silence on both ends: a Bluetooth HFP link takes a moment to start carrying audio and drops the last buffer
         # when the stream stops, which clipped or garbled the chime.
         pad = np.zeros(int(0.15 * sr), np.float32)

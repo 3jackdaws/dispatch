@@ -16,7 +16,6 @@
   const actionsEl = document.getElementById('actions');
 
   const POLL_MS = 4000;
-  const LIVE_FADE_MS = 8000; // the live transcription goes this long after the last words
   const PASS_RENEW_MS = 5 * 60_000; // an HTML note's pass is renewed this long before it runs out (server.py)
   // an HTML note runs in a sandbox with no allow-same-origin (server.py, NOTE_SANDBOX): no cookie, no storage, no /api
   const NOTE_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
@@ -140,50 +139,67 @@
     passRenew = null;
   }
 
-  // the voice agent's transcription, live at the top of a conversation (a stream from /api/voice/events)
+  // what's being said to the notes agent, as a speech bubble after its conversation (as the web UI shows it): an agent
+  // wake starts it, stopping without sending drops it, and once sent it stays until the conversation has the message
   let liveSrc = null;
-  let liveTimer = null;
 
   function stopLive() {
     if (liveSrc) liveSrc.close();
     liveSrc = null;
-    clearTimeout(liveTimer);
-    liveTimer = null;
   }
 
-  function startLive(bar) {
+  function startLive(turn, isMine) {
     stopLive();
-    const text = bar.querySelector('.live-text');
-    const show = (msg, cls) => {
-      bar.className = `live-bar ${cls}`;
-      text.textContent = msg;
-      bar.hidden = false;
+    const bubble = turn.querySelector('.bubble');
+    let d = null; // {text, partial, sent, after: how many user turns the conversation had when it was sent}
+    let users = 0; // the user turns in the conversation as last drawn
+    const render = () => {
+      const show = !!(d && (d.text || d.partial));
+      if (show) {
+        bubble.replaceChildren(d.text + (d.text && d.partial ? ' ' : ''), h('span', { class: 'partial' }, d.partial));
+      }
+      const nearBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
+      turn.hidden = !show;
+      if (show && nearBottom) app.scrollTop = app.scrollHeight;
     };
-    const hide = () => { bar.hidden = true; };
     liveSrc = new EventSource('/api/voice/events');
     liveSrc.onmessage = (m) => {
       let ev;
       try { ev = JSON.parse(m.data); } catch (_) { return; }
-      if (ev.event === 'offline') return show('Dispatch offline', 'offline');
-      if (ev.event !== 'transcript') return;
-      clearTimeout(liveTimer);
-      const said = [ev.text, ev.partial].filter(Boolean).join(' ').trim();
-      if (!said) return hide();
-      show(said, 'live');
-      liveTimer = setTimeout(hide, LIVE_FADE_MS); // stale text goes once the speech has stopped
+      if (ev.event === 'voice') {
+        if (ev.state === 'listening' && ev.agent && isMine(ev.agent)) {
+          if (!d || d.sent) d = { text: '', partial: '' };
+        } else if (d && !d.sent) d = null;
+      } else if (ev.event === 'transcript') {
+        if (!d || d.sent) return;
+        d = { ...d, text: ev.text || '', partial: ev.partial || '' };
+      } else if (ev.event === 'submitted') {
+        if (!d) return;
+        d = { ...d, text: ev.text || d.text, partial: '', sent: true, after: users };
+      } else if (ev.event === 'error' || ev.event === 'offline') {
+        if (!d || (ev.event === 'error' && !d.sent)) return;
+        d = null;
+      } else return;
+      render();
+    };
+    // the conversation has a new user turn since the message was sent (the message itself): the bubble's job is done
+    return (turns) => {
+      users = turns.filter((t) => t.role === 'user').length;
+      if (d && d.sent && users > d.after) { d = null; render(); }
     };
   }
 
-  function liveBar() {
-    return h('div', { class: 'live-bar', hidden: true },
-      h('span', { class: 'live-dot' }), h('span', { class: 'live-text' }));
+  function liveTurn() {
+    return h('div', { class: 'turn user live-turn', hidden: true }, h('div', { class: 'bubble' }));
   }
 
   // the sub-agents of a session (the Agent tool's runs), at the bottom of the conversation
   const SUB_STATE = { running: 'Running', completed: 'Done', failed: 'Failed' };
 
-  function subagentsNode(runs) {
-    if (!runs || !runs.length) return null;
+  function subagentsNode(all) {
+    // only the ones at work: a finished one goes (one resumed by SendMessage is running again, so it comes back)
+    const runs = (all || []).filter((r) => r.status === 'running');
+    if (!runs.length) return null;
     return h('div', { class: 'subs' },
       h('div', { class: 'section' }, `Sub-agents (${runs.length})`),
       h('div', { class: 'list' }, runs.map((r) => {
@@ -411,10 +427,11 @@
       actions: [h('button', { class: 'btn', onclick: () => { app.scrollTop = app.scrollHeight; } }, 'Latest')],
     });
     const box = h('div', { class: 'chat' });
-    const bar = liveBar();
-    app.replaceChildren(bar, box);
+    const live = liveTurn();
+    app.replaceChildren(box, live);
     app.classList.remove('full');
-    startLive(bar);
+    // the bubble shows in the notes agent's conversations, for dictation to the notes folder's agent
+    const heard = source === 'house' ? () => {} : startLive(live, (dir) => /(^|\/)notes\/?$/.test(dir));
 
     let etag = null;
     let showing = SHOW_LAST;
@@ -440,6 +457,7 @@
       const subs = subagentsNode(data.subagents);
       if (subs) nodes.push(subs);
       box.replaceChildren(...nodes);
+      heard(turns);
     };
 
     const refresh = async (force = false) => {
@@ -538,8 +556,9 @@
           onchange: (ev) => change(ep.id, { enabled: !ev.target.checked }),
         }),
         h('span', { class: 'track' })),
-      pick('input', 'Microphone'),
-      pick('output', 'Speaker'));
+      ep.kind === 'web'
+        ? h('p', { class: 'meta' }, 'A phone: its microphone and speaker are this app\'s page (the mic button).')
+        : [pick('input', 'Microphone'), pick('output', 'Speaker')]);
   }
 
   function voiceView(data, busy, note, act, change) {
@@ -632,6 +651,12 @@
     stopLive();
     app.classList.remove('full');
     const { section, arg } = parseHash();
+    // the phone's microphone (phone.js) is only there while an agent's conversation is open
+    const inSession = (section === 'agent' || section === 'house') && !!arg;
+    if (document.body.classList.contains('in-session') !== inSession) {
+      document.body.classList.toggle('in-session', inSession);
+      window.dispatchEvent(new CustomEvent('dispatch:session', { detail: inSession }));
+    }
     try {
       if (section === 'agent' || section === 'house') {
         const source = section === 'house' ? 'house' : 'notes';

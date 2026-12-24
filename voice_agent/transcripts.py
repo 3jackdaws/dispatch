@@ -16,7 +16,8 @@ from . import check as compare
 DIR = os.environ.get("VOICE_AGENT_TRANSCRIPTS") or os.path.expanduser("~/.config/voice-agent/transcripts")
 RETAIN_DAYS = 30
 DAY = 86400
-GROUP_GAP_SEC = 10.0  # phrases from one endpoint this close together (each to the last) are one entry (group)
+GROUP_GAP_SEC = 60.0  # a session's phrases are this close together at most (listening ends after 20 s idle)
+ENDS = {"sent", "cancelled", "dropped", "refused", "clear", "new", "ignored"}  # outcomes that end a session
 WEAK = 0.5  # a part of a group that agrees with Parakeet less than this, on its own, is counted as weak
 
 
@@ -25,21 +26,22 @@ def _file_name(eid):
 
 
 def group(rows, gap=GROUP_GAP_SEC):
-    """Records (any order) merged into groups: consecutive records of one endpoint, each less than gap seconds after
-    the one before, are one group. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
+    """Records (any order) merged into groups, one per voice session: a record with a wake phrase starts a group, and
+    an outcome in ENDS (sent, cancelled, ...) ends it, so "Computer ... cancel" is one entry. Records with no wake go
+    with the open group of their endpoint, if the last one is less than gap seconds before. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
     parts' texts joined), targets (the distinct actions), outcomes (outcome -> how many parts)}. The records stay as
     they are, in parts. Returns the groups oldest first."""
     open_, out = {}, []  # endpoint -> the group still open for it
     for r in sorted(rows, key=lambda r: r["ts"]):
         g = open_.get(r["endpoint"])
-        if g is not None and r["ts"] - g["end"] < gap:
+        if g is not None and not r.get("wake") and r["outcome"] != "ignored" and r["ts"] - g["end"] < gap:
             g["parts"].append(r)
             g["end"] = r["ts"]
         else:
             g = {"endpoint": r["endpoint"], "endpoint_name": r.get("endpoint_name") or r["endpoint"],
                  "start": r["ts"], "end": r["ts"], "parts": [r]}
-            open_[r["endpoint"]] = g
             out.append(g)
+        open_[r["endpoint"]] = None if r["outcome"] in ENDS else g
     for g in out:
         parts = g["parts"]
         g["text"] = " ".join(p["text"] for p in parts if p.get("text"))

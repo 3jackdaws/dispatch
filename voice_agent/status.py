@@ -1,0 +1,323 @@
+"""The Status tab's checks: every Dispatch service and what it depends on, each as ok, warn or down with one line of detail.
+
+collect(svc) runs the checks in parallel, each with a short timeout, and keeps the result for CACHE_SEC, so the page never
+waits on a slow one (a check that doesn't answer in time is reported as warn). Each check is a small function that takes
+what it looks at as arguments, so tests/ can give it fakes: launchctl's output, the service's state, a log file, an HTTP
+opener. The checks read state only; nothing here starts, stops or changes a service. Stdlib only, plus the modules the
+service already has.
+"""
+import concurrent.futures
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+
+from . import __version__, home, house
+from .log import LOG_PATH
+from .voice import agent as claude_agent
+
+OK, WARN, DOWN = "ok", "warn", "down"
+RANK = {OK: 0, WARN: 1, DOWN: 2}
+GROUPS = ["Launch agents", "Service", "Notes viewer", "House agent", "Home Assistant", "Logs"]
+CACHE_SEC = 5.0  # the result is reused this long (a few tabs or a reload don't run the checks again)
+WAIT_SEC = 6.0  # a check still running after this is reported as not answering
+PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # ~/ai/voice-agent
+LAUNCHD_DIR = os.path.join(PROJECT, "launchd")
+NOTES_LOCAL = os.environ.get("NOTES_VIEWER_STATUS_URL", "http://127.0.0.1:8890/healthz")
+NOTES_PUBLIC = "https://notes.isogen.net/"  # HEAD only, no token: the status code says it is reachable
+LOG_WINDOW_SEC = 3600
+LOG_TAIL_BYTES = 2 << 20  # the log is read from its last 2 MB: an hour of lines is far less
+LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\w+)\s+\S+: (.*)$")
+
+
+def item(group, name, status, detail, **more):
+    return {"group": group, "name": name, "status": status, "detail": detail, **more}
+
+
+def ago(seconds):
+    """A short age: 40 s, 12 min, 3 h."""
+    if seconds < 90:
+        return f"{int(seconds)} s"
+    if seconds < 5400:
+        return f"{int(seconds // 60)} min"
+    return f"{int(seconds // 3600)} h"
+
+
+# -- launch agents ---------------------------------------------------------------------------------------------------
+
+LAUNCH_LABELS = ("local.voice-agent", "local.voice-agent-ui", "local.notes-viewer")  # the jobs this project ships
+
+
+def launch_jobs():
+    """The local.* labels this project ships: those in LAUNCH_LABELS, plus any other plist in launchd/ when the project
+    folder is there (the app bundle runs without it)."""
+    labels = set(LAUNCH_LABELS)
+    try:
+        labels |= {f[:-len(".plist")] for f in os.listdir(LAUNCHD_DIR) if f.startswith("local.") and f.endswith(".plist")}
+    except OSError:
+        pass
+    return sorted(labels)
+
+
+def launchd_check(label, run=subprocess.run):
+    """One launchd job: loaded, its PID, and its last exit status."""
+    try:
+        r = run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return item("Launch agents", label, DOWN, f"launchctl did not answer ({e})")
+    if r.returncode:
+        return item("Launch agents", label, DOWN, "not loaded")
+    state = re.search(r"^\s+state = (.+)$", r.stdout, re.M)
+    pid = re.search(r"^\s+pid = (\d+)$", r.stdout, re.M)
+    exit_code = re.search(r"^\s+last exit code = (.+)$", r.stdout, re.M)
+    last = exit_code.group(1).strip() if exit_code else ""
+    if not pid:
+        status, detail = WARN, f"loaded, not running ({state.group(1).strip() if state else 'no state'})"
+    else:
+        status, detail = OK, f"running, pid {pid.group(1)}"
+    if last and last not in ("(never exited)", "0"):
+        status = WARN if status == OK else status
+        detail += f"; last exit code {last}"
+    return item("Launch agents", label, status, detail)
+
+
+# -- the service ---------------------------------------------------------------------------------------------------
+
+def service_checks(svc, now=None):
+    """The service's own state: the speech models, TTS, each endpoint (and a phone's page), version and uptime."""
+    now = time.time() if now is None else now
+    out = [item("Service", "Version", OK, f"version {__version__}, up {ago(now - svc.started)}")]
+    if svc.models is None:
+        if svc.no_voice:
+            out.append(item("Service", "Voice input", WARN, "not loaded (VOICE_AGENT_NO_VOICE)"))
+        else:
+            reason = (svc.loader or {}).get("reason") or "starting"
+            out.append(item("Service", "Speech models", WARN, f"loading: {reason}"))
+    else:
+        m = svc.models
+        out.append(item("Service", "Canary-Qwen (speech to text)", OK if m.asr is not None else DOWN,
+                        "loaded" if m.asr is not None else "not loaded"))
+        out.append(item("Service", "Parakeet (second opinion)", OK if m.checker is not None else WARN,
+                        "loaded" if m.checker is not None else "not loaded: dictation uses Canary-Qwen alone"))
+        out.append(item("Service", "Silero VAD (voice detection)", OK, "loaded"))
+    out.append(tts_check(svc))
+    out += endpoint_checks(svc)
+    return out
+
+
+def tts_check(svc):
+    tts = svc.tts
+    if tts.load_error is not None:
+        return item("Service", "Kokoro (speech)", DOWN, f"failed to load: {str(tts.load_error)[:120]}")
+    if not tts.ready.is_set():
+        return item("Service", "Kokoro (speech)", WARN, "loading")
+    voice = svc.config.get()["tts"]["voice"]
+    mute = " · muted (KOKORO_MUTE)" if tts.mute else ""
+    return item("Service", "Kokoro (speech)", OK, f"ready · {tts.queued()} queued · voice {voice}{mute}")
+
+
+def endpoint_checks(svc):
+    """One line per endpoint: its state, its microphone and speaker, and for a phone whether its page is connected."""
+    out = []
+    audio_eps = {e["id"]: e for e in svc.audio.status()["endpoints"]}
+    for ep in svc.config.get()["endpoints"]:
+        name = ep["name"]
+        if not ep["enabled"]:
+            out.append(item("Service", f"Endpoint {name}", WARN, "muted"))
+            continue
+        if ep.get("kind") == "web":
+            b = svc.browsers.get(ep["id"])
+            if b is not None and b.session is not None:
+                listening = "listening on" if b.continuous else "page connected, not listening"
+                out.append(item("Service", f"Endpoint {name}", OK, f"phone page connected, {listening}"))
+            else:
+                out.append(item("Service", f"Endpoint {name}", WARN, "no phone page open (open the notes app on the phone)"))
+            continue
+        aud = audio_eps.get(ep["id"], {})
+        inp, outp = aud.get("input", {}), aud.get("output", {})
+        status, parts = OK, []
+        for label, st in (("mic", inp), ("speaker", outp)):
+            s = st.get("state", "idle")  # idle, ok, reconnecting or error (audio.py)
+            msg = st.get("message") or s
+            if s == "error":
+                status = DOWN
+            elif s == "reconnecting" and status == OK:
+                status = WARN
+            parts.append(f"{label}: {msg}")
+        out.append(item("Service", f"Endpoint {name}", status, " · ".join(parts)))
+    return out
+
+
+# -- the notes viewer and the house agent ---------------------------------------------------------------------------
+
+def probe_http(url, method="GET", timeout=3.0, headers=None, opener=urllib.request.urlopen):
+    """(HTTP status or None, error text or None) for one request, with a short timeout. An HTTP error is a status."""
+    # a named user agent: Cloudflare in front of the notes site refuses urllib's default one (403)
+    req = urllib.request.Request(url, method=method, headers={"User-Agent": "Dispatch-status/1.0", **(headers or {})})
+    try:
+        with opener(req, timeout=timeout) as res:
+            return res.status, None
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except (OSError, ValueError) as e:
+        return None, str(e)[:120]
+
+
+def notes_local_check(probe=probe_http):
+    code, err = probe(NOTES_LOCAL, timeout=2.0)
+    if code == 200:
+        return item("Notes viewer", "On this Mac (port 8890)", OK, "answering")
+    return item("Notes viewer", "On this Mac (port 8890)", DOWN, err or f"HTTP {code}")
+
+
+def notes_public_check(probe=probe_http):
+    code, err = probe(NOTES_PUBLIC, method="HEAD", timeout=4.0)
+    if code is None:
+        return item("Notes viewer", "Public (notes.isogen.net)", DOWN, f"not reachable: {err}")
+    if code == 401:  # the viewer's answer without a token: reachable, as it should be
+        return item("Notes viewer", "Public (notes.isogen.net)", OK, "reachable, HTTP 401 without a token (expected)")
+    if code >= 400:  # refused or failing at the edge: the code is shown
+        return item("Notes viewer", "Public (notes.isogen.net)", WARN, f"reachable, but HTTP {code}")
+    return item("Notes viewer", "Public (notes.isogen.net)", OK, f"reachable, HTTP {code}")
+
+
+def house_checks(now=None, find_claude=claude_agent.find_claude, claude_json=house.CLAUDE_JSON):
+    """The house agent: the claude command, the Home Assistant MCP server in ~/.claude.json, and its last request."""
+    now = time.time() if now is None else now
+    out = []
+    claude = find_claude()
+    out.append(item("House agent", "claude command", OK if claude else DOWN, claude or "not found"))
+    try:
+        with open(claude_json) as f:
+            servers = json.load(f).get("mcpServers", {})
+        has = house.SERVER in servers
+        out.append(item("House agent", "Home Assistant MCP server", OK if has else WARN,
+                        "configured in ~/.claude.json" if has else f"no {house.SERVER} entry in ~/.claude.json"))
+    except (OSError, ValueError, AttributeError):
+        out.append(item("House agent", "Home Assistant MCP server", WARN, "~/.claude.json not readable"))
+    last = dict(house.LAST)
+    if last["at"] is None:
+        out.append(item("House agent", "Last request", OK, "none since the service started"))
+    elif last["ok"]:
+        out.append(item("House agent", "Last request", OK, f"answered {ago(now - last['at'])} ago"))
+    else:
+        out.append(item("House agent", "Last request", WARN,
+                        f"failed {ago(now - last['at'])} ago: {last['detail']}"))
+    return out
+
+
+def home_check(probe=probe_http, token_file=home.TOKEN_FILE, url=None):
+    """Home Assistant: its address, the token file, and whether the API answers with the token."""
+    base = (url or home.URL).rstrip("/")
+    try:
+        with open(token_file) as f:
+            token = f.read().strip()
+    except OSError:
+        return item("Home Assistant", base, WARN, f"no token in {token_file}")
+    code, err = probe(base + "/api/", timeout=3.0, headers={"Authorization": f"Bearer {token}"})
+    if code == 200:
+        return item("Home Assistant", base, OK, "reachable, token accepted")
+    if code == 401:
+        return item("Home Assistant", base, WARN, "reachable, but the token was refused")
+    if code is None:
+        return item("Home Assistant", base, DOWN, f"not reachable: {err}")
+    return item("Home Assistant", base, WARN, f"HTTP {code}")
+
+
+# -- the log ----------------------------------------------------------------------------------------------------------
+
+def log_check(path=LOG_PATH, now=None):
+    """ERROR and WARNING lines in the service log over the last hour, and the last few of them."""
+    now = time.time() if now is None else now
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - LOG_TAIL_BYTES))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError as e:
+        return item("Logs", "Service log", WARN, f"can't read it: {e.strerror or e}")
+    if size > LOG_TAIL_BYTES:
+        lines = lines[1:]  # the first line may be cut in half
+    errors = warnings = 0
+    recent = []
+    for line in lines:
+        m = LINE.match(line)
+        if not m or m.group(2) not in ("ERROR", "WARNING"):
+            continue
+        try:
+            when = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+        except ValueError:
+            continue
+        if now - when > LOG_WINDOW_SEC:
+            continue
+        if m.group(2) == "ERROR":
+            errors += 1
+        else:
+            warnings += 1
+        recent.append(f"{m.group(1)[11:]} {m.group(2)} {m.group(3)[:160]}")
+    status = WARN if errors else OK
+    detail = f"{errors} error{'s' if errors != 1 else ''}, {warnings} warning{'s' if warnings != 1 else ''} in the last hour"
+    return item("Logs", "Service log, last hour", status, detail, recent=recent[-3:])
+
+
+# -- aggregation ---------------------------------------------------------------------------------------------------
+
+def summarise(items):
+    """The whole picture: the worst status, the counts, and the items grouped in GROUPS order (empty groups left out)."""
+    worst = max((i["status"] for i in items), key=RANK.get, default=OK)
+    counts = {s: sum(1 for i in items if i["status"] == s) for s in (OK, WARN, DOWN)}
+    groups = [{"name": g, "items": [i for i in items if i["group"] == g]} for g in GROUPS]
+    return {"status": worst, "counts": counts, "groups": [g for g in groups if g["items"]],
+            "generated": time.time()}
+
+
+def build(svc, now=None):
+    """Every check, run in parallel with a short timeout each. A check that raises, or that doesn't finish in WAIT_SEC,
+    is reported (as down, or warn for a timeout), so one broken check never hides the others."""
+    now = time.time() if now is None else now
+    jobs = {"launch": lambda: [launchd_check(label) for label in launch_jobs()],
+            "service": lambda: service_checks(svc, now),
+            "notes-local": lambda: [notes_local_check()],
+            "notes-public": lambda: [notes_public_check()],
+            "house": lambda: house_checks(now),
+            "home": lambda: [home_check()],
+            "log": lambda: [log_check(now=now)]}
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="status")
+    futures = {pool.submit(fn): name for name, fn in jobs.items()}
+    done, _ = concurrent.futures.wait(futures, timeout=WAIT_SEC)
+    pool.shutdown(wait=False, cancel_futures=True)
+    items = []
+    for fut, name in futures.items():
+        if fut in done:
+            try:
+                items += fut.result()
+            except Exception as e:  # noqa: BLE001 -- one broken check is one line, not an error page
+                items.append(item(_group_of(name), name, DOWN, f"check failed: {str(e)[:120]}"))
+        else:
+            items.append(item(_group_of(name), name, WARN, "no answer in time"))
+    return summarise(items)
+
+
+def _group_of(name):
+    return {"launch": "Launch agents", "service": "Service", "notes-local": "Notes viewer",
+            "notes-public": "Notes viewer", "house": "House agent", "home": "Home Assistant", "log": "Logs"}.get(name, "Service")
+
+
+_cache = {"at": 0.0, "value": None}
+_lock = threading.Lock()
+
+
+def collect(svc):
+    """The status, from the cache when it is fresh (CACHE_SEC), else built now."""
+    with _lock:
+        if _cache["value"] is not None and time.time() - _cache["at"] < CACHE_SEC:
+            return _cache["value"]
+    value = build(svc)
+    with _lock:
+        _cache.update(at=time.time(), value=value)
+    return value

@@ -28,11 +28,16 @@ def _domain():
     return f"gui/{os.getuid()}"
 
 
-def _call(method, path, body=None, timeout=TIMEOUT):
-    """(HTTP status, parsed JSON) from the voice agent, or raises OSError if it doesn't answer."""
-    data = None if body is None else json.dumps(body).encode("utf-8")
+def _call(method, path, body=None, timeout=TIMEOUT, raw=None):
+    """(HTTP status, parsed JSON) from the voice agent, or raises OSError if it doesn't answer. body is sent as JSON, raw
+    (bytes, e.g. a phone's audio) as it is."""
+    if raw is not None:
+        data, ctype = raw, "application/octet-stream"
+    else:
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        ctype = "application/json"
     req = urllib.request.Request(VOICE_URL + path, data=data, method=method,
-                                 headers={"Content-Type": "application/json"} if data else {})
+                                 headers={"Content-Type": ctype} if data else {})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as res:
             return res.status, json.loads(res.read() or b"{}")
@@ -72,8 +77,8 @@ def _endpoints_from_file():
         eps = config.Config(config.PATH).get()["endpoints"]
     except Exception:  # noqa: BLE001 -- the page still shows the service as down
         return []
-    return [{"id": e["id"], "name": e["name"], "enabled": e["enabled"], "input": e["input"], "output": e["output"],
-             "running": False, "voice": None, "state": {}} for e in eps]
+    return [{"id": e["id"], "name": e["name"], "kind": e.get("kind", "local"), "enabled": e["enabled"],
+             "input": e["input"], "output": e["output"], "running": False, "voice": None, "state": {}} for e in eps]
 
 
 def status():
@@ -94,8 +99,8 @@ def status():
         return out
     v = full.get("voice", {})
     out["voice"] = {k: v.get(k) for k in ("state", "reason", "enabled", "muted", "loaded")}
-    out["endpoints"] = [{"id": e["id"], "name": e["name"], "enabled": e["enabled"], "input": e["input"],
-                         "output": e["output"], "running": e.get("running"), "voice": e.get("voice"),
+    out["endpoints"] = [{"id": e["id"], "name": e["name"], "kind": e.get("kind", "local"), "enabled": e["enabled"],
+                         "input": e["input"], "output": e["output"], "running": e.get("running"), "voice": e.get("voice"),
                          "state": e.get("state", {})} for e in full.get("endpoints", [])]
     out["devices"] = full.get("audio", {}).get("devices", out["devices"])
     return out
@@ -143,9 +148,54 @@ def endpoint_change(eid, body):
         return 503, {"error": "the voice agent is not answering"}
 
 
+WEB_SESSION = re.compile(r"^[A-Za-z0-9_-]{8,64}$")  # a session id the service made (browser.py: token_urlsafe)
+WEB_ACTIONS = ("down", "up", "off")  # the phone's talk button and listening (browser.py, Browser.control)
+WEB_STREAM_TIMEOUT = 15.0  # the service sends a keepalive every 2 s, so a longer silence means it has gone
+
+
+def web_open(eid):
+    """The service's event stream for a phone's page (web.py, /v1/web/<id>/events), as an open response to read lines
+    from. Raises urllib.error.HTTPError if the service refuses it (no such endpoint, or it is muted), and OSError if the
+    voice agent doesn't answer, and ValueError for an id that can't be an endpoint's. The caller relays it as it comes;
+    closing the response ends the session."""
+    if not ENDPOINT_ID.match(eid or ""):
+        raise ValueError(f"no such endpoint {eid!r}")
+    req = urllib.request.Request(f"{VOICE_URL}/v1/web/{eid}/events", headers={"Accept": "text/event-stream"})
+    return urllib.request.urlopen(req, timeout=WEB_STREAM_TIMEOUT)
+
+
+def web_audio(eid, sid, data):
+    """One POST of the phone's microphone (16 kHz, 16-bit mono PCM, as the page sends it) to the service -> (HTTP status,
+    reply). The endpoint and the session id are checked here first, so a request that can't be right makes no call."""
+    if not ENDPOINT_ID.match(eid or "") or not WEB_SESSION.match(sid or ""):
+        return 400, {"error": "no such session"}
+    try:
+        return _call("POST", f"/v1/web/{eid}/audio?session={sid}", raw=data)
+    except (OSError, ValueError):
+        return 503, {"error": "the voice agent is not answering"}
+
+
+def web_control(eid, body):
+    """The phone's talk button or listening: {session, action: down|up|off, tap?} -> (HTTP status, reply). Only those
+    fields are passed on."""
+    if not ENDPOINT_ID.match(eid or ""):
+        return 404, {"error": "no such endpoint"}
+    if not isinstance(body, dict):
+        return 400, {"error": "expected an object"}
+    sid, action = str(body.get("session") or ""), body.get("action")
+    if not WEB_SESSION.match(sid) or action not in WEB_ACTIONS:
+        return 400, {"error": "expected a session, and an action of down, up or off"}
+    try:
+        return _call("POST", f"/v1/web/{eid}/control", {"session": sid, "action": action, "tap": bool(body.get("tap"))})
+    except (OSError, ValueError):
+        return 503, {"error": "the voice agent is not answering"}
+
+
 def transcripts():
-    """The voice agent's transcription, as it changes: {"event": "transcript", "text", "partial"}. Only those events are
-    passed on from its stream. {"event": "offline"} when it doesn't answer or its stream ends, and None for a keepalive."""
+    """The voice agent's transcription, as it changes: {"event": "transcript", "text", "partial"}, with what the dictation
+    bubble needs to follow it: {"event": "voice", "state", "agent"} (an agent wake starts it, stopping drops it),
+    {"event": "submitted", "text"} and {"event": "error"}. Only those events are passed on from its stream.
+    {"event": "offline"} when it doesn't answer or its stream ends, and None for a keepalive."""
     req = urllib.request.Request(VOICE_URL + "/v1/voice/events", headers={"Accept": "text/event-stream"})
     try:
         with urllib.request.urlopen(req, timeout=30) as res:
@@ -160,8 +210,15 @@ def transcripts():
                     ev = json.loads(line[len("data:"):])
                 except ValueError:
                     continue
-                if ev.get("event") == "transcript":
+                kind = ev.get("event")
+                if kind == "transcript":
                     yield {"event": "transcript", "text": str(ev.get("text") or ""), "partial": str(ev.get("partial") or "")}
+                elif kind == "voice":
+                    yield {"event": "voice", "state": str(ev.get("state") or ""), "agent": str(ev.get("agent") or "")}
+                elif kind == "submitted":
+                    yield {"event": "submitted", "text": str(ev.get("text") or "")}
+                elif kind == "error":
+                    yield {"event": "error"}
     except (OSError, ValueError):
         pass
     yield {"event": "offline"}

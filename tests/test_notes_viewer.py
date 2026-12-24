@@ -389,12 +389,15 @@ class VoiceControl(unittest.TestCase):
             voice_control.service_action("start")
             self.assertEqual(run.call_args[0][0][1], "bootstrap")
 
-    def test_the_transcription_stream_relays_only_transcripts(self):
+    def test_the_transcription_stream_relays_only_what_the_dictation_bubble_needs(self):
         status, _, body = self.raw("/api/voice/events", headers={"Cookie": f"nv_auth={self.token}"})
         self.assertEqual(status, 200)
         events = [json.loads(line[len("data: "):]) for line in body.decode().splitlines() if line.startswith("data: ")]
-        # only the transcript crosses over; the stream then ends (its end is reported as offline, so the page can say so)
-        self.assertEqual(events, [{"event": "transcript", "text": "turn the", "partial": "lights off"}, {"event": "offline"}])
+        # the transcript, the voice state and the submit cross over, with only their own fields; the stream then ends
+        # (its end is reported as offline, so the page can say so)
+        self.assertEqual(events, [{"event": "transcript", "text": "turn the", "partial": "lights off"},
+                                  {"event": "voice", "state": "listening", "agent": ""},
+                                  {"event": "submitted", "text": "x"}, {"event": "offline"}])
         self.assertIn(": keepalive", body.decode())
         self.assertEqual(self.raw("/api/voice/events")[0], 401)
 

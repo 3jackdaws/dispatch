@@ -127,7 +127,21 @@ def _forget():
         pass
 
 
+LAST = {"at": None, "ok": None, "detail": ""}  # the last request: when, whether it was answered, and what went wrong (status)
+
+
 def ask(text, run=subprocess.run, claude=None):
+    """What the house agent says in reply to text (_ask), and the outcome kept in LAST for the Status tab."""
+    try:
+        reply = _ask(text, run=run, claude=claude)
+    except HouseError as e:
+        LAST.update(at=time.time(), ok=False, detail=str(e)[:200])
+        raise
+    LAST.update(at=time.time(), ok=True, detail="answered")
+    return reply
+
+
+def _ask(text, run=subprocess.run, claude=None):
     """What the house agent says in reply to text, after it has acted on it. Raises HouseError when it can't answer; the
     caller then falls back to Home Assistant's Assist."""
     claude = claude or agent.find_claude()

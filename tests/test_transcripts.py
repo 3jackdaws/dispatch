@@ -93,11 +93,30 @@ class Store(unittest.TestCase):
 
 
 class Grouping(unittest.TestCase):
-    """Phrases from one endpoint in quick succession are one entry, read back from the raw records."""
+    """Each voice session on an endpoint is one entry, read back from the raw records."""
 
-    def rec(self, eid, ts, text, outcome="dictated", action="type"):
+    def rec(self, eid, ts, text, outcome="dictated", action="type", wake=""):
         return {"endpoint": eid, "endpoint_name": eid.title(), "ts": ts, "text": text, "outcome": outcome,
-                "action": action, "wake": "", "seconds": 1.0, "reason": "", "prompt": ""}
+                "action": action, "wake": wake, "seconds": 1.0, "reason": "", "prompt": ""}
+
+    def test_a_wake_then_cancel_is_one_group_and_the_next_wake_starts_another(self):
+        groups = transcripts.group([self.rec("office", 100, "Computer do a thing", wake="Computer"),
+                                    self.rec("office", 103, "cancel", outcome="cancelled"),
+                                    self.rec("office", 104, "Computer again", wake="Computer"),
+                                    self.rec("office", 106, "more words"),
+                                    self.rec("office", 108, "", outcome="sent")])
+        self.assertEqual([[p["text"] for p in g["parts"]] for g in groups],
+                         [["Computer do a thing", "cancel"], ["Computer again", "more words", ""]])
+
+    def test_an_ending_outcome_closes_the_group_even_within_the_gap(self):
+        groups = transcripts.group([self.rec("office", 100, "a", outcome="sent"), self.rec("office", 101, "b")])
+        self.assertEqual([g["text"] for g in groups], ["a", "b"])
+
+    def test_speech_ignored_between_sessions_is_an_entry_of_its_own(self):
+        groups = transcripts.group([self.rec("office", 100, "Computer hi", wake="Computer"),
+                                    self.rec("office", 102, "computers", outcome="ignored", action=None),
+                                    self.rec("office", 104, "Computer hello", wake="Computer")])
+        self.assertEqual([g["text"] for g in groups], ["Computer hi", "computers", "Computer hello"])
 
     def test_phrases_each_within_the_gap_of_the_last_are_one_group(self):
         groups = transcripts.group([self.rec("office", 100, "a"), self.rec("office", 105, "b"),
@@ -118,9 +137,9 @@ class Grouping(unittest.TestCase):
 
     def test_outcomes_and_targets_are_counted_per_part(self):
         groups = transcripts.group([self.rec("office", 100, "a", action="agent:/x"),
-                                    self.rec("office", 102, "b", outcome="ignored", action=None),
+                                    self.rec("office", 102, "b", outcome="held", action=None),
                                     self.rec("office", 104, "c", outcome="sent")])
-        self.assertEqual(groups[0]["outcomes"], {"dictated": 1, "ignored": 1, "sent": 1})
+        self.assertEqual(groups[0]["outcomes"], {"dictated": 1, "held": 1, "sent": 1})
         self.assertEqual(groups[0]["targets"], ["agent:/x", "type"])
 
     def test_grouped_pages_never_split_a_group(self):
@@ -170,10 +189,14 @@ class Pipeline(unittest.TestCase):
         self.assertGreater(r["seconds"], 0)
         self.assertIsInstance(r["ts"], float)
 
-    def test_speech_without_a_wake_phrase_is_recorded_as_not_for_us(self):
+    def test_speech_without_a_wake_phrase_is_not_recorded(self):
         self.phrase("the weather looks fine today")
+        self.assertEqual(self.kept, [])
+
+    def test_speech_near_a_wake_phrase_is_recorded_as_not_for_us(self):
+        self.phrase("the computers look fine today")
         self.assertEqual([(r["outcome"], r["reason"]) for r in self.kept], [("ignored", "no wake phrase")])
-        self.assertTrue(self.kept[0]["text"].endswith("weather looks fine today"), self.kept[0]["text"])
+        self.assertTrue(self.kept[0]["text"].endswith("computers look fine today"), self.kept[0]["text"])
 
     def test_a_refused_wake_phrase_is_recorded_with_what_it_needed(self):
         self.allowed = {"home"}

@@ -101,6 +101,9 @@ class VoiceInput:
     action = None  # the action of the wake phrase dictation is going to (None: the app in front)
     wake_said = ""  # the wake phrase last heard, as said
     refusal = None  # (said, action, capability) of the wake phrase refused in the phrase being finished
+    talk_action = None  # a web endpoint's hold-to-talk target (endpoints.talk_target); None: the dial's (the app in front)
+    hold_active = False  # a hold from the page is under way: released, what is dictated is sent (hold_up)
+    hold_started = False  # the hold itself started listening (it wasn't already): a tap of it is dropped (hold_cancel)
 
     def __init__(self, args, emit, mic, models, target=None, play=None, say=None, permit=None, keep=None):
         """One endpoint's voice input. args: its voice settings (see Service.voice_for); mic: the endpoint's microphone
@@ -115,7 +118,7 @@ class VoiceInput:
         self.checker = getattr(models, "checker", None)  # Parakeet's check of each phrase (parakeet.py), if it loaded
         self.permit = permit or (lambda action: (False, endpoints.capability(action)))
         self.sounds = dict(SOUNDS)
-        self.chime = (lambda name: play(self.sounds[name])) if play else (lambda name: None)
+        self.chime = (lambda name: play(self.sounds[name], name)) if play else (lambda name: None)
         self.commands = Commands([wake_phrase(w) for w in args.wake], args.submit_word)
         self.target = target or Targets(emit, args.terminal, args.agent_window * 60)
         self.dictation = Dictation(self.target)
@@ -243,10 +246,48 @@ class VoiceInput:
 
     def allowed_dial(self):
         """The dial and the talk button type into the app in front: the endpoint must be allowed to type."""
-        ok, cap = self.permit(None)
+        return self.allowed_talk(None)
+
+    def allowed_talk(self, action):
+        """Whether a talk button press may start listening on this action (None: the app in front, the dial's). A
+        refused press is said like a refused wake phrase."""
+        ok, cap = self.permit(action)
         if not ok:
-            self.refuse("the dial or talk button", None, cap)
+            self.refuse("the dial or talk button" if action is None else "the talk button", action, cap)
         return ok
+
+    def hold_down(self):
+        """The phone's talk button went down (a web endpoint, browser.py): listen on its talk action, as a wake phrase
+        would. Holding while already listening (continuous listening, say) just carries on with it."""
+        self.hold_active = True
+        if self.listening:
+            return
+        if not self.allowed_talk(self.talk_action):
+            self.hold_active = False
+            return
+        self.hold_started = True
+        self.stop_at = None
+        self.heard_wake()
+        self.wake("talk button", self.talk_action)
+
+    def hold_up(self):
+        """The phone's talk button was let go after a hold: what was dictated is sent now, and listening stops (wake
+        phrases still work after it, if continuous listening is on). The page waits a moment before it says so, so the
+        last of the speech is in."""
+        if not self.hold_active:
+            return
+        self.hold_active = self.hold_started = False
+        if self.listening or self.in_speech:
+            self.submit(how="released")
+
+    def hold_cancel(self):
+        """A tap of the talk button (the page's short press). It starts nothing and sends nothing: a hold that started
+        listening stops, and what it heard in this tap is dropped."""
+        self.hold_active, started = False, self.hold_started
+        self.hold_started = False
+        if started:
+            self.new_phrase()
+            self.sleep("tap", chime=False)  # the wake chime (or none) says what the tap did
 
     def finish_phrase(self):
         ignored, has_wake, refused, refusal = self.ignored, self.has_wake, self.refused, self.refusal
@@ -270,9 +311,9 @@ class VoiceInput:
             self.record("refused", {**info, "wake": said, "action": action}, reason=cap)
             return
         if text is None:
+            # only speech that might have held a wake phrase is kept, to debug missed wakes; the rest isn't for us
             if not self.listening and (near := self.commands.near_wake(heard)):
                 log.info("not a wake: heard %s near a wake phrase, transcript %r", sorted(set(near)), heard[:300])
-            if heard.strip():  # (a blip that transcribed to nothing isn't worth a record)
                 self.record("ignored", {**info, "action": None}, reason="no wake phrase")
             return
         self.last_activity = time.monotonic()
@@ -387,7 +428,7 @@ class VoiceInput:
     def maybe_auto_submit(self):
         """Send what's dictated once the speaker has been quiet long enough (AutoSubmit), counting down first.
         No sound for it: the mic would hear it as speech and stop the countdown."""
-        held = self.held or self.talk.pressed_at is not None  # (holding the talk button: letting go stops)
+        held = self.held or self.hold_active or self.talk.pressed_at is not None  # (holding the talk button: letting go stops)
         wait = None if held or not self.listening else self.auto.wait(self.dictation.committed())
         if wait is None or self.dictation.behind() or not self.target.ready():
             return self.stop_countdown()
@@ -462,6 +503,14 @@ class VoiceInput:
         elif kind == "release":
             if self.talk.release(time.monotonic()) and self.listening:
                 self.stop_at = time.monotonic() + RELEASE_TAIL_SEC
+        elif kind == "hold-down":  # a web endpoint's page (browser.py)
+            self.hold_down()
+        elif kind == "hold-up":
+            self.hold_up()
+        elif kind == "hold-cancel":
+            self.hold_cancel()
+        elif kind == "stop-input":  # the page is gone, or its listening was switched off: finish what's heard, then stop
+            self.stop(str(cmd.get("reason") or "stopped"))
         elif kind == "wake":
             on = bool(cmd.get("on", True))
             if self.wake_on is not None and on != self.wake_on:
@@ -505,6 +554,7 @@ class VoiceInput:
         self.args.agent_window = float(v.get("agent_window", 30))
         self.target.window = self.args.agent_window * 60
         self.target.app.terminal = v.get("terminal") or None
+        self.talk_action = v.get("talk") or None  # a web endpoint's hold-to-talk target (voice_for sets it)
         self.on_wake = str(v.get("on_wake") or "")
         self.auto.set(str(v.get("auto_submit", "off")))
         sound = str(v.get("submit_sound") or "Glass")
@@ -555,7 +605,11 @@ class VoiceInput:
             # mic is silent too. Only a permission problem says "microphone": the app shows a banner for it.
             silent_blocks = silent_blocks + 1 if not block.any() else -1
             if silent_blocks == int(3 / BLOCK_SEC):
-                self.emit({"event": "error", "message": "no sound from the mic: is it muted?" if mic_allowed()
-                           else "the microphone is silent: allow microphone access "
-                           "(System Settings > Privacy & Security > Microphone) and restart"})
+                if getattr(self.mic, "remote", False):  # a phone's page: its browser's permission, not this Mac's
+                    self.emit({"event": "error", "message": "the phone sent silence: allow the microphone for this page "
+                               "in the browser, then hold the button again"})
+                else:
+                    self.emit({"event": "error", "message": "no sound from the mic: is it muted?" if mic_allowed()
+                               else "the microphone is silent: allow microphone access "
+                               "(System Settings > Privacy & Security > Microphone) and restart"})
             self.process(block)

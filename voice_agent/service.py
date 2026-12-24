@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 from . import __version__, endpoints
 from .audio import AudioEngine
+from .browser import Browser, WebSink
 from .config import Config
 from .log import get
 from . import house, transcripts
@@ -84,6 +85,11 @@ class Service:
         self.history = transcripts.History()  # what each endpoint heard, and what became of it (the Transcripts tab)
         self.audio = AudioEngine(self.config, self._emit_audio, input_file=os.environ.get("VOICE_AGENT_INPUT_FILE"))
         self.tts = TTS(self.config, self.audio, mute=os.environ.get("KOKORO_MUTE") == "1")
+        self.browsers = {}  # web endpoint id -> browser.Browser: its phone page's session, talk button and listening
+        self.asked = None  # (endpoint id, time.monotonic()) of the last prompt sent to an agent: its replies go there
+        self.web_sinks = {}  # web endpoint id -> browser.WebSink: its speech and chimes, to the page
+        self.audio.web_sink = self.web_sink  # a web endpoint's chimes, and the TTS sink for its speech
+        self.tts.web_sink = self.web_sink
         self.tts.start()
         self.no_voice = os.environ.get("VOICE_AGENT_NO_VOICE") == "1"
         self.pending = []  # voice commands that arrived before the models were loaded
@@ -103,6 +109,8 @@ class Service:
 
     def _emit_voice(self, ev):
         ev = dict(ev)
+        if ev.get("event") == "voice" and ev.get("endpoint") in self.browsers:
+            self.browsers[ev["endpoint"]].voice(ev)  # a phone's own state, for its page (the shared one below is for the rest)
         if ev.get("event") == "voice":
             ev = self._page_voice(ev)
         self.bus.publish("voice", ev)
@@ -148,10 +156,15 @@ class Service:
                 log.exception("reading the agents' transcripts")
             time.sleep(AGENT_POLL_SEC)
 
+    def wake_actions(self):
+        """Every action a wake phrase has on any endpoint: each endpoint's own target, else the global default."""
+        cfg = self.config.get()
+        return {w["action"] for ep in cfg["endpoints"] for w in endpoints.wake_phrases_for(ep, cfg["voice"]["wake_phrases"])}
+
     def check_transcripts(self):
         """Report what the agents' Claude Code sessions (agent: wake phrases) said since last time."""
         from .voice import agent
-        dirs = [agent.directory(w["action"]) for w in self.config.get()["voice"]["wake_phrases"] if agent.is_agent(w["action"])]
+        dirs = [agent.directory(a) for a in self.wake_actions() if agent.is_agent(a)]
         self.transcripts = {d: self.transcripts.get(d) or agent.Transcript(d) for d in dirs}
         for d in list(self.agents):
             if d not in self.transcripts:
@@ -189,10 +202,50 @@ class Service:
         eps = self.config.get()["endpoints"]
         return eps[0] if eps else None
 
+    def browser(self, eid):
+        """The browser.Browser of the web endpoint eid (its phone page), made on first use; None if eid isn't a web
+        endpoint (or doesn't exist)."""
+        ep = self.endpoint(eid)
+        if ep is None or not endpoints.is_web(ep):
+            return None
+        if eid not in self.browsers:
+            self.browsers[eid] = Browser(self, eid)
+        return self.browsers[eid]
+
+    def web_sink(self, device):
+        """The speech and chime sink of a web endpoint, by its device name (endpoints.web_device): its page gets the audio."""
+        eid = endpoints.web_id(device)
+        if eid not in self.web_sinks:
+            self.web_sinks[eid] = WebSink(lambda ev: self.bus.publish("web", {"endpoint": eid, **ev}),
+                                          lambda: eid in self.browsers and self.browsers[eid].session is not None)
+        return self.web_sinks[eid]
+
     def voice_for(self, ep):
-        """The voice settings one endpoint's pipeline runs with: the shared ones, with the wake phrases it responds to."""
+        """The voice settings one endpoint's pipeline runs with: the shared ones, with the wake phrases it responds to.
+        A web endpoint's continuous listening is its page's switch (browser.py), not the shared wake setting, and it has
+        a talk action for hold-to-talk (endpoints.talk_target)."""
         v = self.config.get()["voice"]
-        return {**v, "wake_phrases": endpoints.wake_phrases_for(ep, v["wake_phrases"])}
+        phrases = v["wake_phrases"]
+        out = {**v, "wake_phrases": endpoints.wake_phrases_for(ep, phrases)}
+        if endpoints.is_web(ep):
+            out.pop("wake", None)
+            out["talk"] = endpoints.talk_target(ep, phrases)
+        return out
+
+    def reply_output(self):
+        """Where an agent's spoken reply plays (speak, /v1/audio/play with no endpoint): the speaker of the endpoint
+        that last sent an agent a prompt, within the agent window, so a question asked on the phone is answered on the
+        phone. None (the first endpoint's speaker) when there's none, it's too long ago, or the endpoint is muted or gone.
+        A phone whose page isn't open still gets it: its sink holds the speech until the page comes back (WebSink)."""
+        if self.asked is None:
+            return None
+        eid, at = self.asked
+        if time.monotonic() - at > float(self.config.get()["voice"]["agent_window"]) * 60:
+            return None
+        ep = self.endpoint(eid)
+        if ep is None or not ep.get("enabled", True):
+            return None
+        return ep["output"]
 
     def _output_of(self, eid):
         ep = self.endpoint(eid)
@@ -207,7 +260,13 @@ class Service:
         def emit(ev):
             self._emit_voice({**ev, "endpoint": eid})
 
-        def play(sound):
+        def play(sound, name=None):
+            cur = self.endpoint(eid)
+            if name == "wake" and cur and endpoints.is_web(cur):
+                # A phone buzzes instead: a chime there plays while the speaker carries on, and the phone's echo
+                # cancellation drops the words said over it
+                self.bus.publish("web", {"endpoint": eid, "event": "buzz"})
+                return
             self.audio.chime(sound, self._output_of(eid))
 
         def say(text):
@@ -220,6 +279,8 @@ class Service:
 
         def keep(entry):
             cur = self.endpoint(eid)
+            if entry["outcome"] == "sent" and str(entry.get("action") or "").startswith("agent:"):
+                self.asked = (eid, time.monotonic())  # the agent's spoken reply comes back here (reply_output)
             self.history.add(eid, cur["name"] if cur else ep["name"], entry)
             # the Transcripts tab reloads; a phrase's check (Parakeet's view, parakeet.py) comes with the record it's on
             self._emit_voice({"event": "history", "endpoint": eid, "check": entry.get("check")})
@@ -232,6 +293,8 @@ class Service:
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
                                    permit=permit, keep=keep)
         pipe.muted = bool(self.config.get()["muted"])
+        if endpoints.is_web(ep):
+            pipe.wake_on = False  # continuous listening starts off: the page turns it on (browser.py)
         pipe.apply(v)
         return pipe
 
@@ -245,6 +308,8 @@ class Service:
         for eid in [e for e in self.pipes if e not in want]:
             self.pipes.pop(eid).cmds.put(None)  # stops its loop
             self.ep_voice.pop(eid, None)
+            if eid in self.browsers:  # a phone that is muted or gone: its page stops listening
+                self.browsers[eid].end("endpoint muted or removed")
             log.info("voice input stopped on %s", eid)
         for eid, ep in want.items():
             if eid in self.pipes:

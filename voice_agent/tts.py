@@ -5,7 +5,8 @@ within about 10 ms, and a speak request with wait=true returns once its audio ha
 all MLX work (MLX streams are per-thread); one writer thread owns the output device. Two FIFO queues mean generating
 a later job can overlap playing an earlier one, while the audio reaches the device in request order.
 
-A job whose output device is missing fails with OutputUnavailable: nothing is played anywhere else.
+A job whose output device is missing fails with OutputUnavailable: nothing is played anywhere else. A job for a web
+endpoint (its output is endpoints.web_device) goes to that endpoint's page instead, through web_sink (browser.py).
 """
 import itertools
 import queue
@@ -17,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from .audio import OutputUnavailable
+from .endpoints import is_web
 from .log import get
 
 log = get("tts")
@@ -31,12 +33,18 @@ QUEUE_BLOCKS = 8  # generation runs at most ~0.8 s of audio ahead of the device
 TAIL = 0.4
 
 
+def blend(voice):
+    """A voice as Kokoro takes it: a blend ("af_nicole+af_nova", or with commas) is its voices joined by commas, which
+    Kokoro averages, so a voice named more than once weighs more."""
+    return ",".join(v.strip() for v in str(voice).replace("+", ",").split(",") if v.strip())
+
+
 class Job:
     _ids = itertools.count(1)
 
     def __init__(self, text, voice, speed, capture, output=None):
         self.id = next(Job._ids)
-        self.text, self.voice, self.speed, self.capture = text, voice, speed, capture
+        self.text, self.voice, self.speed, self.capture = text, blend(voice), speed, capture
         self.output = output  # the output device's name; None: the first endpoint's (set by TTS.submit)
         self.t_req = time.time()
         self.done = threading.Event()
@@ -94,6 +102,7 @@ class TTS:
         self.live_lock = threading.Lock()
         self.stopped_at = 0.0
         self._mute_sink = None  # the simulated output, once a mute job needs it
+        self.web_sink = None  # device name of a web endpoint -> its WebSink (browser.py), set by the service
         self.voices = set()
         self.ready = threading.Event()  # the model is loaded
         self.settled = threading.Event()  # loaded or failed
@@ -216,6 +225,10 @@ class TTS:
             if self._mute_sink is None:
                 self._mute_sink = MuteSink()
             return self._mute_sink
+        if is_web(job.output):  # a phone: its page plays it (no page connected: the speech is sent to nobody)
+            if self.web_sink is None:
+                raise OutputUnavailable(f"{job.output}: no browser endpoints")
+            return self.web_sink(job.output)
         return self.audio.out_sink(job.output)
 
     def _write_loop(self):

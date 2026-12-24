@@ -10,9 +10,9 @@ import numpy as np
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
-from . import endpoints, log as logmod
+from . import endpoints, log as logmod, status as status_checks
 from .service import VOICE_EVENTS
-from .tts import Job, SR
+from .tts import Job, SR, blend
 from .audio import OutputUnavailable
 from .service import SYSTEM_SOUNDS, launch_terminals
 from .voice.launch import in_home
@@ -20,8 +20,33 @@ from .voice.launch import in_home
 UI = Path(__file__).with_name("ui.html")
 STATIC = Path(__file__).with_name("static")
 VOICE_CHANNEL_EVENTS = VOICE_EVENTS | {"voice", "transcript"}
+# the voice events a phone's page shows (its own state and web events come on the "web" channel, see browser.py)
+PAGE_VOICE_EVENTS = {"transcript", "submitted", "auto-submit", "hold", "refused", "error"}
+
+
+def _for_page(ev, eid):
+    """Whether a bus event is for a phone's page: a web event of this endpoint, or a voice event of it that the page shows."""
+    if ev.get("endpoint") != eid:
+        return False
+    return ev.get("channel") == "web" or (ev.get("channel") == "voice" and ev.get("event") in PAGE_VOICE_EVENTS)
+
+
+def _sse_line(ev):
+    return f"data: {json.dumps(ev)}\n\n"
 ACTIONS_OK = ("type", "claude:", "agent:")
 PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility"}
+
+
+def action_error(action):
+    """Why a wake phrase's action can't be used, or None if it can: "type" or "home", or agent:/claude: with a folder
+    that exists (in the home folder, ~ or relative to it). Used for the global phrases and an endpoint's own."""
+    if action in ("type", "home"):
+        return None
+    if not action.lower().startswith(ACTIONS_OK):
+        return f"unknown action {action!r}"
+    if not os.path.isdir(in_home(action.split(":", 1)[1])):
+        return f"no directory {action.split(':', 1)[1].strip() or '~'}"
+    return None
 
 
 def check_voice(voice):
@@ -37,14 +62,10 @@ def check_voice(voice):
             action = str(w.get("action", "type")).strip() or "type"
             if not phrase:
                 continue
-            if action.lower() == "type":
-                action = "type"
-            elif action.lower() == "home":
-                action = "home"
-            elif not action.lower().startswith(ACTIONS_OK):
-                errors.append(f"wake phrase '{phrase}': unknown action {action!r}")
-            elif not os.path.isdir(in_home(action.split(":", 1)[1])):
-                errors.append(f"wake phrase '{phrase}': no directory {action.split(':', 1)[1].strip() or '~'}")
+            if action.lower() in ("type", "home"):
+                action = action.lower()
+            elif (error := action_error(action)):
+                errors.append(f"wake phrase '{phrase}': {error}")
             if phrase.lower() in (p["phrase"].lower() for p in phrases):
                 errors.append(f"wake phrase '{phrase}' is there twice")
             phrases.append({"phrase": phrase, "action": action})
@@ -142,6 +163,12 @@ def create_app(svc):
     def status():
         return svc.status()
 
+    @app.get("/v1/status")
+    def service_status():
+        """The Status tab: every Dispatch service's checks, each ok, warn or down with one line (status.py). Cached for a few
+        seconds, and each check has a short timeout, so this answers quickly even when one of them is slow."""
+        return status_checks.collect(svc)
+
     @app.get("/v1/log")
     def log_tail(lines: int = 200):
         return {"lines": logmod.tail(max(1, min(lines, 400)))}
@@ -196,7 +223,7 @@ def create_app(svc):
             tts = {}
             if "voice" in t:
                 voice = str(t["voice"]).strip()
-                if svc.tts.ready.is_set() and voice.replace("+", ",").split(",")[0].strip() not in svc.tts.voices:
+                if svc.tts.ready.is_set() and any(v not in svc.tts.voices for v in blend(voice).split(",")):
                     errors.append(f"unknown voice {voice!r}")
                 tts["voice"] = voice
             if "speed" in t:
@@ -238,14 +265,30 @@ def create_app(svc):
 
     # -- audio endpoints: a microphone and a speaker each, with what they may do (endpoints.py)
 
-    def _endpoint_errors(changes, eid=None):
-        """Checks that need the settings: a name no other endpoint has, and wake phrases that exist."""
+    def _endpoint_errors(changes, eid, perms, wake, talk=None):
+        """Checks that need the settings: a name no other endpoint has; the wake phrases in the change exist and have
+        actions that work; and, when the phrases or permissions change, every phrase the endpoint listens to (wake, as it
+        will be) goes to a target its permissions (perms, as they will be) allow. talk (a web endpoint's talk action, as it
+        will be) has to work and be allowed by perms too."""
         cfg, errors = svc.config.get(), []
         name = changes.get("name")
         if name and any(e["id"] != eid and e["name"].lower() == name.lower() for e in cfg["endpoints"]):
             errors.append(f"another endpoint is called {name!r}")
-        known = {w["phrase"].lower() for w in cfg["voice"]["wake_phrases"]}
-        errors += [f"no wake phrase {p!r}" for p in changes.get("wake_phrases") or [] if p.lower() not in known]
+        phrases = cfg["voice"]["wake_phrases"]
+        known = {w["phrase"].lower() for w in phrases}
+        for w in changes.get("wake_phrases") or []:
+            if w["phrase"].lower() not in known:
+                errors.append(f"no wake phrase {w['phrase']!r}")
+            elif w["action"] and (error := action_error(w["action"])):
+                errors.append(f"wake phrase {w['phrase']!r}: {error}")
+        if "wake_phrases" in changes or "permissions" in changes:
+            errors += endpoints.target_errors(wake, phrases, perms)
+        if talk:
+            if (error := action_error(talk)):
+                errors.append(f"talk action {talk!r}: {error}")
+            ok, cap = endpoints.allowed(perms, talk)
+            if not ok:
+                errors.append(f"talk action {talk!r} needs the {cap or 'an unknown'} permission, which is off")
         return errors
 
     def _endpoints_saved(eps, what):
@@ -263,10 +306,10 @@ def create_app(svc):
         return next((e for e in eps if ref in (e["id"], e["name"])), None)
 
     def _speaker(body):
-        """(the output device a speech request plays on, error response). The endpoint it names, else the first one's
-        (None: the default)."""
+        """(the output device a speech request plays on, error response). The endpoint it names, else the one that last
+        sent an agent a prompt (Service.reply_output), else the first one's (None: the default)."""
         if not body.get("endpoint"):
-            return None, None
+            return svc.reply_output(), None
         ep = _endpoint_ref(str(body["endpoint"]))
         if ep is None:
             return None, JSONResponse({"error": f"no endpoint {body['endpoint']!r}"}, status_code=400)
@@ -285,7 +328,11 @@ def create_app(svc):
         changes, errors = endpoints.clean({"input": "System default", "output": "System default", **body})
         if "name" not in changes:
             errors.append("the endpoint needs a name")
-        errors += _endpoint_errors(changes)
+        kind, talk = changes.get("kind", "local"), changes.get("talk_action")
+        if talk and kind != "web":
+            errors.append("only a browser endpoint has a talk action")
+        perms = {**endpoints.PRESETS["public"], **changes.get("permissions", {})}
+        errors += _endpoint_errors(changes, None, perms, changes.get("wake_phrases"), talk)
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
         eps = svc.config.get()["endpoints"]
@@ -293,10 +340,9 @@ def create_app(svc):
         base = eid
         while eid in taken:
             eid, n = f"{base}-{n}", n + 1
-        ep = endpoints.normalise({"id": eid, "kind": "local", "enabled": changes.get("enabled", True),
+        ep = endpoints.normalise({"id": eid, "kind": kind, "enabled": changes.get("enabled", True),
                                   "name": changes["name"], "input": changes["input"], "output": changes["output"],
-                                  "permissions": {**endpoints.PRESETS["public"], **changes.get("permissions", {})},
-                                  "wake_phrases": changes.get("wake_phrases")})
+                                  "permissions": perms, "talk_action": talk, "wake_phrases": changes.get("wake_phrases")})
         return JSONResponse(_endpoints_saved([*eps, ep], f"endpoint added: {ep['name']} {json.dumps(ep)}"),
                             status_code=201)
 
@@ -306,10 +352,18 @@ def create_app(svc):
         if cur is None:
             return JSONResponse({"errors": [f"no endpoint {eid!r}"]}, status_code=404)
         changes, errors = endpoints.clean(await request.json())
-        errors += _endpoint_errors(changes, eid)
+        web = endpoints.is_web(cur)
+        if "kind" in changes and changes["kind"] != cur["kind"]:
+            errors.append("an endpoint's kind can't be changed")
+        if web and ("input" in changes or "output" in changes):
+            errors.append("a browser endpoint has no device on this Mac: its microphone and speaker are its page")
+        if "talk_action" in changes and not web:
+            errors.append("only a browser endpoint has a talk action")
+        perms = {**cur["permissions"], **changes.get("permissions", {})}
+        talk = changes.get("talk_action", cur.get("talk_action")) if web else None
+        errors += _endpoint_errors(changes, eid, perms, changes.get("wake_phrases", cur["wake_phrases"]), talk)
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
-        perms = {**cur["permissions"], **changes.get("permissions", {})}
         new = endpoints.normalise({**cur, **{k: v for k, v in changes.items() if k != "permissions"}, "permissions": perms})
         eps = [new if e["id"] == eid else e for e in svc.config.get()["endpoints"]]
         return _endpoints_saved(eps, f"endpoint changed: {cur['name']} {json.dumps(changes)}")
@@ -323,6 +377,73 @@ def create_app(svc):
             return JSONResponse({"errors": ["keep at least one endpoint"]}, status_code=400)
         gone = next(e for e in eps if e["id"] == eid)
         return _endpoints_saved([e for e in eps if e["id"] != eid], f"endpoint deleted: {gone['name']}")
+
+    # -- browser endpoints (browser.py): a phone's page, its session, its talk button and its audio. Only the notes
+    # viewer calls these (notes_viewer/voice_control.py), after it has checked its token.
+
+    @app.get("/v1/web/{eid}/events")
+    async def web_events(eid: str):
+        """The page's session: the stream stays open while the page is. It starts with the session id, then the
+        endpoint's voice state and whether it is listening; then, as they happen, its transcript, what was submitted,
+        its replies and chimes (audio, cut) and the session's own state (web). It ends when another page takes the
+        session over, or when the page goes (the stream is closed), and then listening ends too (Browser.close)."""
+        b = svc.browser(eid)
+        if b is None:
+            return JSONResponse({"error": f"no browser endpoint {eid!r}"}, status_code=404)
+        if not svc.endpoint(eid)["enabled"]:
+            return JSONResponse({"error": "this endpoint is muted"}, status_code=409)
+        sid = b.open()
+        q, entry = svc.bus.subscribe(None)
+
+        async def gen():
+            try:
+                yield _sse_line({"event": "session", "id": sid})
+                for ev in b.snapshot():
+                    yield _sse_line(ev)
+                for ev in svc.web_sink(endpoints.web_device(eid)).replay():  # a reply that came while it was away
+                    yield _sse_line(ev)
+                while True:
+                    try:
+                        ev = await asyncio.wait_for(q.get(), 2)
+                    except asyncio.TimeoutError:
+                        if not b.alive(sid):  # taken over: this page's session is over
+                            return
+                        yield ": keepalive\n\n"
+                        continue
+                    if _for_page(ev, eid):
+                        yield _sse_line(ev)
+            finally:
+                svc.bus.unsubscribe(entry)
+                b.close(sid)
+
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.post("/v1/web/{eid}/audio")
+    async def web_audio(eid: str, request: Request):
+        """The page's microphone: raw 16 kHz 16-bit mono PCM, with ?session=<id> (browser.py checks it and the rate)."""
+        b = svc.browser(eid)
+        if b is None:
+            return JSONResponse({"error": f"no browser endpoint {eid!r}"}, status_code=404)
+        status, body = b.audio(request.query_params.get("session", ""), await request.body())
+        return JSONResponse(body, status_code=status)
+
+    @app.post("/v1/web/{eid}/control")
+    async def web_control(eid: str, request: Request):
+        """The page's talk button and listening: {session, action: down|up|off, tap?} (browser.py)."""
+        b = svc.browser(eid)
+        if b is None:
+            return JSONResponse({"error": f"no browser endpoint {eid!r}"}, status_code=404)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "expected a JSON object"}, status_code=400)
+        status, out = b.control(str(body.get("session") or ""), body)
+        if status == 200:
+            logmod.get("browser").info("%s: %s%s", eid, body.get("action"), " (tap)" if body.get("tap") else "")
+        return JSONResponse(out, status_code=status)
 
     @app.get("/v1/voice/settings")
     def get_voice_settings():
@@ -382,7 +503,7 @@ def create_app(svc):
                     before: float | None = None, limit: int = 50, group: int = 1):
         """What the endpoints heard, newest first (transcripts.py). endpoint: an id or name, or "all" (the default).
         since/until: epoch seconds, the time range (since inclusive, until exclusive). before: the "next" of the last
-        page, for the one after it. limit: 1 to 200. group=1 (the default): phrases heard in quick succession come as one
+        page, for the one after it. limit: 1 to 200. group=1 (the default): the phrases of one voice session come as one
         entry with its parts; group=0: each phrase on its own."""
         eid = None
         if endpoint and endpoint != "all":

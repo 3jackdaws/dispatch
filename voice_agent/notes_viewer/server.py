@@ -16,10 +16,15 @@ Routes:
   /api/voice/events      server-sent events: only the voice agent's transcription (what is being dictated), read-only
   POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.voice-agent
   POST /api/voice/endpoints/<id>                 an endpoint's enabled (the mute), input and output, and nothing else
+  /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from the voice agent (read-only)
+  POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
+  POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
   /healthz               liveness, no content
 
 A POST needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
 fetch that sends it needs a CORS preflight, which this server never answers, so only this app's pages can make a change.
+The phone's audio goes through the same token check; the voice agent itself has no login, and nothing reaches it from
+here except the calls in voice_control.py.
 
 HTML notes are served with CSP `sandbox` and without allow-same-origin, so a note's script runs in an opaque origin:
 it has no cookie, no localStorage, and no same-origin request, so it cannot reach /api or read other notes. The app's
@@ -33,6 +38,7 @@ import mimetypes
 import os
 import re
 import ssl
+import urllib.error
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +50,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 LOG_PATH = os.path.expanduser("~/Library/Logs/notes-viewer.log")
 CONTROL_HEADER = "X-Notes-Viewer"  # a control POST must send this, with the value 1
 CONTROL_BODY_LIMIT = 4096  # bytes of JSON in a control request
+WEB_AUDIO_LIMIT = 16 * 1024  # bytes of a phone's audio in one POST (browser.py's MAX_POST, 0.5 s)
 
 log = logging.getLogger("notes_viewer")
 access = logging.getLogger("notes_viewer.http")
@@ -99,7 +106,10 @@ def make_handler(token: str):
 
         def log_message(self, fmt, *args):
             # the request line without its query string, so the token never reaches the log; and no pass
-            access.info("%s %s", self.client_address[0], redact(fmt % args))
+            line = redact(fmt % args)
+            if "/api/voice/web/" in line and "/audio" in line:  # a phone's audio: several a second, so not logged
+                return
+            access.info("%s %s", self.client_address[0], line)
 
         def _send(self, status, body=b"", ctype="text/plain; charset=utf-8", headers=None, head=False):
             if isinstance(body, str):
@@ -154,6 +164,11 @@ def make_handler(token: str):
                 if head:
                     return self._send(200, b"", "text/event-stream; charset=utf-8", extra, head=True)
                 return self._voice_events(extra)
+            if path.startswith("/api/voice/web/") and path.endswith("/events"):  # a phone's page session (a stream)
+                eid = path[len("/api/voice/web/"):-len("/events")]
+                if head:
+                    return self._send(200, b"", "text/event-stream; charset=utf-8", extra, head=True)
+                return self._web_events(eid, extra)
 
             try:
                 if path in ("/", "/index.html"):
@@ -196,10 +211,14 @@ def make_handler(token: str):
             if ctype.startswith("text/") or ctype == "application/javascript":
                 ctype += "; charset=utf-8"
             headers = dict(extra)
-            headers["Cache-Control"] = "no-cache" if no_cache else "max-age=3600"
+            # private: Cloudflare (notes.isogen.net) must not keep a copy, or a change to the app takes hours to show
+            headers["Cache-Control"] = "private, no-cache" if no_cache else "private, max-age=3600"
             if rel == "sw.js":
                 headers["Service-Worker-Allowed"] = "/"
-            return self._send(200, target.read_bytes(), ctype, headers, head)
+            body = target.read_bytes()
+            if rel == "index.html":
+                body = _versioned(body)
+            return self._send(200, body, ctype, headers, head)
 
         def _manifest(self, head, extra):
             manifest = {
@@ -307,6 +326,57 @@ def make_handler(token: str):
             except OSError:
                 pass  # the viewer went away
 
+        def _web_events(self, eid, extra):
+            """Server-sent events: a phone's page session, relayed line by line from the voice agent (web.py). When the voice
+            agent refuses the stream (no such endpoint, or it is muted), or doesn't answer, that answer is sent instead of a
+            stream, with the status it gave. Closing the connection ends the session on the voice agent's side."""
+            try:
+                upstream = voice_control.web_open(eid)
+            except urllib.error.HTTPError as e:
+                try:
+                    body = json.loads(e.read() or b"{}")
+                except ValueError:
+                    body = {"error": f"HTTP {e.code}"}
+                return self._json(e.code, body, headers=extra)
+            except ValueError:
+                return self._json(404, {"error": "not found"}, headers=extra)
+            except OSError:
+                return self._json(503, {"error": "Dispatch is not answering"}, headers=extra)
+            self.send_response(200)
+            for k, v in BASE_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            for k, v in extra.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.close_connection = True
+            try:
+                with upstream:
+                    for line in upstream:  # the service's lines as they are: its keepalives, and each event's data
+                        self.wfile.write(line)
+                        self.wfile.flush()
+            except OSError:
+                pass  # the page went away, or the voice agent's stream ended: the session is over either way
+
+        def _web_post(self, rest, raw, query, cookies):
+            """POST /api/voice/web/<id>/audio (the page's microphone, with ?session=) or /control (its talk button and
+            listening): relayed to the voice agent, which checks the session (voice_control.py)."""
+            eid, _, action = rest.partition("/")
+            if action == "audio":
+                status, result = voice_control.web_audio(eid, query.get("session", [""])[0], raw)
+            elif action == "control":
+                try:
+                    body = json.loads(raw or b"{}")
+                except ValueError:
+                    return self._json(400, {"error": "expected JSON"}, headers=cookies)
+                status, result = voice_control.web_control(eid, body)
+            else:
+                return self._json(404, {"error": "not found"}, headers=cookies)
+            return self._json(status, result, headers=cookies)
+
         def _session(self, sid, source, head, extra):
             found = agent_view.session(sid, source)
             if found is None:
@@ -339,11 +409,13 @@ def make_handler(token: str):
             if not path.startswith("/api/voice/"):
                 self.close_connection = True  # the body is not read, so the connection can't be reused
                 return self._refuse()
+            rest = path[len("/api/voice/"):]
+            web = rest.startswith("web/")  # a phone's page: its audio is binary (not JSON), so it has its own limit
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return self._json(400, {"error": "bad Content-Length"})
-            if length > CONTROL_BODY_LIMIT:
+            if length > (WEB_AUDIO_LIMIT if rest.endswith("/audio") and web else CONTROL_BODY_LIMIT):
                 self.close_connection = True
                 return self._json(413, {"error": "too large"})
             raw = self.rfile.read(length) if length > 0 else b""
@@ -353,12 +425,13 @@ def make_handler(token: str):
                 return self._json(401, {"error": "not authorised"})
             if self.headers.get(CONTROL_HEADER) != "1":
                 return self._json(403, {"error": f"{CONTROL_HEADER}: 1 header required"})
+            if web:
+                return self._web_post(rest[len("web/"):], raw, query, cookies)
             try:
                 body = json.loads(raw or b"{}")
             except ValueError:
                 return self._json(400, {"error": "expected JSON"}, headers=cookies)
 
-            rest = path[len("/api/voice/"):]
             if rest.startswith("service/"):
                 action = rest[len("service/"):]
                 if action not in voice_control.ACTIONS:
@@ -384,6 +457,15 @@ UNAUTHORISED = """<!doctype html><meta charset="utf-8"><meta name="viewport" con
 <h2>Not authorised</h2><p>Open the link that includes <code>?token=</code> once on this device. It is printed by
 <code>make notes-url</code> in the voice-agent project.</p></body>"""
 
+
+
+def _versioned(html):
+    """index.html with ?v=<the file's modification time> on each /static/ file it loads, so a changed file has a new URL
+    that no cache (the browser's, the service worker's, Cloudflare's) has seen yet."""
+    def stamp(m):
+        f = STATIC / m.group(2)
+        return f'{m.group(1)}/static/{m.group(2)}?v={int(f.stat().st_mtime)}"' if f.is_file() else m.group(0)
+    return re.sub(r'((?:src|href)=")/static/([^"?]+)"', stamp, html.decode()).encode()
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True

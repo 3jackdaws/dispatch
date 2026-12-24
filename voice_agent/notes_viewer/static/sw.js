@@ -1,12 +1,14 @@
 // Service worker for the notes viewer. Bump CACHE when the shell changes.
-// App shell: stale-while-revalidate (opens instantly, refreshes in the background).
+// App shell: network first (so a change shows on the next open), the cached copy when offline.
 // Content (/api/*): network first, cached copy when offline.
-const CACHE = 'notes-viewer-v3';
+const CACHE = 'notes-viewer-v10';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
   '/static/app.css',
   '/static/app.js',
+  '/static/phone.js',
+  '/static/phone-worklet.js',
   '/static/vendor/marked.min.js',
   '/static/vendor/purify.min.js',
   '/static/vendor/highlight.min.js',
@@ -46,7 +48,7 @@ self.addEventListener('fetch', (event) => {
   } else if (url.pathname.startsWith('/api/')) {
     event.respondWith(networkFirst(req));
   } else if (url.pathname.startsWith('/static/') || SHELL.includes(url.pathname)) {
-    event.respondWith(staleWhileRevalidate(req));
+    event.respondWith(shellFirst(req));
   }
 });
 
@@ -63,15 +65,15 @@ async function networkFirst(req) {
   }
 }
 
-async function staleWhileRevalidate(req) {
+async function shellFirst(req) {
   // shell files are keyed by path alone, so the app's ?token= start page still finds them
   const key = new URL(req.url).pathname;
   const cache = await caches.open(CACHE);
-  const cached = await cache.match(key);
-  const fresh = fetch(req).then((res) => {
+  try {
+    const res = await fetch(req);
     if (res.status === 200) cache.put(key, res.clone());
     return res;
-  }).catch(() => null);
-  if (cached) return cached;
-  return (await fresh) || Response.error();
+  } catch (err) {
+    return (await cache.match(key)) || Response.error();
+  }
 }
