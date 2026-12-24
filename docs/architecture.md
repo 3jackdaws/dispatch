@@ -115,5 +115,3 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
 | `launchd/` | the three LaunchAgents (`make app` and `make notes-install` copy them to `~/Library/LaunchAgents`) |
 | `tests/` | the unit tests (`test_*.py`) and the by-hand scripts (see [development.md](development.md)) |
-
-`backup/` (gitignored, about 1.8 GB) holds old copies from earlier changes.
