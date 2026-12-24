@@ -1,0 +1,150 @@
+{
+ "status": "warn",
+ "counts": {
+  "ok": 17,
+  "warn": 1,
+  "down": 0
+ },
+ "groups": [
+  {
+   "name": "Launch agents",
+   "items": [
+    {
+     "group": "Launch agents",
+     "name": "local.notes-viewer",
+     "status": "ok",
+     "detail": "running, pid 13723"
+    },
+    {
+     "group": "Launch agents",
+     "name": "local.voice-agent",
+     "status": "ok",
+     "detail": "running, pid 13241"
+    },
+    {
+     "group": "Launch agents",
+     "name": "local.voice-agent-ui",
+     "status": "ok",
+     "detail": "running, pid 13245"
+    }
+   ]
+  },
+  {
+   "name": "Service",
+   "items": [
+    {
+     "group": "Service",
+     "name": "Version",
+     "status": "ok",
+     "detail": "version 1.0.0, up 6 h"
+    },
+    {
+     "group": "Service",
+     "name": "Canary-Qwen (speech to text)",
+     "status": "ok",
+     "detail": "loaded"
+    },
+    {
+     "group": "Service",
+     "name": "Parakeet (second opinion)",
+     "status": "ok",
+     "detail": "loaded"
+    },
+    {
+     "group": "Service",
+     "name": "Silero VAD (voice detection)",
+     "status": "ok",
+     "detail": "loaded"
+    },
+    {
+     "group": "Service",
+     "name": "Kokoro (speech)",
+     "status": "ok",
+     "detail": "ready \u00b7 0 queued \u00b7 voice af_nicole+af_nova+af_nova+af_nova"
+    },
+    {
+     "group": "Service",
+     "name": "Endpoint Office",
+     "status": "ok",
+     "detail": "mic: listening on USB PnP Audio Device \u00b7 speaker: playing on External Headphones"
+    },
+    {
+     "group": "Service",
+     "name": "Endpoint Kitchen",
+     "status": "ok",
+     "detail": "mic: listening on EMEET OfficeCore M0 Plus \u00b7 speaker: playing on EMEET OfficeCore M0 Plus"
+    },
+    {
+     "group": "Service",
+     "name": "Endpoint Phone",
+     "status": "warn",
+     "detail": "no phone page open (open the notes app on the phone)"
+    }
+   ]
+  },
+  {
+   "name": "Notes viewer",
+   "items": [
+    {
+     "group": "Notes viewer",
+     "name": "On this Mac (port 8890)",
+     "status": "ok",
+     "detail": "answering"
+    },
+    {
+     "group": "Notes viewer",
+     "name": "Public (notes.isogen.net)",
+     "status": "ok",
+     "detail": "reachable, HTTP 401 without a token (expected)"
+    }
+   ]
+  },
+  {
+   "name": "House agent",
+   "items": [
+    {
+     "group": "House agent",
+     "name": "claude command",
+     "status": "ok",
+     "detail": "/opt/homebrew/bin/claude"
+    },
+    {
+     "group": "House agent",
+     "name": "Home Assistant MCP server",
+     "status": "ok",
+     "detail": "configured in ~/.claude.json"
+    },
+    {
+     "group": "House agent",
+     "name": "Last request",
+     "status": "ok",
+     "detail": "answered 5 h ago"
+    }
+   ]
+  },
+  {
+   "name": "Home Assistant",
+   "items": [
+    {
+     "group": "Home Assistant",
+     "name": "http://homeassistant.local:8123",
+     "status": "ok",
+     "detail": "reachable, token accepted"
+    }
+   ]
+  },
+  {
+   "name": "Logs",
+   "items": [
+    {
+     "group": "Logs",
+     "name": "Service log, last hour",
+     "status": "ok",
+     "detail": "0 errors, 0 warnings in the last hour",
+     "recent": []
+    }
+   ]
+  }
+ ],
+ "generated": 1798094277.520509
+}

@@ -1,0 +1,436 @@
+{
+ "service": {
+  "version": "1.0.0",
+  "pid": 13241,
+  "started": 1798072114.329082,
+  "uptime": 22162.4
+ },
+ "tts": {
+  "ready": true,
+  "mute": false,
+  "queued": 0,
+  "speaking": false,
+  "voice": {
+   "voice": "af_nicole+af_nova+af_nova+af_nova",
+   "speed": 1.3
+  },
+  "load_error": null
+ },
+ "voice": {
+  "state": "idle",
+  "reason": "sent",
+  "endpoint": "office",
+  "loaded": true,
+  "enabled": true,
+  "muted": false,
+  "wake_phrases": [
+   {
+    "phrase": "Input",
+    "action": "type"
+   },
+   {
+    "phrase": "Computer",
+    "action": "agent:~/notes"
+   },
+   {
+    "phrase": "hey claude",
+    "action": "home"
+   }
+  ],
+  "submit_word": "Confirm",
+  "auto_submit": "smart",
+  "agent_window": 30.0,
+  "terminal": "com.googlecode.iterm2",
+  "terminals": {
+   "com.apple.Terminal": "Terminal",
+   "com.googlecode.iterm2": "iTerm"
+  },
+  "sounds": [
+   "Basso",
+   "Blow",
+   "Bottle",
+   "Frog",
+   "Funk",
+   "Glass",
+   "Hero",
+   "Morse",
+   "Ping",
+   "Pop",
+   "Purr",
+   "Sosumi",
+   "Submarine",
+   "Tink"
+  ]
+ },
+ "endpoints": [
+  {
+   "id": "office",
+   "name": "Office",
+   "kind": "local",
+   "enabled": true,
+   "input": "USB PnP Audio Device",
+   "output": "System default",
+   "permissions": {
+    "agent": true,
+    "terminal": true,
+    "type": true,
+    "home": true
+   },
+   "talk_action": null,
+   "wake_phrases": [
+    {
+     "phrase": "Input",
+     "action": null
+    },
+    {
+     "phrase": "Computer",
+     "action": null
+    }
+   ],
+   "running": true,
+   "voice": {
+    "state": "idle",
+    "reason": "sent",
+    "endpoint": "office"
+   },
+   "state": {
+    "input": {
+     "selected": "USB PnP Audio Device",
+     "state": "ok",
+     "message": "listening on USB PnP Audio Device",
+     "device": "USB PnP Audio Device"
+    },
+    "output": {
+     "selected": "System default",
+     "state": "ok",
+     "message": "playing on External Headphones",
+     "device": "External Headphones"
+    }
+   },
+   "level": {
+    "rms": 0.0,
+    "peak": 0.0,
+    "age": 0.15
+   }
+  },
+  {
+   "id": "kitchen",
+   "name": "Kitchen",
+   "kind": "local",
+   "enabled": true,
+   "input": "EMEET OfficeCore M0 Plus",
+   "output": "EMEET OfficeCore M0 Plus",
+   "permissions": {
+    "agent": true,
+    "terminal": true,
+    "type": true,
+    "home": true
+   },
+   "talk_action": null,
+   "wake_phrases": [
+    {
+     "phrase": "Computer",
+     "action": "agent:~/notes"
+    },
+    {
+     "phrase": "hey claude",
+     "action": "home"
+    }
+   ],
+   "running": true,
+   "voice": {
+    "state": "idle",
+    "reason": "sent",
+    "endpoint": "kitchen"
+   },
+   "state": {
+    "input": {
+     "selected": "EMEET OfficeCore M0 Plus",
+     "state": "ok",
+     "message": "listening on EMEET OfficeCore M0 Plus",
+     "device": "EMEET OfficeCore M0 Plus"
+    },
+    "output": {
+     "selected": "EMEET OfficeCore M0 Plus",
+     "state": "ok",
+     "message": "playing on EMEET OfficeCore M0 Plus",
+     "device": "EMEET OfficeCore M0 Plus"
+    }
+   },
+   "level": {
+    "rms": 0.0006,
+    "peak": 0.0022,
+    "age": 0.15
+   }
+  },
+  {
+   "id": "phone",
+   "name": "Phone",
+   "kind": "web",
+   "enabled": true,
+   "input": "browser:phone",
+   "output": "browser:phone",
+   "permissions": {
+    "agent": true,
+    "terminal": false,
+    "type": false,
+    "home": true
+   },
+   "talk_action": "agent:~/notes",
+   "wake_phrases": [
+    {
+     "phrase": "Computer",
+     "action": null
+    },
+    {
+     "phrase": "hey claude",
+     "action": "home"
+    }
+   ],
+   "running": true,
+   "voice": {
+    "state": "idle",
+    "reason": "continuous listening is off",
+    "endpoint": "phone"
+   },
+   "state": {
+    "input": {
+     "selected": "browser:phone",
+     "state": "idle",
+     "message": "not listening",
+     "device": null
+    },
+    "output": {
+     "selected": "browser:phone",
+     "state": "idle",
+     "message": "",
+     "device": null
+    }
+   },
+   "level": {
+    "rms": 0.0294,
+    "peak": 0.1034,
+    "age": 16231.89
+   }
+  }
+ ],
+ "audio": {
+  "input": {
+   "selected": "USB PnP Audio Device",
+   "state": "ok",
+   "message": "listening on USB PnP Audio Device",
+   "device": "USB PnP Audio Device"
+  },
+  "output": {
+   "selected": "System default",
+   "state": "ok",
+   "message": "playing on External Headphones",
+   "device": "External Headphones"
+  },
+  "level": {
+   "rms": 0.0,
+   "peak": 0.0,
+   "age": 0.15
+  },
+  "endpoints": [
+   {
+    "id": "office",
+    "input": {
+     "selected": "USB PnP Audio Device",
+     "state": "ok",
+     "message": "listening on USB PnP Audio Device",
+     "device": "USB PnP Audio Device"
+    },
+    "output": {
+     "selected": "System default",
+     "state": "ok",
+     "message": "playing on External Headphones",
+     "device": "External Headphones"
+    },
+    "level": {
+     "rms": 0.0,
+     "peak": 0.0,
+     "age": 0.15
+    }
+   },
+   {
+    "id": "kitchen",
+    "input": {
+     "selected": "EMEET OfficeCore M0 Plus",
+     "state": "ok",
+     "message": "listening on EMEET OfficeCore M0 Plus",
+     "device": "EMEET OfficeCore M0 Plus"
+    },
+    "output": {
+     "selected": "EMEET OfficeCore M0 Plus",
+     "state": "ok",
+     "message": "playing on EMEET OfficeCore M0 Plus",
+     "device": "EMEET OfficeCore M0 Plus"
+    },
+    "level": {
+     "rms": 0.0006,
+     "peak": 0.0022,
+     "age": 0.15
+    }
+   },
+   {
+    "id": "phone",
+    "input": {
+     "selected": "browser:phone",
+     "state": "idle",
+     "message": "not listening",
+     "device": null
+    },
+    "output": {
+     "selected": "browser:phone",
+     "state": "idle",
+     "message": "",
+     "device": null
+    },
+    "level": {
+     "rms": 0.0294,
+     "peak": 0.1034,
+     "age": 16231.89
+    }
+   }
+  ],
+  "devices": {
+   "inputs": [
+    "EMEET OfficeCore M0 Plus",
+    "USB PnP Audio Device"
+   ],
+   "outputs": [
+    "EMEET OfficeCore M0 Plus",
+    "External Headphones",
+    "Fosi Audio BT30D PRO",
+    "Mac Studio Speakers",
+    "S271HL",
+    "Sceptre O34"
+   ]
+  },
+  "default": {
+   "input": "USB PnP Audio Device",
+   "output": "External Headphones"
+  },
+  "test_input": null
+ },
+ "permissions": {
+  "microphone": true,
+  "accessibility": true
+ },
+ "config": {
+  "endpoints": [
+   {
+    "id": "office",
+    "name": "Office",
+    "kind": "local",
+    "enabled": true,
+    "input": "USB PnP Audio Device",
+    "output": "System default",
+    "permissions": {
+     "agent": true,
+     "terminal": true,
+     "type": true,
+     "home": true
+    },
+    "talk_action": null,
+    "wake_phrases": [
+     {
+      "phrase": "Input",
+      "action": null
+     },
+     {
+      "phrase": "Computer",
+      "action": null
+     }
+    ]
+   },
+   {
+    "id": "kitchen",
+    "name": "Kitchen",
+    "kind": "local",
+    "enabled": true,
+    "input": "EMEET OfficeCore M0 Plus",
+    "output": "EMEET OfficeCore M0 Plus",
+    "permissions": {
+     "agent": true,
+     "terminal": true,
+     "type": true,
+     "home": true
+    },
+    "talk_action": null,
+    "wake_phrases": [
+     {
+      "phrase": "Computer",
+      "action": "agent:~/notes"
+     },
+     {
+      "phrase": "hey claude",
+      "action": "home"
+     }
+    ]
+   },
+   {
+    "id": "phone",
+    "name": "Phone",
+    "kind": "web",
+    "enabled": true,
+    "input": "browser:phone",
+    "output": "browser:phone",
+    "permissions": {
+     "agent": true,
+     "terminal": false,
+     "type": false,
+     "home": true
+    },
+    "talk_action": "agent:~/notes",
+    "wake_phrases": [
+     {
+      "phrase": "Computer",
+      "action": null
+     },
+     {
+      "phrase": "hey claude",
+      "action": "home"
+     }
+    ]
+   }
+  ],
+  "muted": false,
+  "tts": {
+   "voice": "af_nicole+af_nova+af_nova+af_nova",
+   "speed": 1.3
+  },
+  "voice": {
+   "enabled": true,
+   "wake": true,
+   "wake_phrases": [
+    {
+     "phrase": "Input",
+     "action": "type"
+    },
+    {
+     "phrase": "Computer",
+     "action": "agent:~/notes"
+    },
+    {
+     "phrase": "hey claude",
+     "action": "home"
+    }
+   ],
+   "submit_word": "Confirm",
+   "auto_submit": "smart",
+   "agent_window": 30.0,
+   "submit_sound": "Blow",
+   "on_wake": "/Users/alex/.local/bin/speak --stop",
+   "terminal": "com.googlecode.iterm2",
+   "home_mode": "agent"
+  },
+  "hud": {
+   "enabled": true,
+   "height": 50
+  },
+  "input": "USB PnP Audio Device",
+  "output": "System default"
+ }
+}

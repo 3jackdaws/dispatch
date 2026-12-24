@@ -13,6 +13,33 @@ A local service for one Mac (Apple Silicon, macOS) that does three things:
   front, to a new Claude Code window, to a Claude Code session kept in `screen`, or to Home Assistant's Assist.
 - **Audio endpoints**: a microphone and a speaker each, chosen by name, watched, and reopened when they drop out.
 
+## Screenshots
+
+These are made with mock data: a made-up notes folder, sessions, transcripts and log, served to the real pages. The
+images are in `docs/screenshots/`; `docs/make_screenshots.py` makes them again (its docstring says how).
+
+**Web UI** (http://127.0.0.1:8881/): the Agent tab follows the Claude Code session that voice prompts go to, with its
+sub-agents on the right; Transcripts shows what each endpoint heard, Canary-Qwen next to Parakeet, and what became of it.
+
+![Agent tab](docs/screenshots/web-agent.png)
+![Transcripts tab](docs/screenshots/web-transcripts.png)
+
+| Voice input | Audio | Status |
+| --- | --- | --- |
+| ![Voice input tab](docs/screenshots/web-voice.png) | ![Audio tab](docs/screenshots/web-audio.png) | ![Status tab](docs/screenshots/web-status.png) |
+
+**Notes app** (the [notes viewer](#notes-viewer-dispatch-notes-app) on the phone): files, a rendered note, the Agent
+tab's sessions and one conversation (light and dark), and the Voice tab. The mic button above the tabs is the Phone
+endpoint: hold to talk, tap to keep listening.
+
+| Files | Note | Sessions |
+| --- | --- | --- |
+| <img src="docs/screenshots/phone-files.png" width="260" alt="Files"> | <img src="docs/screenshots/phone-note.png" width="260" alt="A markdown note"> | <img src="docs/screenshots/phone-agent.png" width="260" alt="Agent sessions"> |
+
+| Conversation | Conversation (dark) | Voice |
+| --- | --- | --- |
+| <img src="docs/screenshots/phone-session.png" width="260" alt="A session"> | <img src="docs/screenshots/phone-session-dark.png" width="260" alt="A session, dark"> | <img src="docs/screenshots/phone-voice.png" width="260" alt="Voice controls"> |
+
 ## Parts
 
 It is one app, `Voice Agent.app`, with two processes from the same executable, so Activity Monitor and the privacy

@@ -1,0 +1,411 @@
+"""Mock screenshots of Dispatch's web UI and the notes app (phone).
+
+A mock voice service (fixtures from the real API's shapes, made-up content) serves ui.html on :8896 and answers the
+notes viewer's voice calls. The real notes viewer runs on :8897 against a mock notes folder and mock sessions.
+The fixtures in screenshots/fixtures/ are the shapes of /status, /v1/endpoints and /v1/status, scrubbed; everything
+else (notes, sessions, transcripts, agent messages, log) is made up below. Nothing touches the running services.
+
+Needs Playwright with Chromium in some Python (not the project's .venv, which runs the notes viewer):
+  python3 -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/python -m playwright install chromium
+  /tmp/pw/bin/python docs/make_screenshots.py      # writes docs/screenshots/*.png
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+REPO = Path(__file__).resolve().parent.parent
+OUT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else REPO / "docs/screenshots"
+FX = REPO / "docs/screenshots/fixtures"
+WORK = Path(tempfile.mkdtemp(prefix="dispatch-shots-"))
+VOICE_PORT, NOTES_PORT = 8896, 8897
+NOW = time.time()
+HOME = "/Users/alex"
+
+
+def iso(t):
+    return datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def scrub(obj):
+    s = json.dumps(obj).replace("/Users/ian", HOME).replace("tiamat.local", "homeassistant.local")
+    return json.loads(s)
+
+
+# ---- the voice service's responses ---------------------------------------------------------------------------------
+
+def load(name):
+    return scrub(json.load(open(FX / name)))
+
+
+STATUS = load("status.json")
+STATUS["service"].update(started=NOW - 6 * 3600, uptime=6 * 3600)
+STATUS["voice"]["on_wake"] = STATUS["config"]["voice"]["on_wake"] = f"{HOME}/.local/bin/speak --stop"
+ENDPOINTS = load("v1_endpoints.json")
+for ep in ENDPOINTS["endpoints"] + STATUS["endpoints"]:
+    if ep["id"] == "phone":
+        ep["level"] = {"rms": 0.0, "peak": 0.0, "age": 1.0}
+V1STATUS = load("v1_status.json")
+V1STATUS["generated"] = NOW
+for g in V1STATUS["groups"]:
+    for it in g["items"]:
+        if it["name"] == "Endpoint Phone":
+            it.update(status="ok", detail="page open on the phone · listening off")
+        if it["name"] == "Last request":
+            it["detail"] = "answered 12 min ago"
+V1STATUS.update(status="ok", counts={"ok": 18, "warn": 0, "down": 0})
+
+
+def msg(role, text, ago):
+    return {"role": role, "text": text, "time": iso(NOW - ago)}
+
+
+AGENTS = {"agents": [{
+    "event": "agent-transcript", "directory": f"{HOME}/notes", "name": "dial-notes-4f2a91",
+    "session": "6b1c2d3e-4f50-4a61-9b72-8c93d4e5f601", "reset": True, "messages": [
+        msg("user", "add oat milk and coffee filters to the grocery list", 1500),
+        msg("tool", "Read groceries.md", 1497),
+        msg("tool", "Edit groceries.md", 1495),
+        msg("assistant", "Added **oat milk** and **coffee filters** to `groceries.md`, under Pantry.", 1493),
+        msg("user", "what's on my list for this weekend", 620),
+        msg("tool", "Read todo.md", 618),
+        msg("assistant", "Three things for the weekend:\n\n1. Pick up the bike from the shop (Saturday, before 4 pm)\n"
+                         "2. Book the Lisbon flights\n3. Clean the gutters if it stays dry", 615),
+        msg("user", "remind me what temperature the thermostat drops to at night", 95),
+        msg("tool", "Read house/thermostat-schedule.md", 93),
+        msg("assistant", "It drops to **64 °F at 10:30 pm** on weeknights and 11:30 pm on weekends, "
+                         "and comes back up to 69 °F at 6:30 am.", 90),
+    ]}]}
+SUBAGENTS = {"subagents": [{"event": "subagents", "directory": f"{HOME}/notes", "name": "dial-notes-4f2a91",
+                            "subagents": [{"id": "a1", "description": "Compare flight prices to Lisbon",
+                                           "type": "general-purpose", "background": False, "status": "completed",
+                                           "started": iso(NOW - 2400), "ended": iso(NOW - 2280), "doing": "",
+                                           "calls": 9, "report": "Cheapest nonstop in late March is about $640 "
+                                                                 "round trip; Thursday out, Monday back."}]}]}
+
+
+def words(canary, parakeet=None, agreement=1.0):
+    parakeet = parakeet or canary
+    a, b = canary.split(), parakeet.split()
+    align = [[x, b[i] if i < len(b) else "", 1.0 if i < len(b) and x.lower().strip(",.?") == b[i].lower().strip(",.?")
+              else 0.4, "same" if i < len(b) and x.lower().strip(",.?") == b[i].lower().strip(",.?") else "diff"]
+             for i, x in enumerate(a)]
+    return {"text": parakeet, "agreement": agreement, "heard_nothing": False, "mean_confidence": 0.97,
+            "min_confidence": 0.88, "ms": 71, "model": "mlx-community/parakeet-tdt-0.6b-v2", "alignment": align,
+            "sentences": [{"canary": canary, "parakeet": parakeet, "agreement": agreement, "from": 0, "to": len(a)}]}
+
+
+def record(ep, name, ago, parts):
+    ps, t = [], NOW - ago
+    for p in parts:
+        base = {"endpoint": ep, "endpoint_name": name, "ts": t, "text": "", "wake": "", "action": "agent:~/notes",
+                "seconds": None, "reason": "", "prompt": ""}
+        base.update(p)
+        ps.append(base)
+        t += (p.get("seconds") or 0.5) + 0.3
+    outcomes = {}
+    for p in ps:
+        outcomes[p["outcome"]] = outcomes.get(p["outcome"], 0) + 1
+    checks = [p["check"]["agreement"] for p in ps if p.get("check")]
+    return {"endpoint": ep, "endpoint_name": name, "start": ps[0]["ts"], "end": t, "parts": ps,
+            "text": " ".join(p["text"] for p in ps if p["text"]), "targets": sorted({p["action"] for p in ps}),
+            "outcomes": outcomes, "agreement": min(checks) if checks else None,
+            "weak": sum(1 for c in checks if c < 0.8), "silent": 0}
+
+
+def said(text, wake="Computer", action="agent:~/notes", parakeet=None, agreement=1.0):
+    return {"outcome": "dictated", "text": text, "wake": wake, "action": action, "seconds": len(text) / 14,
+            "check": words(text, parakeet, agreement)}
+
+
+def sent(prompt, action="agent:~/notes"):
+    return {"outcome": "sent", "reason": "auto-submit", "prompt": prompt, "action": action}
+
+
+TRANSCRIPTS = {"next": None, "transcripts": [
+    record("kitchen", "Kitchen", 95, [said("Computer remind me what temperature the thermostat drops to at night"),
+                                      sent("remind me what temperature the thermostat drops to at night")]),
+    record("office", "Office", 300, [{"outcome": "ignored", "reason": "no wake phrase", "action": "type",
+                                     "text": "yeah I think that works for Thursday", "seconds": 2.4,
+                                     "check": words("yeah I think that works for Thursday")}]),
+    record("kitchen", "Kitchen", 410, [said("hey claude turn off the kitchen lights", wake="hey claude",
+                                            action="home"), sent("turn off the kitchen lights", action="home")]),
+    record("office", "Office", 620, [said("Computer what's on my list for this weekend"),
+                                     sent("what's on my list for this weekend")]),
+    record("phone", "Phone", 1500, [said("add oat milk and coffee filters to the grocery list", wake="",
+                                         parakeet="Add oat milk and coffee filters to the grocery list."),
+                                    sent("add oat milk and coffee filters to the grocery list")]),
+    record("office", "Office", 2100, [said("Computer start a note called Lisbon trip ideas"),
+                                      said("restaurants near the Alfama and a day trip to Sintra",
+                                           parakeet="Restaurants near the Alfama and a day trip to Sintra.",
+                                           agreement=0.92),
+                                      sent("start a note called Lisbon trip ideas, restaurants near the Alfama and "
+                                           "a day trip to Sintra")]),
+    record("kitchen", "Kitchen", 2900, [said("hey claude set the living room to sixty eight", wake="hey claude",
+                                             action="home", parakeet="Hey Claude, set the living room to 68.",
+                                             agreement=0.71),
+                                        sent("set the living room to 68", action="home")]),
+    record("office", "Office", 3600, [said("Computer never mind", action="agent:~/notes"),
+                                      {"outcome": "cancelled", "text": "", "seconds": None}]),
+]}
+
+
+def stamp(ago):
+    return datetime.fromtimestamp(NOW - ago).strftime("%Y-%m-%d %H:%M:%S")
+
+
+LOG = {"lines": [
+    f"{stamp(98)} INFO    voice_agent.pipeline: wake 'Computer' as 'agent:~/notes' on kitchen, 4.9 s of speech",
+    f"{stamp(95)} INFO    voice_agent.pipeline: auto-submit to agent:~/notes (kitchen)",
+    f"{stamp(91)} INFO    voice_agent.tts: job 41 queued on kitchen: 112 chars",
+    f"{stamp(90)} INFO    voice_agent.audio: output stream open on 'EMEET OfficeCore M0 Plus'",
+    f"{stamp(84)} INFO    voice_agent.tts: job 41 finished: 6.12 s audio, 1.04 s to first sound",
+    f"{stamp(78)} INFO    voice_agent.audio: output closed on 'EMEET OfficeCore M0 Plus' (idle)",
+    f"{stamp(40)} INFO    voice_agent.browser: phone: session opened",
+    f"{stamp(12)} INFO    voice_agent.status: 18 ok, 0 warn, 0 down",
+]}
+
+
+def sse(handler, first=None):
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.send_header("Cache-Control", "no-cache")
+    handler.end_headers()
+    try:
+        if first:
+            handler.wfile.write(f"data: {json.dumps(first)}\n\n".encode())
+            handler.wfile.flush()
+        for _ in range(120):
+            time.sleep(1)
+            handler.wfile.write(b": keepalive\n\n")
+            handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+
+
+class Voice(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/":
+            body = (REPO / "voice_agent/ui.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+        elif path.startswith("/static/"):
+            f = REPO / "voice_agent/static" / path[len("/static/"):]
+            ctype = {".css": "text/css", ".js": "text/javascript"}.get(f.suffix, "application/octet-stream")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.end_headers()
+            self.wfile.write(f.read_bytes())
+        elif path == "/status":
+            self.send_json(STATUS)
+        elif path == "/health":
+            self.send_json({"ready": True, "mute": False, "queued": 0, "voice": "idle", "muted": False})
+        elif path == "/v1/endpoints":
+            self.send_json(ENDPOINTS)
+        elif path == "/v1/agents":
+            self.send_json(AGENTS)
+        elif path == "/v1/subagents":
+            self.send_json(SUBAGENTS)
+        elif path == "/v1/voice/settings":
+            self.send_json({"voice": STATUS["config"]["voice"]})
+        elif path == "/v1/transcripts":
+            self.send_json(TRANSCRIPTS)
+        elif path == "/v1/status":
+            self.send_json(V1STATUS)
+        elif path == "/v1/log":
+            self.send_json(LOG)
+        elif path == "/v1/audio/level":
+            self.send_json({"rms": 0.004, "peak": 0.02, "age": 0.05})
+        elif path == "/v1/events" or path == "/v1/voice/events":
+            sse(self)
+        elif path.startswith("/v1/web/"):
+            sse(self, {"event": "session", "id": uuid.uuid4().hex})
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_json({"ok": True})
+
+
+# ---- the notes folder and its sessions -----------------------------------------------------------------------------
+
+NOTES = {
+    "groceries.md": "# Groceries\n\n## Produce\n- [x] Lemons\n- [ ] Spinach\n- [ ] Avocados (2)\n\n## Pantry\n"
+                    "- [ ] Oat milk\n- [ ] Coffee filters\n- [x] Rice\n- [ ] Olive oil\n\n## Freezer\n- [ ] Peas\n",
+    "todo.md": "# This weekend\n\n1. Pick up the bike from the shop (**Saturday, before 4 pm**)\n2. Book the Lisbon "
+               "flights\n3. Clean the gutters if it stays dry\n\n# Later\n\n- Replace the hallway smoke alarm battery\n"
+               "- Return the library books\n",
+    "trips/lisbon-trip-ideas.md": "# Lisbon trip ideas\n\nFour nights in late March.\n\n| Day | Plan |\n| --- | --- |\n"
+                                  "| Thu | Arrive, walk the Alfama, dinner at a tasca |\n| Fri | Belém: the tower, "
+                                  "the monastery, pastéis |\n| Sat | Day trip to Sintra (train from Rossio, 40 min) |\n"
+                                  "| Sun | LX Factory, sunset at Miradouro da Senhora do Monte |\n\n## To book\n\n"
+                                  "- [ ] Flights\n- [ ] Pena Palace tickets (timed entry)\n- [x] Apartment in Graça\n",
+    "house/thermostat-schedule.md": "# Thermostat schedule\n\n| When | Weekdays | Weekends |\n| --- | --- | --- |\n"
+                                    "| Wake | 69 °F at 6:30 am | 69 °F at 7:30 am |\n| Away | 62 °F at 8:30 am | — |"
+                                    "\n| Home | 69 °F at 5:00 pm | — |\n| Night | 64 °F at 10:30 pm | 64 °F at 11:30 pm |"
+                                    "\n\nThe automation lives in Home Assistant as `climate_schedule`.\n\n"
+                                    "```yaml\ntrigger:\n  - platform: time\n    at: \"22:30:00\"\naction:\n"
+                                    "  - service: climate.set_temperature\n    data:\n      temperature: 64\n```\n",
+    "house/paint-colors.md": "# Paint colors\n\n- Living room: *Pale Oak* (eggshell)\n- Hallway: *Classic Gray*\n",
+    "recipes/weeknight-chili.md": "# Weeknight chili\n\nServes 4, about 45 minutes.\n\n1. Brown 1 lb ground turkey "
+                                  "with an onion.\n2. Add 2 cans of beans, a can of tomatoes, 2 tbsp chili powder.\n"
+                                  "3. Simmer 30 minutes.\n",
+    "ideas.md": "# Ideas\n\n- A wake phrase for the garage\n- Read the weather on the kitchen speaker at 7 am\n",
+}
+MTIMES = {"groceries.md": 1493, "todo.md": 7200, "trips/lisbon-trip-ideas.md": 2100,
+          "house/thermostat-schedule.md": 86400 * 3, "house/paint-colors.md": 86400 * 9,
+          "recipes/weeknight-chili.md": 86400 * 14, "ideas.md": 86400 * 2}
+
+
+def write_session(folder, sid, title, turns, tools_per_reply=1):
+    lines = [{"type": "ai-title", "aiTitle": title}]
+    for role, text, ago in turns:
+        if role == "user":
+            lines.append({"type": "user", "timestamp": iso(NOW - ago), "message": {"role": "user", "content": text}})
+        else:
+            blocks = [{"type": "tool_use", "id": f"t{i}", "name": "Read", "input": {}} for i in range(tools_per_reply)]
+            blocks.append({"type": "text", "text": text})
+            lines.append({"type": "assistant", "timestamp": iso(NOW - ago),
+                          "message": {"role": "assistant", "content": blocks}})
+    p = folder / f"{sid}.jsonl"
+    p.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+    os.utime(p, (NOW - turns[-1][2], NOW - turns[-1][2]))
+
+
+def build_notes():
+    root, projects, house = WORK / "notes", WORK / "projects", WORK / "house"
+    for d in (root, projects, house):
+        d.mkdir(parents=True)
+    for rel, text in NOTES.items():
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+        os.utime(f, (NOW - MTIMES[rel], NOW - MTIMES[rel]))
+    for d, ago in (("house", 86400 * 3), ("trips", 2100), ("recipes", 86400 * 14)):
+        os.utime(root / d, (NOW - ago, NOW - ago))
+    a = AGENTS["agents"][0]["messages"]
+    write_session(projects, "6b1c2d3e-4f50-4a61-9b72-8c93d4e5f601", "Groceries, weekend plans and thermostat",
+                  [(m["role"], m["text"], NOW - datetime.fromisoformat(m["time"][:-1] + "+00:00").timestamp())
+                   for m in a if m["role"] in ("user", "assistant")])
+    write_session(projects, "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d", "Lisbon trip ideas", [
+        ("user", "start a note called Lisbon trip ideas, restaurants near the Alfama and a day trip to Sintra", 2100),
+        ("assistant", "Created `trips/lisbon-trip-ideas.md` with a four-day plan, the Sintra day trip on Saturday "
+                      "and a short list of things to book.", 2080)])
+    write_session(projects, "9f8e7d6c-5b4a-4392-8a1b-0c9d8e7f6a5b", "Weeknight chili recipe", [
+        ("user", "save a quick chili recipe for weeknights", 86400 * 14),
+        ("assistant", "Saved `recipes/weeknight-chili.md`: turkey, two cans of beans, about 45 minutes.",
+         86400 * 14 - 30)])
+    write_session(house, "0a1b2c3d-4e5f-4061-8728-394a5b6c7d8e", "Kitchen lights off", [
+        ("user", "turn off the kitchen lights", 410), ("assistant", "The kitchen lights are off.", 405)])
+    write_session(house, "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9", "Living room to 68", [
+        ("user", "set the living room to 68", 2900),
+        ("assistant", "The living room thermostat is set to 68 °F. It's 66 °F in there now.", 2895)])
+    (WORK / "token").write_text("mock-token-for-screenshots")
+    os.chmod(WORK / "token", 0o600)
+    return root, projects, house
+
+
+# ---- capture -------------------------------------------------------------------------------------------------------
+
+def wait_port(port):
+    import socket
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            return
+        except OSError:
+            time.sleep(0.1)
+    raise SystemExit(f"nothing on :{port}")
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    root, projects, house = build_notes()
+    server = ThreadingHTTPServer(("127.0.0.1", VOICE_PORT), Voice)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env = dict(os.environ, NOTES_VIEWER_ROOT=str(root), NOTES_VIEWER_PROJECTS=str(projects),
+               NOTES_VIEWER_HOUSE_PROJECTS=str(house), NOTES_VIEWER_TOKEN_FILE=str(WORK / "token"),
+               NOTES_VIEWER_VOICE_URL=f"http://127.0.0.1:{VOICE_PORT}")
+    notes = subprocess.Popen([str(REPO / ".venv/bin/python"), "-m", "voice_agent.notes_viewer",
+                              "--host", "127.0.0.1", "--port", str(NOTES_PORT)], cwd=REPO, env=env)
+    try:
+        wait_port(VOICE_PORT)
+        wait_port(NOTES_PORT)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            desktop(browser)
+            phone(browser)
+            browser.close()
+    finally:
+        notes.terminate()
+        server.shutdown()
+        shutil.rmtree(WORK, ignore_errors=True)
+
+
+def desktop(browser):
+    for scheme in ("light",):
+        ctx = browser.new_context(viewport={"width": 1280, "height": 820}, device_scale_factor=2, color_scheme=scheme)
+        page = ctx.new_page()
+        tabs = ("agent", "transcripts", "voice", "audio", "status")
+        for tab in tabs:
+            page.goto(f"http://127.0.0.1:{VOICE_PORT}/#{tab}")
+            page.reload()
+            page.wait_for_timeout(1500)
+            name = f"web-{tab}" + ("-dark" if scheme == "dark" else "")
+            page.screenshot(path=OUT / f"{name}.png")
+            print("wrote", name)
+        ctx.close()
+
+
+def phone(browser):
+    for scheme in ("light", "dark"):
+        ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True,
+                                  has_touch=True, color_scheme=scheme,
+                                  user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+                                             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 "
+                                             "Safari/604.1")
+        page = ctx.new_page()
+        base = f"http://127.0.0.1:{NOTES_PORT}/?token=mock-token-for-screenshots"
+        page.goto(base)
+        page.wait_for_timeout(800)
+        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"),
+                 ("session", "#/agent/6b1c2d3e-4f50-4a61-9b72-8c93d4e5f601"), ("voice", "#/voice")]
+        if scheme == "dark":
+            views = [("session", "#/agent/6b1c2d3e-4f50-4a61-9b72-8c93d4e5f601")]
+        for name, hash_ in views:
+            page.goto(f"http://127.0.0.1:{NOTES_PORT}/{hash_}")
+            page.wait_for_timeout(1500)
+            fn = f"phone-{name}" + ("-dark" if scheme == "dark" else "")
+            page.screenshot(path=OUT / f"{fn}.png")
+            print("wrote", fn)
+        ctx.close()
+
+
+if __name__ == "__main__":
+    main()
