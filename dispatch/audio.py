@@ -534,24 +534,35 @@ class AudioEngine:
             return
         path = os.path.join(SOUNDS_DIR, f"{sound}.aiff")
         name = output or self.primary_output()
-        threading.Thread(target=self._play_file, args=(path, name), name="chime", daemon=True).start()
+        threading.Thread(target=self._play_file, args=(path, name, time.monotonic()), name="chime", daemon=True).start()
 
-    def _play_file(self, path, name):
+    def _bluetooth(self, name):
+        """Whether the output called name is Bluetooth (or can't be found: the padding stays, the safe side)."""
+        if name == devices.SYSTEM_DEFAULT:
+            dev = devices.default_ids()[1]
+        else:
+            found = devices.find(name, "outputs")
+            dev = found.id if found else None
+        return dev is None or devices.is_bluetooth(dev)
+
+    def _play_file(self, path, name, asked):
         import soundfile as sf
         try:
             data, sr = sf.read(path, dtype="float32")
         except (OSError, RuntimeError) as e:
             log.warning("chime %s unreadable: %r", path, e)
             return
+        t_read = time.monotonic()
         if data.ndim > 1:
             data = data.mean(axis=1)
         if is_web(name):  # a phone: its page plays the sound, at the sound's own rate (no device is opened here)
             if self.web_sink is not None:
                 self.web_sink(name).clip(data.astype(np.float32), sr)
             return
-        # Silence on both ends: a Bluetooth HFP link takes a moment to start carrying audio and drops the last buffer
-        # when the stream stops, which clipped or garbled the chime.
-        pad = np.zeros(int(0.15 * sr), np.float32)
+        # Silence on both ends of a Bluetooth output only: a Bluetooth HFP link takes a moment to start carrying audio and
+        # drops the last buffer when the stream stops, which clipped or garbled the chime. A wired or USB output starts at
+        # once, so its chime is not held back by 0.15 s.
+        pad = np.zeros(int(0.15 * sr) if self._bluetooth(name) else 0, np.float32)
         data = np.concatenate([pad, data.astype(np.float32), pad]).reshape(-1, 1)
         try:
             with self.pa:
@@ -561,12 +572,16 @@ class AudioEngine:
         except (DeviceMissing, sd.PortAudioError, OSError) as e:
             log.warning("chime skipped, output %r not available: %s", name, e)
             return
+        t_open = time.monotonic()
         try:
             # One blocking write: the C call runs without the GIL, so it keeps the device fed while speech recognition
             # (which starts at the same moment as the end-of-listening chime) saturates Python. Writing 10 ms slices from
             # Python starved the device and garbled the chime. The lock is held throughout (about a second) so the
             # watchdog can't re-initialise PortAudio under the stream.
             with self.pa:
+                log.info("chime %s on %r: %.0f ms from the request to the first write (read %.0f, open %.0f ms)",
+                         os.path.basename(path), name, (time.monotonic() - asked) * 1000,
+                         (t_read - asked) * 1000, (t_open - t_read) * 1000)
                 underflow = stream.write(data)
                 stream.stop()  # returns once the buffered audio has played
                 stream.close()

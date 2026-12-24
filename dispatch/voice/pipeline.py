@@ -288,7 +288,9 @@ class VoiceInput:
 
     def finish_phrase(self):
         ignored, has_wake, refused, refusal = self.ignored, self.has_wake, self.refused, self.refusal
+        t_end = time.monotonic()
         text = None if ignored or not self.phrase else self.transcribe()
+        t_text = time.monotonic()
         stats = self.stats() if text is not None else None
         clip = self.np.concatenate(self.phrase) if text is not None and self.checker is not None else None  # for Parakeet
         self.new_phrase()
@@ -337,6 +339,8 @@ class VoiceInput:
             self.record("held", info)
             self.show()
         elif kind == "submit":
+            log.info("submit word heard %.0f ms after the last speech (transcription %.0f ms)",
+                     (t_text - self.last_speech) * 1000, (t_text - t_end) * 1000)
             self.dictation.phrases.append(text)
             self.submit(info)
         elif text.strip():
@@ -374,12 +378,13 @@ class VoiceInput:
             if text:
                 self.dictation.phrases.append(self.commands.parse(text)[1])
         text = self.dictation.committed()
+        if text and self.target.ready():
+            self.chime("submit")  # before typing or sending: the tone is the user's cue, and the send can take a moment
         if not self.dictation.submit():
             self.emit({"event": "error", "message": "not sent: bring the app you dictated into to the front"})
             self.record("dropped", info, reason="the app in front isn't the one dictated into", prompt=text)
             return
         if text:
-            self.chime("submit")
             self.emit({"event": "submitted", "text": text})
         if text or info:
             self.record("sent" if text else "empty", info, reason=how, prompt=text)

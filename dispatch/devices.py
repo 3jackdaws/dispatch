@@ -33,6 +33,8 @@ SYSTEM_OBJECT = 1
 GLOBAL, INPUT, OUTPUT, MAIN = _fourcc("glob"), _fourcc("inpt"), _fourcc("outp"), 0
 DEVICES, DEFAULT_IN, DEFAULT_OUT = _fourcc("dev#"), _fourcc("dIn "), _fourcc("dOut")
 STREAMS, NAME, UID = _fourcc("stm#"), _fourcc("lnam"), _fourcc("uid ")
+TRANSPORT = _fourcc("tran")
+BLUETOOTH = (_fourcc("blue"), _fourcc("blea"))  # kAudioDeviceTransportTypeBluetooth, ...BluetoothLE
 UTF8 = 0x08000100
 
 
@@ -98,6 +100,12 @@ def devices():
 def default_ids():
     """(default input device ID, default output device ID) as macOS has them now."""
     return _uint(SYSTEM_OBJECT, DEFAULT_IN), _uint(SYSTEM_OBJECT, DEFAULT_OUT)
+
+
+def is_bluetooth(dev_id):
+    """True for a Bluetooth device. Also True when the transport can't be read: the safe side, which keeps the padding."""
+    transport = _uint(dev_id, TRANSPORT)
+    return transport == 0 or transport in BLUETOOTH
 
 
 def find(name, want):
