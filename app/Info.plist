@@ -34,5 +34,7 @@
 	<string>Dispatch listens for its wake phrases and for dictation, and reads the microphone level for the mic test.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Dispatch types dictated text into the app in front, and opens Claude Code windows, using System Events and Terminal.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Claude Code sessions that Dispatch opens use Bluetooth to scan for and talk to nearby devices.</string>
 </dict>
 </plist>

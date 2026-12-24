@@ -426,12 +426,14 @@ class AudioEngine:
     # -- PortAudio helpers (call with self.pa held)
 
     def _resolve(self, name, channels_key):
-        """PortAudio index of the device called name (None for System default). Raises DeviceMissing."""
+        """PortAudio index of the device called name. Raises DeviceMissing."""
         if name == SYSTEM_DEFAULT:
-            idx = sd.default.device[0 if channels_key == "max_input_channels" else 1]
-            if idx is None or idx < 0:
+            # PortAudio's default is whatever macOS had when PortAudio was last initialised, which happens only when
+            # the device list changes, so a new choice of default in macOS would go unnoticed. Use the device macOS
+            # has as default now, by name.
+            name = self._device_name(devices.default_ids()[0 if channels_key == "max_input_channels" else 1])
+            if name is None:
                 raise DeviceMissing("no default device")
-            return None
         for i, d in enumerate(sd.query_devices()):
             if d["name"] == name and d[channels_key] > 0:
                 return i
