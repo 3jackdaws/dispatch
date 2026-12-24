@@ -1,4 +1,4 @@
-"""The wake phrase in continuous speech (voice_agent/voice/pipeline.py): a TV or a room of talk that never pauses.
+"""The wake phrase in continuous speech (dispatch/voice/pipeline.py): a TV or a room of talk that never pauses.
 
 Nothing is loaded: the VAD and the transcriber are fakes, and blocks go through process() one at a time as the
 microphone's do. Each word fills whole blocks with its own number, so the fake transcriber can tell what the audio
@@ -16,8 +16,8 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from voice_agent.voice import pipeline  # noqa: E402
-from voice_agent.voice.dictation import AutoSubmit, Commands, Dictation, TalkButton, wake_phrase  # noqa: E402
+from dispatch.voice import pipeline  # noqa: E402
+from dispatch.voice.dictation import AutoSubmit, Commands, Dictation, TalkButton, wake_phrase  # noqa: E402
 
 BLOCK = pipeline.BLOCK
 TV = ("news weather sports traffic radio music show host guest movie trailer review market cooking").split()
@@ -183,7 +183,7 @@ class NoWake(unittest.TestCase):
 class WakeLog(unittest.TestCase):
     def test_a_wake_is_logged_with_its_transcript_and_position(self):
         vi = make_vi()
-        with self.assertLogs("voice_agent.pipeline", "INFO") as logs:
+        with self.assertLogs("dispatch.pipeline", "INFO") as logs:
             hear(vi, Speech.blocks("Computer list the pull requests") + Speech.silence())
         wake = [line for line in logs.output if "wake on" in line]
         self.assertEqual(len(wake), 1)  # once per phrase, though partials repeat it
@@ -192,7 +192,7 @@ class WakeLog(unittest.TestCase):
 
     def test_a_near_miss_is_logged_when_it_does_not_wake(self):
         vi = make_vi()
-        with self.assertLogs("voice_agent.pipeline", "INFO") as logs:
+        with self.assertLogs("dispatch.pipeline", "INFO") as logs:
             hear(vi, Speech.blocks("Computers") + Speech.silence())  # a word close to the wake word, no wake
         self.assertFalse(vi.listening)
         self.assertTrue(any("not a wake" in line and "'computers'" in line for line in logs.output), logs.output)

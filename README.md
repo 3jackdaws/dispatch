@@ -12,8 +12,7 @@ MLX.
 
 ![Agent tab](docs/screenshots/web-agent.png)
 
-More screenshots are [below](#screenshots). The app is installed as `Voice Agent.app` (the old name, kept so macOS
-keeps its permissions).
+More screenshots are [below](#screenshots).
 
 ## Quick start
 
@@ -24,7 +23,7 @@ yet), the Xcode command line tools, and GNU `screen`. The models download into `
 make app       # build, install to ~/Applications, start at login
 ```
 
-Then, in System Settings > Privacy & Security, allow **Voice Agent** for:
+Then, in System Settings > Privacy & Security, allow **Dispatch** for:
 
 - **Microphone**
 - **Accessibility** (typing dictation)
@@ -72,7 +71,7 @@ http://127.0.0.1:8881/, also opened from the menu bar.
 - **Agent**: the Claude Code session that voice prompts go to, and its sub-agents.
 - **Transcripts**: what each endpoint heard and what became of it. A second model (Parakeet) checks each phrase, and
   low agreement between the two is marked, which helps spot misheard or invented text. Transcripts are kept 30 days in
-  `~/.config/voice-agent/transcripts/`, including speech with no wake phrase. Delete the files to forget them.
+  `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them.
 - **Voice input**, **Audio**: settings, devices, endpoints, the mic test.
 - **Activity**: recent events and the log.
 - **Status**: every part of Dispatch and what it depends on (launch agents, models, devices, the notes viewer, Home
@@ -103,7 +102,7 @@ make notes-url       # print the URL with its access token
 
 Open the URL once on the phone; a cookie keeps you signed in. To add it to the home screen, use the URL with
 `?token=`. The phone's mic button needs https (set `NOTES_VIEWER_TLS_CERT` and `NOTES_VIEWER_TLS_KEY` in
-`launchd/local.notes-viewer.plist`, or put it behind a proxy).
+`launchd/local.dispatch-notes.plist`, or put it behind a proxy).
 
 Also: `make notes-status`, `notes-restart`, `notes-logs`, `notes-uninstall`.
 
@@ -113,7 +112,7 @@ router. Details: [docs/notes-viewer-security.md](docs/notes-viewer-security.md).
 
 ## Config
 
-`~/.config/voice-agent/config.json`. Change settings in the web UI. The service rewrites the file, so edit it by hand
+`~/.config/dispatch/config.json`. Change settings in the web UI. The service rewrites the file, so edit it by hand
 only while the service is stopped.
 
 ```json
@@ -140,23 +139,23 @@ only while the service is stopped.
 
 - An endpoint's `wake_phrases`: `null` hears all of them. An entry is a phrase (uses its global target) or
   `{"phrase", "action"}` (its own target).
-- `home_mode`: `agent` (the house agent) or `assist` (Home Assistant's Assist at `VOICE_AGENT_HOME_URL`, token in
+- `home_mode`: `agent` (the house agent) or `assist` (Home Assistant's Assist at `DISPATCH_HOME_URL`, token in
   `~/.config/ha/token.txt`).
 - `terminal`: `com.apple.Terminal`, `com.googlecode.iterm2`, or null for the default.
 - `on_wake`: a command run on each wake phrase. The default stops speech.
 
 ## Troubleshooting
 
-Logs are in `~/Library/Logs/`: `voice-agent.log` (the service), `voice-agent-ui.log` (menu bar and HUD), and
+Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (menu bar and HUD), and
 `*.stderr.log` (crashes).
 
 - **"... not connected"**: a chosen mic or speaker is missing. Connect it, or choose another one.
-- **The mic hears nothing**: allow "Voice Agent" under Privacy & Security > Microphone, then `make restart`.
+- **The mic hears nothing**: allow "Dispatch" under Privacy & Security > Microphone, then `make restart`.
 - **Typed dictation does nothing**: allow Accessibility, and Automation for System Events. The start-up log line says
   `microphone=... accessibility=...`.
 - **The app is not running**: check `make status` and the `*.stderr.log` files. `make app` starts it again.
 - **Bluetooth headset mic keeps dropping**: use System default or the Mac's speakers for output.
-- **The HUD does not show**: the service must be up. Look in `voice-agent-ui.log` for `HUD: panel made`.
+- **The HUD does not show**: the service must be up. Look in `dispatch-ui.log` for `HUD: panel made`.
 
 ## More
 

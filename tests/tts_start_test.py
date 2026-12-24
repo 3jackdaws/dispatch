@@ -1,4 +1,4 @@
-"""Speech start (voice_agent/audio.py): the idle check must not close the output stream a job has just opened.
+"""Speech start (dispatch/audio.py): the idle check must not close the output stream a job has just opened.
 
 Nothing plays: sounddevice's OutputStream is replaced by a fake that records what it is given, and the watchdog thread
 is not started. The race is forced deterministically: the first write of a job holds the output lock, and the idle
@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import sounddevice as sd  # noqa: E402
-from voice_agent import audio  # noqa: E402
+from dispatch import audio  # noqa: E402
 
 
 class FakeStream:

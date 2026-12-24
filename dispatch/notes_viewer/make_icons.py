@@ -1,4 +1,4 @@
-"""Draw the app icons as PNGs with the standard library only: python -m voice_agent.notes_viewer.make_icons.
+"""Draw the app icons as PNGs with the standard library only: python -m dispatch.notes_viewer.make_icons.
 
 Opaque full-bleed squares (iOS masks the corners itself). Design: a night-blue ground with a soft glow, and seven
 rounded bars in a cyan-to-magenta gradient standing in an equalizer's shape, so it reads as a voice (the bars rise and

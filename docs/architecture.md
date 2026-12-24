@@ -1,23 +1,15 @@
 # Architecture
 
-## Name
-
-Dispatch is the name the user sees: the menu bar item, the web UI, the HUD, the microphone prompt and the notes viewer
-on the phone. The folder (`~/ai/voice-agent`), the Python package (`voice_agent`), the launchd labels
-(`local.voice-agent*`), the bundle ID (`com.ian.voice-agent`) and the app's path (`~/Applications/Voice Agent.app`)
-keep the old name on purpose. macOS ties the microphone and Accessibility grants to the bundle ID and path, and
-renaming either could silently lose them.
-
 ## Processes
 
-It is one app, `Voice Agent.app`, with two processes from the same executable, so Activity Monitor and the privacy
+It is one app, `Dispatch.app`, with two processes from the same executable, so Activity Monitor and the privacy
 prompts name the app rather than `python`:
 
 | Process | LaunchAgent | What it does |
 | --- | --- | --- |
-| Service (`Voice Agent --service`) | `local.voice-agent` | Speech models, TTS, voice input, the HTTP API and the web UI on 127.0.0.1:8881 |
-| UI (`Voice Agent`) | `local.voice-agent-ui` | Menu bar item, HUD and the web UI window. Loads no models; it only polls the service |
-| Notes viewer (`python -m voice_agent.notes_viewer`) | `local.notes-viewer` | Phone web app on port 8890. Its own process, run from `.venv`, not in the bundle |
+| Service (`Dispatch --service`) | `local.dispatch` | Speech models, TTS, voice input, the HTTP API and the web UI on 127.0.0.1:8881 |
+| UI (`Dispatch`) | `local.dispatch-ui` | Menu bar item, HUD and the web UI window. Loads no models; it only polls the service |
+| Notes viewer (`python -m dispatch.notes_viewer`) | `local.dispatch-notes` | Phone web app on port 8890. Its own process, run from `.venv`, not in the bundle |
 
 - **Restarts**: both app jobs start at login and restart after a crash (`KeepAlive` with `SuccessfulExit=false`). The
   service's restart exits with status 75 and launchd starts it again. Quit in the menu bar unloads both jobs, so they
@@ -25,13 +17,13 @@ prompts name the app rather than `python`:
 - **Why two processes**: speech recognition held the GIL and froze the menu bar and HUD. The UI polls `/status`
   once a second from a worker thread, and counts the service as down only after 3 failed polls in a row.
 - **Windows**: the web UI is a WKWebView window opened from the menu bar. A second launch (from Finder, say) shows the
-  running window instead (single-instance lock `~/Library/Caches/com.ian.voice-agent/ui.lock`, then SIGUSR1). The app
+  running window instead (single-instance lock `~/Library/Caches/com.ian.dispatch/ui.lock`, then SIGUSR1). The app
   has no Dock icon (`LSUIElement`).
-- **Build**: `app/build.sh` assembles `app/build/Voice Agent.app`. A small C host (`app/launcher.c`) loads
-  libpython from the bundle and runs `voice_agent/` and `menubar.py` in its own process. The stdlib and packages come
-  from `.venv` as copy-on-write clones. The code is copied in, so rebuild after changing `voice_agent/` or
-  `menubar.py`. The signature is ad hoc with the designated requirement set to the bundle ID, so the privacy grants
-  survive rebuilds.
+- **Build**: `app/build.sh` assembles `app/build/Dispatch.app`. A small C host (`app/launcher.c`) loads
+  libpython from the bundle and runs `dispatch/` and `menubar.py` in its own process. The stdlib and packages come
+  from `.venv` as copy-on-write clones. The code is copied in, so rebuild after changing `dispatch/` or
+  `menubar.py`. The signature is ad hoc with the designated requirement set to the bundle ID (`com.ian.dispatch`), so
+  the privacy grants survive rebuilds.
 
 ## Audio engine
 
@@ -58,19 +50,19 @@ the same, "Lee"/"Lane", "requests"/"request", "okay"/"ok"; two different spellin
 get the same score over their own columns.
 
 Parakeet changes nothing that is sent or woken. If it fails to load, Canary runs alone and the log says so. Its first
-load downloads about 1.2 GB into the Hugging Face cache. Code: `voice_agent/check.py` (alignment and agreement),
-`voice_agent/voice/parakeet.py` (model and checker).
+load downloads about 1.2 GB into the Hugging Face cache. Code: `dispatch/check.py` (alignment and agreement),
+`dispatch/voice/parakeet.py` (model and checker).
 
 ## House agent
 
-`voice_agent/house.py` runs `claude -p` in `~/.dispatch/house` (not the notes folder, so no notes CLAUDE.md applies),
+`dispatch/house.py` runs `claude -p` in `~/.dispatch/house` (not the notes folder, so no notes CLAUDE.md applies),
 with the `home-assistant` MCP server copied from `~/.claude.json` into a private (0600) config in that folder. The
 restriction is layered, and each layer is enough on its own to stop anything else:
 
 1. `--tools ""` and `--disallowedTools` (Bash, Read, Write, Edit, WebFetch, WebSearch, Agent, Task, Skill, and the rest).
 2. `--strict-mcp-config`, with only that server.
 3. `--allowedTools "mcp__home-assistant__*"` and `--permission-mode dontAsk`: anything not allowed is refused, not asked.
-4. A `PreToolUse` hook (`voice_agent/house_guard.py`, passed in `--settings`) that denies any tool whose name does not
+4. A `PreToolUse` hook (`dispatch/house_guard.py`, passed in `--settings`) that denies any tool whose name does not
    start with `mcp__home-assistant__`. It only ever takes calls away, and it denies input it can't read.
 5. `--setting-sources ""`, so user and project settings (hooks, allow rules) are not loaded.
 
@@ -93,24 +85,24 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 
 | Path | What |
 | --- | --- |
-| `voice_agent/app.py`, `__main__.py` | entry point (`python -m voice_agent`): logging, service, HTTP server |
-| `voice_agent/service.py` | wires the audio engine, TTS and each endpoint's voice input together; the event bus |
-| `voice_agent/audio.py`, `devices.py` | the audio engine (watchdog, reopening, output, chimes); device list and IDs from CoreAudio |
-| `voice_agent/endpoints.py` | endpoints: permissions, presets, and the check every action goes through |
-| `voice_agent/config.py` | settings in `~/.config/voice-agent/config.json`, and the migration from before endpoints |
-| `voice_agent/tts.py` | Kokoro generation and playback |
-| `voice_agent/web.py` | the HTTP API and server-sent events |
-| `voice_agent/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
-| `voice_agent/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the alignment and agreement, and the background checker |
-| `voice_agent/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
-| `voice_agent/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
-| `voice_agent/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
-| `voice_agent/log.py` | the service log (rotated) and the recent lines for the UI |
-| `voice_agent/browser.py` | a phone as an endpoint: its page's session, the talk button, its audio both ways (`WebSink`) |
-| `voice_agent/status.py` | the Status tab's checks and their cache (`GET /v1/status`) |
-| `voice_agent/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
-| `voice_agent/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
-| `voice_agent/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button) |
+| `dispatch/app.py`, `__main__.py` | entry point (`python -m dispatch`): logging, service, HTTP server |
+| `dispatch/service.py` | wires the audio engine, TTS and each endpoint's voice input together; the event bus |
+| `dispatch/audio.py`, `devices.py` | the audio engine (watchdog, reopening, output, chimes); device list and IDs from CoreAudio |
+| `dispatch/endpoints.py` | endpoints: permissions, presets, and the check every action goes through |
+| `dispatch/config.py` | settings in `~/.config/dispatch/config.json`, and the migration from before endpoints |
+| `dispatch/tts.py` | Kokoro generation and playback |
+| `dispatch/web.py` | the HTTP API and server-sent events |
+| `dispatch/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
+| `dispatch/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the alignment and agreement, and the background checker |
+| `dispatch/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
+| `dispatch/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
+| `dispatch/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
+| `dispatch/log.py` | the service log (rotated) and the recent lines for the UI |
+| `dispatch/browser.py` | a phone as an endpoint: its page's session, the talk button, its audio both ways (`WebSink`) |
+| `dispatch/status.py` | the Status tab's checks and their cache (`GET /v1/status`) |
+| `dispatch/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
+| `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
+| `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button) |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
 | `launchd/` | the three LaunchAgents (`make app` and `make notes-install` copy them to `~/Library/LaunchAgents`) |

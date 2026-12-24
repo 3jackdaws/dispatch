@@ -32,7 +32,7 @@ HOUSE = TMP / "house-projects"  # the house agent's transcripts (its own folder,
 HSID = "cccccccc-1111-2222-3333-444444444444"
 os.environ["NOTES_VIEWER_HOUSE_PROJECTS"] = str(HOUSE)
 
-from voice_agent.notes_viewer import agent_view, auth, files, passes, server, voice_control  # noqa: E402
+from dispatch.notes_viewer import agent_view, auth, files, passes, server, voice_control  # noqa: E402
 
 
 def make_tree():
@@ -232,7 +232,7 @@ class Http(unittest.TestCase):
 
 
 class FakeVoiceAgent(http.server.BaseHTTPRequestHandler):
-    """Stands in for the voice agent on 127.0.0.1:8881: /health, /status, and POST /v1/endpoints/<id>."""
+    """Stands in for Dispatch on 127.0.0.1:8881: /health, /status, and POST /v1/endpoints/<id>."""
     seen = []
 
     def log_message(self, *args):
@@ -278,7 +278,7 @@ class FakeVoiceAgent(http.server.BaseHTTPRequestHandler):
 
 
 class VoiceControl(unittest.TestCase):
-    """The Voice tab's routes: token, the header, the allowlist, and the calls to the voice agent (faked)."""
+    """The Voice tab's routes: token, the header, the allowlist, and the calls to Dispatch (faked)."""
 
     @classmethod
     def setUpClass(cls):
@@ -378,7 +378,7 @@ class VoiceControl(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 0, "", "")
             run.reset_mock()
             voice_control.service_action("restart")
-            self.assertEqual(run.call_args[0][0][1:], ["kickstart", "-k", f"gui/{os.getuid()}/local.voice-agent"])
+            self.assertEqual(run.call_args[0][0][1:], ["kickstart", "-k", f"gui/{os.getuid()}/local.dispatch"])
             run.reset_mock()
             voice_control.service_action("stop")
             self.assertEqual(run.call_args[0][0][1], "bootout")
@@ -401,7 +401,7 @@ class VoiceControl(unittest.TestCase):
         self.assertIn(": keepalive", body.decode())
         self.assertEqual(self.raw("/api/voice/events")[0], 401)
 
-    def test_the_stream_says_offline_when_the_voice_agent_is_down(self):
+    def test_the_stream_says_offline_when_dispatch_is_down(self):
         with mock.patch.object(voice_control, "VOICE_URL", "http://127.0.0.1:9"):
             self.assertEqual(list(voice_control.transcripts()), [{"event": "offline"}])
 

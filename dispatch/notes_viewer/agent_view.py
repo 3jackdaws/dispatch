@@ -2,7 +2,7 @@
 
 Transcripts are JSONL files in ~/.claude/projects/<mangled cwd>/<session id>.jsonl. Tool calls and results are
 counted, not shown. Parsed sessions are cached by (mtime, size), so polling is cheap. A session also lists its sub-agents
-(the Agent tool's runs), read with the voice agent's parser (voice/agent.py) and cached by the same ETag.
+(the Agent tool's runs), read with Dispatch's parser (voice/agent.py) and cached by the same ETag.
 """
 import hashlib
 import json
@@ -184,7 +184,7 @@ _subs = {}  # transcript path -> (etag, its sub-agents), so a poll that finds no
 
 
 def _subagents(path, etag):
-    """The session's sub-agents, newest first, as the voice agent's panel has them (with each one's report once done)."""
+    """The session's sub-agents, newest first, as Dispatch's panel has them (with each one's report once done)."""
     key = str(path)
     with _lock:
         hit = _subs.get(key)

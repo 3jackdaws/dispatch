@@ -1,6 +1,6 @@
 # HTTP API
 
-The service listens on 127.0.0.1:8881 (`VOICE_AGENT_HOST` and `VOICE_AGENT_PORT` change it) and has no login, so
+The service listens on 127.0.0.1:8881 (`DISPATCH_HOST` and `DISPATCH_PORT` change it) and has no login, so
 only local processes can reach it. Errors are 400 with `errors` or `error`, 404 for an unknown id, 503 when the speech
 model failed to load.
 
@@ -52,4 +52,4 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
   (`browser.py`). The notes viewer relays them; they are not for other clients.
 - `POST /v1/choose-folder`, `POST /v1/open-settings` `{what: microphone|accessibility}`: for the web UI.
 - `GET /`, `GET /ui`, `GET /hud`, `GET /static/<file>`.
-- `POST /v1/debug/event` exists only when `VOICE_AGENT_DEBUG=1`.
+- `POST /v1/debug/event` exists only when `DISPATCH_DEBUG=1`.

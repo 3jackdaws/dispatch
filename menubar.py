@@ -31,11 +31,11 @@ from Foundation import NSURL, NSObject, NSURLRequest
 from PyObjCTools import AppHelper
 from WebKit import WKInactiveSchedulingPolicyNone, WKUserContentController, WKWebView, WKWebViewConfiguration
 
-BASE = os.environ.get("VOICE_AGENT_URL", "http://127.0.0.1:8881")
-log = logging.getLogger("voice_agent.hud")  # in the app bundle this goes to the service's log
-LABEL = "local.voice-agent"
-LOG = os.path.expanduser("~/Library/Logs/voice-agent.log")
-PLIST = os.path.expanduser("~/Library/LaunchAgents/local.voice-agent.plist")
+BASE = os.environ.get("DISPATCH_URL", "http://127.0.0.1:8881")
+log = logging.getLogger("dispatch.hud")  # in the app bundle this goes to the service's log
+LABEL = "local.dispatch"
+LOG = os.path.expanduser("~/Library/Logs/dispatch.log")
+PLIST = os.path.expanduser("~/Library/LaunchAgents/local.dispatch.plist")
 GLYPH = {
     "down": "⭕", "error": "⚠️", "speaking": "🔊", "listening": "🎙", "loading": "⏳",
     "off": "🔇", "idle": "💤",

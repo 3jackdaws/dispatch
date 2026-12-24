@@ -1,6 +1,6 @@
 /* The phone's microphone, for phone.js: an AudioWorklet that takes the device's samples (44.1 or 48 kHz, whatever the
  * phone captures at), resamples them to 16 kHz by linear interpolation, and posts blocks of 2560 samples (160 ms) as
- * 16-bit little-endian PCM. The voice agent's pipeline reads blocks of exactly this size (voice_agent/audio.py IN_BLOCK).
+ * 16-bit little-endian PCM. Dispatch's pipeline reads blocks of exactly this size (dispatch/audio.py IN_BLOCK).
  *
  * The position of each output sample is kept in input-sample time across the blocks the worklet is given, so the
  * resampling has no seams. The previous block's last sample is kept for the one interpolation that spans two blocks.

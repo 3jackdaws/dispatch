@@ -1,4 +1,4 @@
-"""The voice agent as the notes viewer sees it: its status, start/stop/restart (launchctl), and each endpoint's mute and
+"""Dispatch as the notes viewer sees it: its status, start/stop/restart (launchctl), and each endpoint's mute and
 devices. The service on 127.0.0.1:8881 has no login of its own, so this module is the only way the notes viewer reaches
 it, and only through the calls below: no path is passed through from a request.
 
@@ -16,7 +16,7 @@ from pathlib import Path
 from .. import config
 
 VOICE_URL = os.environ.get("NOTES_VIEWER_VOICE_URL", "http://127.0.0.1:8881")
-LABEL = "local.voice-agent"
+LABEL = "local.dispatch"
 PLIST = Path(os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist"))
 ACTIONS = ("start", "stop", "restart")
 FIELDS = ("enabled", "input", "output")  # what an endpoint may change from the phone: the mute and the two devices
@@ -29,7 +29,7 @@ def _domain():
 
 
 def _call(method, path, body=None, timeout=TIMEOUT, raw=None):
-    """(HTTP status, parsed JSON) from the voice agent, or raises OSError if it doesn't answer. body is sent as JSON, raw
+    """(HTTP status, parsed JSON) from Dispatch, or raises OSError if it doesn't answer. body is sent as JSON, raw
     (bytes, e.g. a phone's audio) as it is."""
     if raw is not None:
         data, ctype = raw, "application/octet-stream"
@@ -145,7 +145,7 @@ def endpoint_change(eid, body):
     try:
         return _call("POST", f"/v1/endpoints/{eid}", changes)
     except (OSError, ValueError):
-        return 503, {"error": "the voice agent is not answering"}
+        return 503, {"error": "Dispatch is not answering"}
 
 
 WEB_SESSION = re.compile(r"^[A-Za-z0-9_-]{8,64}$")  # a session id the service made (browser.py: token_urlsafe)
@@ -156,7 +156,7 @@ WEB_STREAM_TIMEOUT = 15.0  # the service sends a keepalive every 2 s, so a longe
 def web_open(eid):
     """The service's event stream for a phone's page (web.py, /v1/web/<id>/events), as an open response to read lines
     from. Raises urllib.error.HTTPError if the service refuses it (no such endpoint, or it is muted), and OSError if the
-    voice agent doesn't answer, and ValueError for an id that can't be an endpoint's. The caller relays it as it comes;
+    Dispatch doesn't answer, and ValueError for an id that can't be an endpoint's. The caller relays it as it comes;
     closing the response ends the session."""
     if not ENDPOINT_ID.match(eid or ""):
         raise ValueError(f"no such endpoint {eid!r}")
@@ -172,7 +172,7 @@ def web_audio(eid, sid, data):
     try:
         return _call("POST", f"/v1/web/{eid}/audio?session={sid}", raw=data)
     except (OSError, ValueError):
-        return 503, {"error": "the voice agent is not answering"}
+        return 503, {"error": "Dispatch is not answering"}
 
 
 def web_control(eid, body):
@@ -188,11 +188,11 @@ def web_control(eid, body):
     try:
         return _call("POST", f"/v1/web/{eid}/control", {"session": sid, "action": action, "tap": bool(body.get("tap"))})
     except (OSError, ValueError):
-        return 503, {"error": "the voice agent is not answering"}
+        return 503, {"error": "Dispatch is not answering"}
 
 
 def transcripts():
-    """The voice agent's transcription, as it changes: {"event": "transcript", "text", "partial"}, with what the dictation
+    """Dispatch's transcription, as it changes: {"event": "transcript", "text", "partial"}, with what the dictation
     bubble needs to follow it: {"event": "voice", "state", "agent"} (an agent wake starts it, stopping drops it),
     {"event": "submitted", "text"} and {"event": "error"}. Only those events are passed on from its stream.
     {"event": "offline"} when it doesn't answer or its stream ends, and None for a keepalive."""

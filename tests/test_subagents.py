@@ -1,4 +1,4 @@
-"""The sub-agents panel's data (voice_agent/voice/agent.py): a Claude Code session's Agent tool runs, read from its
+"""The sub-agents panel's data (dispatch/voice/agent.py): a Claude Code session's Agent tool runs, read from its
 transcript and the sub-agents' own transcripts, as they are written. Nothing is loaded and nothing is run.
 
 Run with `make test`.
@@ -12,7 +12,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from voice_agent.voice import agent  # noqa: E402
+from dispatch.voice import agent  # noqa: E402
 
 
 def line(obj):
@@ -75,23 +75,23 @@ class SubagentsTest(unittest.TestCase):
             f.write(data)
 
     def test_background_run_is_running_then_completed(self):
-        self.append(self.session, launch("2026-12-23T17:00:00.000Z", "toolu_bg", "Check voice agent activity",
+        self.append(self.session, launch("2026-12-23T17:00:00.000Z", "toolu_bg", "Check Dispatch activity",
                                          subagent_type="Explore", run_in_background="true")
                     + async_result("2026-12-23T17:00:01.000Z", "toolu_bg", "a1b2c3"))
         subs = agent.Subagents()
         [run] = subs.poll(self.session)
         self.assertEqual({k: run[k] for k in ("id", "description", "type", "background", "status", "started", "ended", "doing", "calls")},
-                         {"id": "toolu_bg", "description": "Check voice agent activity", "type": "Explore", "background": True,
+                         {"id": "toolu_bg", "description": "Check Dispatch activity", "type": "Explore", "background": True,
                           "status": "running", "started": "2026-12-23T17:00:00.000Z", "ended": None, "doing": "", "calls": 0})
         self.assertNotIn("agent", run)  # the agentId stays internal
 
         with open(os.path.join(self.folder, "agent-a1b2c3.jsonl"), "wb") as f:
-            f.write(sub_line("2026-12-23T17:00:02.000Z", tool_use("Bash", description="Check recent voice agent activity")))
+            f.write(sub_line("2026-12-23T17:00:02.000Z", tool_use("Bash", description="Check recent Dispatch activity")))
             f.write(line({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}))
             f.write(sub_line("2026-12-23T17:00:03.000Z", text("Reading audio.py now")))
-            f.write(sub_line("2026-12-23T17:00:04.000Z", tool_use("Read", file_path="/Users/ian/ai/voice-agent/voice_agent/audio.py")))
+            f.write(sub_line("2026-12-23T17:00:04.000Z", tool_use("Read", file_path="/Users/ian/ai/dispatch/dispatch/audio.py")))
         [run] = subs.poll(self.session)
-        self.assertEqual((run["status"], run["doing"], run["calls"]), ("running", "Read /Users/ian/ai/voice-agent/voice_agent/audio.py", 2))
+        self.assertEqual((run["status"], run["doing"], run["calls"]), ("running", "Read /Users/ian/ai/dispatch/dispatch/audio.py", 2))
 
         self.append(os.path.join(self.folder, "agent-a1b2c3.jsonl"), sub_line("2026-12-23T17:04:59.000Z", text("Found 3 issues.")))
         self.append(self.session, notification("2026-12-23T17:05:00.000Z", "toolu_bg", "a1b2c3"))

@@ -11,19 +11,19 @@
    "items": [
     {
      "group": "Launch agents",
-     "name": "local.notes-viewer",
+     "name": "local.dispatch-notes",
      "status": "ok",
      "detail": "running, pid 13723"
     },
     {
      "group": "Launch agents",
-     "name": "local.voice-agent",
+     "name": "local.dispatch",
      "status": "ok",
      "detail": "running, pid 13241"
     },
     {
      "group": "Launch agents",
-     "name": "local.voice-agent-ui",
+     "name": "local.dispatch-ui",
      "status": "ok",
      "detail": "running, pid 13245"
     }

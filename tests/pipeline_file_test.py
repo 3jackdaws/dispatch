@@ -15,13 +15,13 @@ from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-SCRATCH = os.environ.get("VOICE_AGENT_TEST_DIR", "/private/tmp/claude-501/-Users-ian-notes/791478e9-ba98-474e-be57-033ad6328aaa/scratchpad")
+SCRATCH = os.environ.get("DISPATCH_TEST_DIR", "/private/tmp/claude-501/-Users-ian-notes/791478e9-ba98-474e-be57-033ad6328aaa/scratchpad")
 
-from voice_agent import log as logmod  # noqa: E402
-from voice_agent.config import Config  # noqa: E402
-from voice_agent.audio import AudioEngine  # noqa: E402
-from voice_agent.voice import agent, pipeline  # noqa: E402
-from voice_agent.voice.loading import LoadProgress  # noqa: E402
+from dispatch import log as logmod  # noqa: E402
+from dispatch.config import Config  # noqa: E402
+from dispatch.audio import AudioEngine  # noqa: E402
+from dispatch.voice import agent, pipeline  # noqa: E402
+from dispatch.voice.loading import LoadProgress  # noqa: E402
 
 logmod.setup(os.path.join(SCRATCH, "pipeline-test.log"))
 

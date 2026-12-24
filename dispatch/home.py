@@ -1,14 +1,14 @@
 """Home Assistant for home wake phrases: what's said goes to Home Assistant's Assist (its conversation API), and its reply
 is what the endpoint says back. Stdlib only.
 
-The address is VOICE_AGENT_HOME_URL (default http://tiamat.local:8123). The long-lived token is read from
+The address is DISPATCH_HOME_URL (default http://tiamat.local:8123). The long-lived token is read from
 ~/.config/ha/token.txt each time, so it is never kept in the settings or the log.
 """
 import json
 import os
 import urllib.request
 
-URL = os.environ.get("VOICE_AGENT_HOME_URL") or "http://tiamat.local:8123"
+URL = os.environ.get("DISPATCH_HOME_URL") or "http://tiamat.local:8123"
 TOKEN_FILE = os.path.expanduser("~/.config/ha/token.txt")
 TIMEOUT_SEC = 20
 

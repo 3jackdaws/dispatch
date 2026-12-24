@@ -1,6 +1,6 @@
 """Transcripts: what each audio endpoint heard and what became of it, kept for browsing (the web UI's Transcripts tab).
 
-One append-only JSON Lines file per endpoint (~/.config/voice-agent/transcripts/<endpoint id>.jsonl), one record per
+One append-only JSON Lines file per endpoint (~/.config/dispatch/transcripts/<endpoint id>.jsonl), one record per
 finished phrase: when, what was heard, the wake phrase and its target, the outcome (sent, dropped, refused, ...) and the
 speech's length. Records older than RETAIN_DAYS are pruned once a day, when the next one is written. Stdlib only, so
 tests/ can import it.
@@ -13,7 +13,7 @@ import time
 
 from . import check as compare
 
-DIR = os.environ.get("VOICE_AGENT_TRANSCRIPTS") or os.path.expanduser("~/.config/voice-agent/transcripts")
+DIR = os.environ.get("DISPATCH_TRANSCRIPTS") or os.path.expanduser("~/.config/dispatch/transcripts")
 RETAIN_DAYS = 30
 DAY = 86400
 GROUP_GAP_SEC = 60.0  # a session's phrases are this close together at most (listening ends after 20 s idle)

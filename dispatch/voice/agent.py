@@ -42,7 +42,7 @@ SESSION_ENV = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_COD
                "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_EXECPATH",
                "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"}
 TRUST_PROMPT = "trust this folder"  # Claude Code's first run in a directory: only the user may answer that
-STAMPS = os.path.expanduser("~/Library/Caches/ulanzi-dial")  # when each session last got a prompt
+STAMPS = os.path.expanduser("~/Library/Caches/com.ian.dispatch")  # when each session last got a prompt
 PROJECTS = os.path.expanduser("~/.claude/projects")
 MAX_MESSAGES = 300  # of a transcript, kept for the app
 TOOL_ARGS = ["description", "command", "file_path", "path", "pattern", "url", "query", "prompt"]  # what a tool call shows
@@ -60,7 +60,7 @@ def directory(spec):
 def session_name(path):
     """The screen session's name for a directory: readable, and unique per directory."""
     base = re.sub(r"[^\w-]+", "-", os.path.basename(os.path.normpath(path))).strip("-") or "home"
-    return f"dial-{base}-{hashlib.sha1(os.path.normpath(path).encode()).hexdigest()[:6]}"
+    return f"dispatch-{base}-{hashlib.sha1(os.path.normpath(path).encode()).hexdigest()[:6]}"
 
 
 def find_screen():

@@ -1,4 +1,4 @@
-"""HTTP server for the notes viewer. Read-only, except the voice agent controls: GET and HEAD everywhere, and POST on
+"""HTTP server for the notes viewer. Read-only, except the voice controls: GET and HEAD everywhere, and POST on
 /api/voice/... only. Every route is behind the shared-secret token, except /n/, which a pass in the path opens.
 
 Routes:
@@ -12,18 +12,18 @@ Routes:
   /n/<pass>/<path>       a file in the folder of an HTML note, for that note's relative links. GET and HEAD only
   /api/sessions          Claude Code sessions for the notes folder, newest first (?source=house: the house agent's)
   /api/session/<id>      one session's prompts and replies (ETag, so polling is cheap; ?source=house as above)
-  /api/voice/status      the voice agent: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
-  /api/voice/events      server-sent events: only the voice agent's transcription (what is being dictated), read-only
-  POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.voice-agent
+  /api/voice/status      Dispatch: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
+  /api/voice/events      server-sent events: only Dispatch's transcription (what is being dictated), read-only
+  POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.dispatch
   POST /api/voice/endpoints/<id>                 an endpoint's enabled (the mute), input and output, and nothing else
-  /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from the voice agent (read-only)
+  /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from Dispatch (read-only)
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
   /healthz               liveness, no content
 
 A POST needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
 fetch that sends it needs a CORS preflight, which this server never answers, so only this app's pages can make a change.
-The phone's audio goes through the same token check; the voice agent itself has no login, and nothing reaches it from
+The phone's audio goes through the same token check; Dispatch itself has no login, and nothing reaches it from
 here except the calls in voice_control.py.
 
 HTML notes are served with CSP `sandbox` and without allow-same-origin, so a note's script runs in an opaque origin:
@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from . import agent_view, auth, files, passes, voice_control
 
 STATIC = Path(__file__).resolve().parent / "static"
-LOG_PATH = os.path.expanduser("~/Library/Logs/notes-viewer.log")
+LOG_PATH = os.path.expanduser("~/Library/Logs/dispatch-notes.log")
 CONTROL_HEADER = "X-Notes-Viewer"  # a control POST must send this, with the value 1
 CONTROL_BODY_LIMIT = 4096  # bytes of JSON in a control request
 WEB_AUDIO_LIMIT = 16 * 1024  # bytes of a phone's audio in one POST (browser.py's MAX_POST, 0.5 s)
@@ -305,8 +305,8 @@ def make_handler(token: str):
             return self._file(target, head, extra, download=False)
 
         def _voice_events(self, extra):
-            """Server-sent events: the voice agent's transcription (what is being dictated), and nothing else from it.
-            Ends when the voice agent's stream does (the browser reconnects), after an {"event": "offline"}."""
+            """Server-sent events: Dispatch's transcription (what is being dictated), and nothing else from it.
+            Ends when Dispatch's stream does (the browser reconnects), after an {"event": "offline"}."""
             self.send_response(200)
             for k, v in BASE_HEADERS.items():
                 self.send_header(k, v)
@@ -327,9 +327,9 @@ def make_handler(token: str):
                 pass  # the viewer went away
 
         def _web_events(self, eid, extra):
-            """Server-sent events: a phone's page session, relayed line by line from the voice agent (web.py). When the voice
+            """Server-sent events: a phone's page session, relayed line by line from Dispatch (web.py). When the voice
             agent refuses the stream (no such endpoint, or it is muted), or doesn't answer, that answer is sent instead of a
-            stream, with the status it gave. Closing the connection ends the session on the voice agent's side."""
+            stream, with the status it gave. Closing the connection ends the session on Dispatch's side."""
             try:
                 upstream = voice_control.web_open(eid)
             except urllib.error.HTTPError as e:
@@ -359,11 +359,11 @@ def make_handler(token: str):
                         self.wfile.write(line)
                         self.wfile.flush()
             except OSError:
-                pass  # the page went away, or the voice agent's stream ended: the session is over either way
+                pass  # the page went away, or Dispatch's stream ended: the session is over either way
 
         def _web_post(self, rest, raw, query, cookies):
             """POST /api/voice/web/<id>/audio (the page's microphone, with ?session=) or /control (its talk button and
-            listening): relayed to the voice agent, which checks the session (voice_control.py)."""
+            listening): relayed to Dispatch, which checks the session (voice_control.py)."""
             eid, _, action = rest.partition("/")
             if action == "audio":
                 status, result = voice_control.web_audio(eid, query.get("session", [""])[0], raw)
@@ -402,7 +402,7 @@ def make_handler(token: str):
             self._control()
 
         def _control(self):
-            """POST /api/voice/...: the voice agent controls. Any other POST is refused, as before."""
+            """POST /api/voice/...: the voice controls. Any other POST is refused, as before."""
             url = urlsplit(self.path)
             query = parse_qs(url.query, keep_blank_values=True)
             path = url.path
@@ -436,9 +436,9 @@ def make_handler(token: str):
                 action = rest[len("service/"):]
                 if action not in voice_control.ACTIONS:
                     return self._json(404, {"error": "not found"}, headers=cookies)
-                log.info("voice agent: %s requested from %s", action, self.client_address[0])
+                log.info("Dispatch: %s requested from %s", action, self.client_address[0])
                 result = voice_control.service_action(action)
-                log.info("voice agent: %s %s (%s)", action, "done" if result["ok"] else "failed", result["output"])
+                log.info("Dispatch: %s %s (%s)", action, "done" if result["ok"] else "failed", result["output"])
                 return self._json(200 if result["ok"] else 500, result, headers=cookies)
             if rest.startswith("endpoints/"):
                 eid = rest[len("endpoints/"):]
@@ -455,7 +455,7 @@ def make_handler(token: str):
 UNAUTHORISED = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dispatch</title><body style="font-family:-apple-system,sans-serif;padding:24px;line-height:1.4">
 <h2>Not authorised</h2><p>Open the link that includes <code>?token=</code> once on this device. It is printed by
-<code>make notes-url</code> in the voice-agent project.</p></body>"""
+<code>make notes-url</code> in the dispatch project.</p></body>"""
 
 
 

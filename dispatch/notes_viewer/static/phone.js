@@ -1,8 +1,8 @@
-/* The phone's microphone button, for the voice agent's endpoint "phone" (a web endpoint: voice_agent/browser.py).
+/* The phone's microphone button, for Dispatch's endpoint "phone" (a web endpoint: dispatch/browser.py).
  *
  * Hold the button to talk: what is said while it is held is sent when it is let go (the phrase is handled straight away).
  * Tap it to start continuous listening, which is the endpoint's wake phrases as on the Mac's endpoints; tap again to stop.
- * The page holds one session while it is open and in front: an event stream from the voice agent, through the notes
+ * The page holds one session while it is open and in front: an event stream from Dispatch, through the notes
  * viewer. The microphone is open only while the button is held or continuous listening is on. Replies and chimes come
  * back on the same stream and play here, and the phone's own microphone is not sent while they play (so it doesn't hear
  * them). Going to the background, or the stream ending, ends the session and so stops listening on both sides.
@@ -31,10 +31,10 @@
   let ctx = null; // the AudioContext: the microphone's graph and the replies' playback. Made by a press (iOS needs a tap)
   let workletReady = null; // the worklet module, loading
   let es = null; // the EventSource of the page's session
-  let sid = null; // the session id the voice agent made, or null
+  let sid = null; // the session id Dispatch made, or null
   let taken = false; // another page took the session over: this one waits for a tap
   let retry = null;
-  let continuous = false; // continuous listening is on (the voice agent says so)
+  let continuous = false; // continuous listening is on (Dispatch says so)
   let pipe = { state: 'off', reason: '' }; // the endpoint's voice state, as its pipeline reports it
   let pressing = false; // the button is down here
   let pressAt = 0;
@@ -125,7 +125,7 @@
     render();
   }
 
-  // The session is over: here, listening stops, and the voice agent ends the session when the stream closes.
+  // The session is over: here, listening stops, and Dispatch ends the session when the stream closes.
   function drop(why, again = true) {
     if (es) es.close();
     es = null;
@@ -371,7 +371,7 @@
   function release() {
     if (!pressing) return;
     pressing = false;
-    if (now() - pressAt < TAP_MS) { // a tap: toggles continuous listening (the voice agent decides which)
+    if (now() - pressAt < TAP_MS) { // a tap: toggles continuous listening (Dispatch decides which)
       tailUntil = now() + 1000; // the microphone keeps going until the change is known
       sendPending();
       control('up', { tap: true });

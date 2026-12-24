@@ -1,4 +1,4 @@
-"""The transcript history (voice_agent/transcripts.py): what each endpoint heard and what became of it.
+"""The transcript history (dispatch/transcripts.py): what each endpoint heard and what became of it.
 
 The store is tested on its own, with a fake clock and a temporary directory. The pipeline's records come from the same
 fake pipeline as test_wake_window (no models), and the API from test_endpoints' service. Run with `make test`.
@@ -14,10 +14,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from voice_agent import endpoints, transcripts  # noqa: E402
-from voice_agent.voice import pipeline  # noqa: E402
-from voice_agent.voice.dictation import Commands, wake_phrase  # noqa: E402
-from voice_agent.web import create_app  # noqa: E402
+from dispatch import endpoints, transcripts  # noqa: E402
+from dispatch.voice import pipeline  # noqa: E402
+from dispatch.voice.dictation import Commands, wake_phrase  # noqa: E402
+from dispatch.web import create_app  # noqa: E402
 from test_endpoints import api_service  # noqa: E402
 from test_wake_window import Speech, hear, make_vi  # noqa: E402
 
@@ -230,7 +230,7 @@ class Pipeline(unittest.TestCase):
         def broken(entry):
             raise OSError("disk full")
         self.vi.keep = broken
-        with self.assertLogs("voice_agent.pipeline", "ERROR"):
+        with self.assertLogs("dispatch.pipeline", "ERROR"):
             self.phrase("Computer list the pull requests")
         self.assertTrue(self.vi.listening)
 

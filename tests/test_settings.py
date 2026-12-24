@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from voice_agent.config import Config
-from voice_agent.service import Bus, Service
-from voice_agent.web import check_voice
+from dispatch.config import Config
+from dispatch.service import Bus, Service
+from dispatch.web import check_voice
 
 
 class CheckVoiceTest(unittest.TestCase):

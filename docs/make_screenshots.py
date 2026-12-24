@@ -71,7 +71,7 @@ def msg(role, text, ago):
 
 
 AGENTS = {"agents": [{
-    "event": "agent-transcript", "directory": f"{HOME}/notes", "name": "dial-notes-4f2a91",
+    "event": "agent-transcript", "directory": f"{HOME}/notes", "name": "dispatch-notes-4f2a91",
     "session": "6b1c2d3e-4f50-4a61-9b72-8c93d4e5f601", "reset": True, "messages": [
         msg("user", "add oat milk and coffee filters to the grocery list", 1500),
         msg("tool", "Read groceries.md", 1497),
@@ -86,7 +86,7 @@ AGENTS = {"agents": [{
         msg("assistant", "It drops to **64 °F at 10:30 pm** on weeknights and 11:30 pm on weekends, "
                          "and comes back up to 69 °F at 6:30 am.", 90),
     ]}]}
-SUBAGENTS = {"subagents": [{"event": "subagents", "directory": f"{HOME}/notes", "name": "dial-notes-4f2a91",
+SUBAGENTS = {"subagents": [{"event": "subagents", "directory": f"{HOME}/notes", "name": "dispatch-notes-4f2a91",
                             "subagents": [{"id": "a1", "description": "Compare flight prices to Lisbon",
                                            "type": "general-purpose", "background": False, "status": "completed",
                                            "started": iso(NOW - 2400), "ended": iso(NOW - 2280), "doing": "",
@@ -165,14 +165,14 @@ def stamp(ago):
 
 
 LOG = {"lines": [
-    f"{stamp(98)} INFO    voice_agent.pipeline: wake 'Computer' as 'agent:~/notes' on kitchen, 4.9 s of speech",
-    f"{stamp(95)} INFO    voice_agent.pipeline: auto-submit to agent:~/notes (kitchen)",
-    f"{stamp(91)} INFO    voice_agent.tts: job 41 queued on kitchen: 112 chars",
-    f"{stamp(90)} INFO    voice_agent.audio: output stream open on 'EMEET OfficeCore M0 Plus'",
-    f"{stamp(84)} INFO    voice_agent.tts: job 41 finished: 6.12 s audio, 1.04 s to first sound",
-    f"{stamp(78)} INFO    voice_agent.audio: output closed on 'EMEET OfficeCore M0 Plus' (idle)",
-    f"{stamp(40)} INFO    voice_agent.browser: phone: session opened",
-    f"{stamp(12)} INFO    voice_agent.status: 18 ok, 0 warn, 0 down",
+    f"{stamp(98)} INFO    dispatch.pipeline: wake 'Computer' as 'agent:~/notes' on kitchen, 4.9 s of speech",
+    f"{stamp(95)} INFO    dispatch.pipeline: auto-submit to agent:~/notes (kitchen)",
+    f"{stamp(91)} INFO    dispatch.tts: job 41 queued on kitchen: 112 chars",
+    f"{stamp(90)} INFO    dispatch.audio: output stream open on 'EMEET OfficeCore M0 Plus'",
+    f"{stamp(84)} INFO    dispatch.tts: job 41 finished: 6.12 s audio, 1.04 s to first sound",
+    f"{stamp(78)} INFO    dispatch.audio: output closed on 'EMEET OfficeCore M0 Plus' (idle)",
+    f"{stamp(40)} INFO    dispatch.browser: phone: session opened",
+    f"{stamp(12)} INFO    dispatch.status: 18 ok, 0 warn, 0 down",
 ]}
 
 
@@ -208,13 +208,13 @@ class Voice(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/":
-            body = (REPO / "voice_agent/ui.html").read_bytes()
+            body = (REPO / "dispatch/ui.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(body)
         elif path.startswith("/static/"):
-            f = REPO / "voice_agent/static" / path[len("/static/"):]
+            f = REPO / "dispatch/static" / path[len("/static/"):]
             ctype = {".css": "text/css", ".js": "text/javascript"}.get(f.suffix, "application/octet-stream")
             self.send_response(200)
             self.send_header("Content-Type", ctype)
@@ -352,7 +352,7 @@ def main():
     env = dict(os.environ, NOTES_VIEWER_ROOT=str(root), NOTES_VIEWER_PROJECTS=str(projects),
                NOTES_VIEWER_HOUSE_PROJECTS=str(house), NOTES_VIEWER_TOKEN_FILE=str(WORK / "token"),
                NOTES_VIEWER_VOICE_URL=f"http://127.0.0.1:{VOICE_PORT}")
-    notes = subprocess.Popen([str(REPO / ".venv/bin/python"), "-m", "voice_agent.notes_viewer",
+    notes = subprocess.Popen([str(REPO / ".venv/bin/python"), "-m", "dispatch.notes_viewer",
                               "--host", "127.0.0.1", "--port", str(NOTES_PORT)], cwd=REPO, env=env)
     try:
         wait_port(VOICE_PORT)

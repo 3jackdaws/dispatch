@@ -5,7 +5,7 @@
  *   #/agent/<session id>   one session's prompts and replies, refreshed while open
  *   #/house                the house agent's sessions (the requests to control the house), read-only, like #/agent
  *   #/house/<session id>   one of them
- *   #/voice                the voice agent: its service (start, stop, restart) and each endpoint's mute and devices
+ *   #/voice                Dispatch: its service (start, stop, restart) and each endpoint's mute and devices
  */
 (() => {
   'use strict';
@@ -483,7 +483,7 @@
     pollTimer = setInterval(() => refresh(false), POLL_MS);
   }
 
-  // ---- voice: the voice agent's service, and each audio endpoint's mute and devices -----------------------
+  // ---- voice: Dispatch's service, and each audio endpoint's mute and devices -----------------------
 
   const VOICE_POLL_MS = 5000;
   const SYSTEM_DEFAULT = 'System default';

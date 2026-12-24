@@ -6,9 +6,9 @@ wake phrase runs anything (endpoints.py).
 
 Environment (for tests; the LaunchAgent sets none of these):
   KOKORO_MUTE=1                 TTS plays nothing (simulated timing, no output device opened)
-  VOICE_AGENT_NO_VOICE=1        don't load voice input (TTS only)
-  VOICE_AGENT_INPUT_FILE=path   voice input reads this 16 kHz WAV at real-time pace instead of the microphone
-  VOICE_AGENT_HOST / VOICE_AGENT_PORT (default 127.0.0.1:8881)
+  DISPATCH_NO_VOICE=1        don't load voice input (TTS only)
+  DISPATCH_INPUT_FILE=path   voice input reads this 16 kHz WAV at real-time pace instead of the microphone
+  DISPATCH_HOST / DISPATCH_PORT (default 127.0.0.1:8881)
 """
 import asyncio
 import json
@@ -83,7 +83,7 @@ class Service:
         self.voice_state = {"state": "loading", "reason": "starting"}  # what the pages show: one state for all endpoints
         self.agent_targets = AgentRegistry()  # the agent sessions, shared by every endpoint
         self.history = transcripts.History()  # what each endpoint heard, and what became of it (the Transcripts tab)
-        self.audio = AudioEngine(self.config, self._emit_audio, input_file=os.environ.get("VOICE_AGENT_INPUT_FILE"))
+        self.audio = AudioEngine(self.config, self._emit_audio, input_file=os.environ.get("DISPATCH_INPUT_FILE"))
         self.tts = TTS(self.config, self.audio, mute=os.environ.get("KOKORO_MUTE") == "1")
         self.browsers = {}  # web endpoint id -> browser.Browser: its phone page's session, talk button and listening
         self.asked = None  # (endpoint id, time.monotonic()) of the last prompt sent to an agent: its replies go there
@@ -91,7 +91,7 @@ class Service:
         self.audio.web_sink = self.web_sink  # a web endpoint's chimes, and the TTS sink for its speech
         self.tts.web_sink = self.web_sink
         self.tts.start()
-        self.no_voice = os.environ.get("VOICE_AGENT_NO_VOICE") == "1"
+        self.no_voice = os.environ.get("DISPATCH_NO_VOICE") == "1"
         self.pending = []  # voice commands that arrived before the models were loaded
         self.transcripts = {}  # agent directory -> agent.Transcript
         self.agents = {}  # agent directory -> its last agent-transcript event, with all the messages kept

@@ -26,7 +26,7 @@ RANK = {OK: 0, WARN: 1, DOWN: 2}
 GROUPS = ["Launch agents", "Service", "Notes viewer", "House agent", "Home Assistant", "Logs"]
 CACHE_SEC = 5.0  # the result is reused this long (a few tabs or a reload don't run the checks again)
 WAIT_SEC = 6.0  # a check still running after this is reported as not answering
-PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # ~/ai/voice-agent
+PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # ~/ai/dispatch
 LAUNCHD_DIR = os.path.join(PROJECT, "launchd")
 NOTES_LOCAL = os.environ.get("NOTES_VIEWER_STATUS_URL", "http://127.0.0.1:8890/healthz")
 NOTES_PUBLIC = "https://notes.isogen.net/"  # HEAD only, no token: the status code says it is reachable
@@ -50,7 +50,7 @@ def ago(seconds):
 
 # -- launch agents ---------------------------------------------------------------------------------------------------
 
-LAUNCH_LABELS = ("local.voice-agent", "local.voice-agent-ui", "local.notes-viewer")  # the jobs this project ships
+LAUNCH_LABELS = ("local.dispatch", "local.dispatch-ui", "local.dispatch-notes")  # the jobs this project ships
 
 
 def launch_jobs():
@@ -94,7 +94,7 @@ def service_checks(svc, now=None):
     out = [item("Service", "Version", OK, f"version {__version__}, up {ago(now - svc.started)}")]
     if svc.models is None:
         if svc.no_voice:
-            out.append(item("Service", "Voice input", WARN, "not loaded (VOICE_AGENT_NO_VOICE)"))
+            out.append(item("Service", "Voice input", WARN, "not loaded (DISPATCH_NO_VOICE)"))
         else:
             reason = (svc.loader or {}).get("reason") or "starting"
             out.append(item("Service", "Speech models", WARN, f"loading: {reason}"))

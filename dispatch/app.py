@@ -1,5 +1,5 @@
-"""Entry point: python -m voice_agent, and the app's service (Voice Agent --service). Logs to ~/Library/Logs/voice-agent.log
-(VOICE_AGENT_LOG overrides); serves the API and UI on 127.0.0.1:8881."""
+"""Entry point: python -m dispatch, and the app's service (Dispatch --service). Logs to ~/Library/Logs/dispatch.log
+(DISPATCH_LOG overrides); serves the API and UI on 127.0.0.1:8881."""
 import os
 import sys
 import time
@@ -22,13 +22,13 @@ def main():
     from .config import Config
     from .log import get
     log = get("app")
-    host = os.environ.get("VOICE_AGENT_HOST", "127.0.0.1")
-    port = int(os.environ.get("VOICE_AGENT_PORT", "8881"))
+    host = os.environ.get("DISPATCH_HOST", "127.0.0.1")
+    port = int(os.environ.get("DISPATCH_PORT", "8881"))
     base = f"http://{host}:{port}"
     if _answering(base):
-        log.info("voice-agent is already running on %s; this copy exits", base)
+        log.info("dispatch is already running on %s; this copy exits", base)
         return  # a clean exit: launchd doesn't start a job again after one
-    log.info("voice-agent %s starting on %s (pid %d, python %s)", __version__, base, os.getpid(), sys.version.split()[0])
+    log.info("dispatch %s starting on %s (pid %d, python %s)", __version__, base, os.getpid(), sys.version.split()[0])
     try:
         import uvicorn
         from .service import Service

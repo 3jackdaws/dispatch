@@ -15,12 +15,12 @@ from unittest import mock
 import numpy as np
 from fastapi.testclient import TestClient
 
-from voice_agent import audio, browser, endpoints
-from voice_agent.audio import WebMic
-from voice_agent.browser import WebSink
-from voice_agent.voice import pipeline
-from voice_agent.voice.dictation import Commands, wake_phrase
-from voice_agent.web import create_app
+from dispatch import audio, browser, endpoints
+from dispatch.audio import WebMic
+from dispatch.browser import WebSink
+from dispatch.voice import pipeline
+from dispatch.voice.dictation import Commands, wake_phrase
+from dispatch.web import create_app
 
 from test_endpoints import api_service
 from test_wake_window import BLOCK, Speech, hear, make_vi
@@ -295,7 +295,7 @@ class WebEndpointApi(unittest.TestCase):
 
 
 class RelayAuth(unittest.TestCase):
-    """The notes viewer's relay of a phone's page: nothing reaches the voice agent without the token (or the header)."""
+    """The notes viewer's relay of a phone's page: nothing reaches Dispatch without the token (or the header)."""
 
     TOKEN = "t" * 32
 
@@ -304,7 +304,7 @@ class RelayAuth(unittest.TestCase):
         # imported here, not at the top: the notes viewer reads its folders from the environment when it is imported,
         # and test_notes_viewer sets that up when it loads (discover imports every test module before running any)
         global server, voice_control
-        from voice_agent.notes_viewer import server, voice_control
+        from dispatch.notes_viewer import server, voice_control
         cls.httpd = server.build("127.0.0.1", 0, cls.TOKEN)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
@@ -329,9 +329,9 @@ class RelayAuth(unittest.TestCase):
         return res.status, data
 
     def test_the_page_routes_need_the_token(self):
-        with mock.patch.object(voice_control, "web_open", side_effect=AssertionError("reached the voice agent")):
+        with mock.patch.object(voice_control, "web_open", side_effect=AssertionError("reached Dispatch")):
             self.assertEqual(self.call("GET", "/api/voice/web/phone/events", cookie=False)[0], 401)
-        with mock.patch.object(voice_control, "web_audio", side_effect=AssertionError("reached the voice agent")):
+        with mock.patch.object(voice_control, "web_audio", side_effect=AssertionError("reached Dispatch")):
             self.assertEqual(self.call("POST", f"/api/voice/web/phone/audio?session={SESSION_OK}", b"\0\0", cookie=False)[0], 401)
             self.assertEqual(self.call("POST", f"/api/voice/web/phone/audio?session={SESSION_OK}", b"\0\0", header=False)[0], 403)
 
@@ -341,8 +341,8 @@ class RelayAuth(unittest.TestCase):
         self.assertEqual(status, 200)
         relay.assert_called_once_with("phone", SESSION_OK, b"\0\0")
 
-    def test_audio_over_the_limit_is_refused_before_the_voice_agent(self):
-        with mock.patch.object(voice_control, "web_audio", side_effect=AssertionError("reached the voice agent")):
+    def test_audio_over_the_limit_is_refused_before_it_reaches_dispatch(self):
+        with mock.patch.object(voice_control, "web_audio", side_effect=AssertionError("reached Dispatch")):
             status, _ = self.call("POST", f"/api/voice/web/phone/audio?session={SESSION_OK}", b"\0" * (server.WEB_AUDIO_LIMIT + 2))
         self.assertEqual(status, 413)
 

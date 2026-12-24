@@ -15,12 +15,12 @@ from unittest import mock
 import numpy as np
 from fastapi.testclient import TestClient
 
-from voice_agent import audio, devices, endpoints, home
-from voice_agent.config import SPEAKERPHONE, Config, migrate
-from voice_agent.service import Bus, Service
-from voice_agent.voice import pipeline
-from voice_agent.voice.dictation import Commands, wake_phrase
-from voice_agent.web import create_app
+from dispatch import audio, devices, endpoints, home
+from dispatch.config import SPEAKERPHONE, Config, migrate
+from dispatch.service import Bus, Service
+from dispatch.voice import pipeline
+from dispatch.voice.dictation import Commands, wake_phrase
+from dispatch.web import create_app
 
 from test_wake_window import Speech, hear, make_vi, states
 
@@ -123,7 +123,7 @@ class PipelineEnforcement(unittest.TestCase):
 
     def test_refused_wake_phrase_runs_nothing_and_is_said_once(self):
         vi = self.vi({"home"})
-        with self.assertLogs("voice_agent.pipeline", "WARNING") as logs:
+        with self.assertLogs("dispatch.pipeline", "WARNING") as logs:
             hear(vi, Speech.blocks("Computer list the pull requests") + Speech.silence())
         self.assertFalse(vi.listening)
         self.assertEqual(vi.target.text, "")

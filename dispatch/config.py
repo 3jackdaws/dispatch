@@ -1,4 +1,4 @@
-"""The service's settings (~/.config/voice-agent/config.json): audio endpoints, TTS defaults, voice input settings.
+"""The service's settings (~/.config/dispatch/config.json): audio endpoints, TTS defaults, voice input settings.
 
 Devices are stored by name, never by index, and resolved again every time a stream opens. "System default" is an
 explicit choice, not a fallback. An endpoint is a microphone and a speaker with the permissions it has (endpoints.py).
@@ -12,7 +12,7 @@ import threading
 
 from . import endpoints
 
-PATH = os.environ.get("VOICE_AGENT_CONFIG") or os.path.expanduser("~/.config/voice-agent/config.json")
+PATH = os.environ.get("DISPATCH_CONFIG") or os.path.expanduser("~/.config/dispatch/config.json")
 SPEAKERPHONE = "EMEET OfficeCore M0 Plus"
 
 DEFAULTS = {

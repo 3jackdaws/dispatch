@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-CACHE = os.path.expanduser("~/Library/Caches/ulanzi-dial/voice-load.json")
+CACHE = os.path.expanduser("~/Library/Caches/com.ian.dispatch/voice-load.json")
 
 # (key, label, seconds it usually takes): measured on an M3 Ultra
 STAGES = [

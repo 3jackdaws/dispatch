@@ -109,7 +109,7 @@ def check_voice(voice):
 
 
 def create_app(svc):
-    app = FastAPI(title="voice-agent", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="dispatch", docs_url=None, redoc_url=None, openapi_url=None)
 
     async def _tts_ready():
         """None once the Kokoro model is loaded; otherwise the 503 response to send (it failed to load)."""
@@ -193,7 +193,7 @@ def create_app(svc):
         loop.call_later(0.5, lambda: os._exit(75))  # launchd (KeepAlive: SuccessfulExit=false) starts it again
         return {"ok": True, "restarting": True}
 
-    if os.environ.get("VOICE_AGENT_DEBUG") == "1":  # off in the LaunchAgent: a test instance only
+    if os.environ.get("DISPATCH_DEBUG") == "1":  # off in the LaunchAgent: a test instance only
         @app.post("/v1/debug/event")
         async def debug_event(request: Request):
             """Publish a fake event on the bus, e.g. the voice events of a dictation, so the HUD can be tested without

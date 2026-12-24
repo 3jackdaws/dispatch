@@ -11,8 +11,8 @@ import urllib.error
 from types import SimpleNamespace
 from unittest import mock
 
-from voice_agent import status
-from voice_agent.status import DOWN, OK, WARN
+from dispatch import status
+from dispatch.status import DOWN, OK, WARN
 
 
 class Result:
@@ -20,7 +20,7 @@ class Result:
         self.returncode, self.stdout = returncode, stdout
 
 
-LOADED = """gui/501/local.voice-agent = {
+LOADED = """gui/501/local.dispatch = {
 	state = running
 	pid = 4593
 	last exit code = (never exited)
@@ -29,7 +29,7 @@ LOADED = """gui/501/local.voice-agent = {
 
 class LaunchJobs(unittest.TestCase):
     def check(self, stdout, returncode=0):
-        return status.launchd_check("local.voice-agent", run=lambda *a, **k: Result(returncode, stdout))
+        return status.launchd_check("local.dispatch", run=lambda *a, **k: Result(returncode, stdout))
 
     def test_a_running_job_is_ok_with_its_pid(self):
         it = self.check(LOADED)
@@ -184,14 +184,14 @@ class Log(unittest.TestCase):
         fresh = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 60))
         old = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 7200))
         lines = [
-            f"{old} ERROR   voice_agent.x: ancient",
-            f"{fresh} INFO    voice_agent.x: fine",
-            f"{fresh} WARNING voice_agent.audio: input reconnecting: Mic disconnected",
-            f"{fresh} ERROR   voice_agent.tts: job failed",
-            f"{fresh} ERROR   voice_agent.web: boom",
+            f"{old} ERROR   dispatch.x: ancient",
+            f"{fresh} INFO    dispatch.x: fine",
+            f"{fresh} WARNING dispatch.audio: input reconnecting: Mic disconnected",
+            f"{fresh} ERROR   dispatch.tts: job failed",
+            f"{fresh} ERROR   dispatch.web: boom",
         ]
         with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "voice-agent.log")
+            path = os.path.join(d, "dispatch.log")
             with open(path, "w") as f:
                 f.write("\n".join(lines) + "\n")
             it = status.log_check(path, now=now)

@@ -3,20 +3,20 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>local.voice-agent-ui</string>
-	<!-- The UI of the app: menu bar item, HUD and web UI window. The same executable as local.voice-agent, without --service.
+	<string>local.dispatch-ui</string>
+	<!-- The UI of the app: menu bar item, HUD and web UI window. The same executable as local.dispatch, without --service.
 	     Built and installed by `make app`. -->
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/ian/Applications/Voice Agent.app/Contents/MacOS/Voice Agent</string>
+		<string>/Users/ian/Applications/Dispatch.app/Contents/MacOS/Dispatch</string>
 	</array>
 	<!-- Login Items shows this as the app, not as a background item of an unknown program. -->
 	<key>AssociatedBundleIdentifiers</key>
 	<array>
-		<string>com.ian.voice-agent</string>
+		<string>com.ian.dispatch</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>/Users/ian/ai/voice-agent</string>
+	<string>/Users/ian/ai/dispatch</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PYTHONUNBUFFERED</key>
@@ -39,10 +39,10 @@
 	<integer>5</integer>
 	<key>ProcessType</key>
 	<string>Interactive</string>
-	<!-- The UI's own log is ~/Library/Logs/voice-agent-ui.log. This file catches crash output. -->
+	<!-- The UI's own log is ~/Library/Logs/dispatch-ui.log. This file catches crash output. -->
 	<key>StandardOutPath</key>
-	<string>/Users/ian/Library/Logs/voice-agent-ui.stderr.log</string>
+	<string>/Users/ian/Library/Logs/dispatch-ui.stderr.log</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/ian/Library/Logs/voice-agent-ui.stderr.log</string>
+	<string>/Users/ian/Library/Logs/dispatch-ui.stderr.log</string>
 </dict>
 </plist>

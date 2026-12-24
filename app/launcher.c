@@ -1,11 +1,11 @@
 /*
- * Voice Agent host. The bundle's own executable (Contents/MacOS/Voice Agent) loads the
+ * Dispatch host. The bundle's own executable (Contents/MacOS/Dispatch) loads the
  * Python runtime from Contents/lib and runs the app's entry script inside this process,
  * so macOS (Activity Monitor, Login Items, TCC prompts) sees the app, not "python".
  *
  * The same executable runs both processes of the app, with different arguments:
- *   "Voice Agent"            the UI (menu bar, HUD, web UI window), started by local.voice-agent-ui
- *   "Voice Agent" --service  the service (speech, TTS, HTTP on 127.0.0.1:8881), started by local.voice-agent
+ *   "Dispatch"            the UI (menu bar, HUD, web UI window), started by local.dispatch-ui
+ *   "Dispatch" --service  the service (speech, TTS, HTTP on 127.0.0.1:8881), started by local.dispatch
  * Every argument after the executable is passed to the entry script as sys.argv[1:].
  */
 #include <dlfcn.h>
@@ -22,14 +22,14 @@ int main(int argc, char **argv) {
     char exe[PATH_MAX];
     uint32_t size = sizeof(exe);
     if (_NSGetExecutablePath(exe, &size) != 0) {
-        fprintf(stderr, "voice-agent: executable path too long\n");
+        fprintf(stderr, "dispatch: executable path too long\n");
         return 70;
     }
     char real[PATH_MAX];
     if (!realpath(exe, real)) {
         strncpy(real, exe, sizeof(real) - 1);
     }
-    /* real = .../Contents/MacOS/Voice Agent; contents = .../Contents */
+    /* real = .../Contents/MacOS/Dispatch; contents = .../Contents */
     char contents[PATH_MAX];
     strncpy(contents, real, sizeof(contents) - 1);
     contents[sizeof(contents) - 1] = 0;
@@ -42,17 +42,17 @@ int main(int argc, char **argv) {
     snprintf(lib, sizeof(lib), "%s/lib/libpython3.12.dylib", contents);
     void *h = dlopen(lib, RTLD_NOW | RTLD_GLOBAL);
     if (!h) {
-        fprintf(stderr, "voice-agent: cannot load %s: %s\n", lib, dlerror());
+        fprintf(stderr, "dispatch: cannot load %s: %s\n", lib, dlerror());
         return 71;
     }
     py_bytes_main_t py_main = (py_bytes_main_t)dlsym(h, "Py_BytesMain");
     if (!py_main) {
-        fprintf(stderr, "voice-agent: Py_BytesMain not found: %s\n", dlerror());
+        fprintf(stderr, "dispatch: Py_BytesMain not found: %s\n", dlerror());
         return 72;
     }
 
     char entry[PATH_MAX];
-    snprintf(entry, sizeof(entry), "%s/Resources/voice-agent/entry.py", contents);
+    snprintf(entry, sizeof(entry), "%s/Resources/dispatch/entry.py", contents);
 
     /* Python finds its prefix (Contents/lib/python3.12) from argv[0], so argv[0] is the bundle executable. */
     int n = argc + 1;  /* [real, entry, the arguments after this executable] */

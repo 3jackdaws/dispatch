@@ -1,10 +1,10 @@
-"""Voice Agent.app: one executable, two processes (launchd/local.voice-agent-ui.plist and local.voice-agent.plist).
+"""Dispatch.app: one executable, two processes (launchd/local.dispatch-ui.plist and local.dispatch.plist).
 
-  "Voice Agent"            the UI: the menu bar item (menubar.py, with the HUD) and the web UI window. It loads no speech
+  "Dispatch"            the UI: the menu bar item (menubar.py, with the HUD) and the web UI window. It loads no speech
                            models and only reads the service's HTTP API, so the service's load can't stall it.
-  "Voice Agent" --service  the service: speech models, TTS, voice input and the HTTP API on 127.0.0.1:8881 (app.py).
+  "Dispatch" --service  the service: speech models, TTS, voice input and the HTTP API on 127.0.0.1:8881 (app.py).
 
-Both run from this executable, so Activity Monitor and the privacy prompts show "Voice Agent", and the microphone and
+Both run from this executable, so Activity Monitor and the privacy prompts show "Dispatch", and the microphone and
 Accessibility grants are the app's. launchd starts each at login (KeepAlive with SuccessfulExit=false): a crash, or the
 service's restart (exit 75), starts it again. Quit (the UI's menu) unloads both jobs, so they stay quit until the next
 login. A second UI (a launch from Finder, for instance) finds the lock held, signals the running UI to show its window,
@@ -28,11 +28,11 @@ from WebKit import WKWebView, WKWebViewConfiguration
 from . import __version__, log as logmod
 from menubar import BASE, Menu
 
-SERVICE_LABEL = "local.voice-agent"
-UI_LABEL = "local.voice-agent-ui"
+SERVICE_LABEL = "local.dispatch"
+UI_LABEL = "local.dispatch-ui"
 WINDOW_SIZE = (1100, 760)
-UI_LOG = os.environ.get("VOICE_AGENT_UI_LOG") or os.path.expanduser("~/Library/Logs/voice-agent-ui.log")
-UI_LOCK = os.environ.get("VOICE_AGENT_UI_LOCK") or os.path.expanduser("~/Library/Caches/com.ian.voice-agent/ui.lock")
+UI_LOG = os.environ.get("DISPATCH_UI_LOG") or os.path.expanduser("~/Library/Logs/dispatch-ui.log")
+UI_LOCK = os.environ.get("DISPATCH_UI_LOCK") or os.path.expanduser("~/Library/Caches/com.ian.dispatch/ui.lock")
 
 
 class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate")]):
@@ -148,7 +148,7 @@ def ui_main():
         log.info("the UI is already running (pid %s); this copy exits", pid)
         return
 
-    log.info("voice-agent UI %s starting (pid %d, launched by %s), service at %s", __version__, os.getpid(),
+    log.info("dispatch UI %s starting (pid %d, launched by %s), service at %s", __version__, os.getpid(),
              "launchd" if launched_by_launchd else "the user", BASE)
     _window = AppWindow(BASE, log)
     # The running UI's window, on a second launch. Python runs the handler between the run loop's timer ticks.
@@ -157,7 +157,7 @@ def ui_main():
 
 
 def main():
-    """`Voice Agent` runs the UI; `Voice Agent --service` runs the service (the speech models and the HTTP API)."""
+    """`Dispatch` runs the UI; `Dispatch --service` runs the service (the speech models and the HTTP API)."""
     if "--service" in sys.argv[1:]:
         from .app import main as service_main
         service_main()

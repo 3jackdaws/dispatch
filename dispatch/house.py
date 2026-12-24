@@ -26,7 +26,7 @@ import uuid
 from . import house_guard
 from .voice import agent
 
-HOUSE_DIR = os.path.expanduser(os.environ.get("VOICE_AGENT_HOUSE_DIR") or "~/.dispatch/house")
+HOUSE_DIR = os.path.expanduser(os.environ.get("DISPATCH_HOUSE_DIR") or "~/.dispatch/house")
 CLAUDE_JSON = os.path.expanduser("~/.claude.json")  # where Claude Code keeps its MCP servers (the home-assistant entry)
 SERVER = "home-assistant"
 ALLOWED = f"mcp__{SERVER}__*"

@@ -1,6 +1,6 @@
 import unittest
 
-from voice_agent.tts import blend
+from dispatch.tts import blend
 
 
 class Blend(unittest.TestCase):

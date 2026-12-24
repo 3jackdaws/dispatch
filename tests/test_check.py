@@ -1,4 +1,4 @@
-"""Parakeet's second opinion on each phrase (voice_agent/check.py, voice/parakeet.py): the agreement with Canary-Qwen,
+"""Parakeet's second opinion on each phrase (dispatch/check.py, voice/parakeet.py): the agreement with Canary-Qwen,
 the word diff, the check's storage, and that sending a phrase doesn't wait for it. Parakeet is a fake here: nothing is
 loaded. Run with `make test`.
 """
@@ -12,8 +12,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from voice_agent import check, transcripts  # noqa: E402
-from voice_agent.voice.parakeet import Checker  # noqa: E402
+from dispatch import check, transcripts  # noqa: E402
+from dispatch.voice.parakeet import Checker  # noqa: E402
 from test_wake_window import Speech, hear, make_vi  # noqa: E402
 
 
@@ -205,7 +205,7 @@ class CheckerWorker(unittest.TestCase):
                 raise RuntimeError("out of memory")
         done = threading.Event()
         got = []
-        with self.assertLogs("voice_agent.parakeet", "ERROR"):
+        with self.assertLogs("dispatch.parakeet", "ERROR"):
             Checker(Broken).submit([0.0], "x", lambda c: (got.append(c), done.set()))
             self.assertTrue(done.wait(5))
         self.assertEqual(got, [{"error": "out of memory"}])

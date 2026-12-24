@@ -19,10 +19,10 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from voice_agent import house, house_guard, service  # noqa: E402
-from voice_agent.config import Config  # noqa: E402
-from voice_agent.voice import agent  # noqa: E402
-from voice_agent.voice.targets import HomeTarget  # noqa: E402
+from dispatch import house, house_guard, service  # noqa: E402
+from dispatch.config import Config  # noqa: E402
+from dispatch.voice import agent  # noqa: E402
+from dispatch.voice.targets import HomeTarget  # noqa: E402
 
 NAME = "mcp__home-assistant__HassTurnOn"
 GUARD_PATH = os.path.abspath(house_guard.__file__)

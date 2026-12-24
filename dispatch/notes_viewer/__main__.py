@@ -1,4 +1,4 @@
-"""Run the notes viewer: python -m voice_agent.notes_viewer [--host 0.0.0.0] [--port 8890]."""
+"""Run the notes viewer: python -m dispatch.notes_viewer [--host 0.0.0.0] [--port 8890]."""
 import argparse
 import logging
 import os
