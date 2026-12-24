@@ -23,6 +23,12 @@
   section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; min-width:0; }
   section h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; font-weight:600; }
   section h3 { font-size:13px; margin:0 0 8px; font-weight:600; }
+  details.fold > summary { cursor:pointer; list-style:none; display:flex; align-items:center; gap:6px; }
+  details.fold > summary::-webkit-details-marker { display:none; }
+  details.fold > summary::before { content:"\25B8"; color:var(--muted); font-size:11px; transition:transform .15s; }
+  details.fold[open] > summary::before { transform:rotate(90deg); }
+  details.fold > summary h2 { margin:0; }
+  details.fold[open] > summary { margin-bottom:10px; }
   .kv { display:grid; grid-template-columns: 110px 1fr; gap:4px 10px; margin:0 0 8px; }
   .kv div:nth-child(odd) { color:var(--muted); }
   .wide { grid-column: 1 / -1; }
@@ -296,13 +302,20 @@
   </section>
 
   <section class="wide" data-tab="activity">
-    <h2>Recent events</h2>
-    <pre id="events"></pre>
+    <h2>Schedule</h2>
+    <div class="msg">Timers, alarms and requests set for later, each on the endpoint it was set from. Set them by voice ("set a timer for ten minutes") or with <code>dispatch schedule add</code>.</div>
+    <ol id="schedule" class="schedule-list"></ol>
+    <div id="scheduleMsg" class="msg"></div>
   </section>
 
   <section class="wide" data-tab="activity">
-    <h2>Log (last lines)</h2>
-    <pre id="log"></pre>
+    <details class="fold" data-fold="events"><summary><h2>Recent events</h2></summary>
+    <pre id="events"></pre></details>
+  </section>
+
+  <section class="wide" data-tab="activity">
+    <details class="fold" data-fold="log"><summary><h2>Log (last lines)</h2></summary>
+    <pre id="log"></pre></details>
   </section>
 
   <section class="wide" data-tab="status">
@@ -331,6 +344,7 @@ let voiceEv = null, transcript = null; // the last voice event, and what's being
 // until the agent's transcript has the message itself
 let dictating = null;
 const agents = {}; // directory -> {directory, name, session, messages}
+let scheduled = [], scheduleEvents = []; // the schedule, and what happened to its entries (GET /v1/schedule)
 const subagents = {}; // directory -> {directory, name, subagents: [{description, type, status, started, ended, doing, ...}]}
 let agentDir = null;
 
@@ -747,15 +761,18 @@ function renderAgent() {
   $("agentWhere").replaceChildren(dirs.length < 2 ? agentDir + "  " : "",
     t ? el("code", { title: "Run this in a terminal to watch or take over; ctrl-a d leaves it running" }, `screen -r ${t.name}`) : "");
   const msgs = t ? t.messages : [], last = msgs[msgs.length - 1];
-  const working = last && (last.role === "user" || last.role === "tool");
+  // busy: the transcript's own turn start and end (agent.Transcript); without it, guessed from the last message
+  const working = t && t.busy != null ? t.busy : last && (last.role === "user" || last.role === "tool");
   $("agentStatus").textContent = !t || !t.session ? "no session yet" : working ? "working…" : "waiting";
   $("agentStatus").className = "pill" + (working ? " bad" : t && t.session ? " ok" : "");
   const log = $("agentLog");
-  const key = `${agentDir}:${t && t.session}:${msgs.length}`;
+  const cards = scheduleEvents.filter(e => !e.directory || sameDir(e.directory, agentDir));
+  const key = `${agentDir}:${t && t.session}:${msgs.length}:${cards.length}:${scheduled.map(e => e.id)}`;
   if (log.dataset.key === key) return renderLive();
   log.dataset.key = key;
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-  log.replaceChildren(...(msgs.length ? msgs.map(window.chat.item)
+  const active = new Set(scheduled.map(e => e.id));
+  log.replaceChildren(...(msgs.length || cards.length ? window.chat.conversation(msgs, cards, { active, onCancel: cancelSchedule })
     : [el("li", { className: "empty" }, "Nothing yet: say the agent’s wake phrase, a request, then the submit word.")]));
   if (atBottom || log.dataset.session !== String(t && t.session)) log.scrollTop = log.scrollHeight;
   log.dataset.session = String(t && t.session);
@@ -813,28 +830,12 @@ async function loadAgents() {
   renderAgent();
 }
 
-// The sub-agents panel: the running ones, then the finished ones; elapsed time is counted from when each started
-function elapsed(ms) {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
-  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-}
-function subagentItem(s) {
-  const running = s.status === "running";
-  const start = Date.parse(s.started), took = isNaN(start) ? "" : elapsed((s.ended ? Date.parse(s.ended) : Date.now()) - start);
-  const when = isNaN(start) ? "" : " · " + new Date(start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return el("li", { className: running ? "" : "finished", title: s.description || "" },
-    el("div", { className: "top" }, el("span", { className: "dot " + (running ? "warn" : s.status === "completed" ? "ok" : "bad") }),
-      el("span", {}, s.description || "(no description)")),
-    el("div", { className: "meta" }, `${s.type}${when} · ${running ? "running " + took : s.status + " after " + took}`),
-    el("div", { className: "doing" }, running ? (s.doing || "starting…") : s.doing || ""));
-}
+// The sub-agents panel: the running ones, then the finished ones (chat.subagent, as on the HUD)
 function renderSubagents() {
   const s = agentDir && Object.values(subagents).find(x => sameDir(x.directory, agentDir));
   const runs = s ? s.subagents : [], running = runs.filter(r => r.status === "running").length;
   $("subCount").textContent = running ? `${running} running` : runs.length ? "none running" : "";
-  $("subList").replaceChildren(...(runs.length ? runs.map(subagentItem)
+  $("subList").replaceChildren(...(runs.length ? runs.map(window.chat.subagent)
     : [el("li", { className: "empty" }, "None yet: the sub-agents Claude Code starts in this session show here.")]));
 }
 
@@ -888,6 +889,7 @@ function startEvents() {
     if (e.event === "agent-transcript") { onAgentTranscript(e); return; }
     if (e.event === "subagents") { onSubagents(e); return; }
     if (e.event === "history") { trChanged(); return; }
+    if (e.channel === "schedule") { addEvent(`${t} schedule ${e.event}: ${e.text || ""}`); onScheduleEvent(e); return; }
     if (e.event === "transcript") {
       transcript = e; if (status) renderVoice();
       if (e.text || e.partial) addEvent(`${t} transcript: ${e.text || ""} ${e.partial ? "... " + e.partial : ""}`);
@@ -907,10 +909,21 @@ function startEvents() {
   es.onerror = () => {}; // EventSource reconnects by itself
 }
 
+// Activity tab: "Recent events" and the log fold away (closed by default, remembered per browser). They keep filling
+// while closed; opening one scrolls it to the latest lines.
+document.querySelectorAll("details.fold").forEach(d => {
+  const key = "fold." + d.dataset.fold;
+  try { d.open = localStorage.getItem(key) === "open"; } catch (e) {}
+  d.addEventListener("toggle", () => {
+    try { localStorage.setItem(key, d.open ? "open" : "closed"); } catch (e) {}
+    if (d.open) { const pre = d.querySelector("pre"); pre.scrollTop = pre.scrollHeight; }
+  });
+});
+
 async function refreshLog() {
   try {
     const r = await api("/v1/log?lines=120");
-    const pre = $("log"); const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+    const pre = $("log"); const atBottom = !pre.clientHeight || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
     pre.textContent = r.lines.join("\n");
     if (atBottom) pre.scrollTop = pre.scrollHeight;
   } catch (e) {}
@@ -1102,7 +1115,30 @@ $("trRange").onchange = () => loadTranscripts(false);
 $("trRefresh").onclick = () => loadTranscripts(false);
 $("trMore").onclick = () => loadTranscripts(true);
 
-refresh(); startEvents(); refreshLog();
+// The schedule (GET /v1/schedule): the Activity tab's list and, with what happened to its entries (the service's
+// "schedule" channel), the cards among the Agent tab's messages. One card for both, and the HUD (chat.scheduleCard).
+async function cancelSchedule(id) {
+  try { await fetch("/v1/schedule/" + encodeURIComponent(id), { method: "DELETE" }); loadSchedule(); }
+  catch (x) { flash($("scheduleMsg"), x.message, true); }
+}
+function renderSchedule() {
+  $("schedule").replaceChildren(...scheduled.map(entry => window.chat.scheduleCard({ event: "active", entry }, { onCancel: cancelSchedule })));
+  flash($("scheduleMsg"), scheduled.length ? "" : "Nothing scheduled.");
+}
+async function loadSchedule() {
+  try {
+    const got = await api("/v1/schedule");
+    scheduled = got.entries; scheduleEvents = got.events || [];
+    renderSchedule(); renderAgent();
+  } catch (e) { flash($("scheduleMsg"), e.message, true); }
+}
+function onScheduleEvent(e) {
+  scheduleEvents = [...scheduleEvents, e].slice(-30);
+  loadSchedule(); // what's still on the schedule, and the events as the service keeps them
+}
+setInterval(() => { window.chat.tick($("schedule")); window.chat.tick($("agentLog")); }, 1000);
+
+refresh(); startEvents(); refreshLog(); loadSchedule();
 setInterval(refresh, 2000);
 setInterval(refreshLog, 2000);
 

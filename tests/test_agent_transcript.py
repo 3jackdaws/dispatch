@@ -1,0 +1,127 @@
+"""Following an agent's conversation (dispatch/voice/agent.py Transcript): turns, prompts Claude Code queued while it
+was busy, and whether it's still working, read from a session's transcript as it's written. Nothing is run.
+
+Run with `make test`.
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from dispatch.voice import agent  # noqa: E402
+
+
+def user(text, ts="2026-12-24T10:00:00Z"):
+    return {"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}}
+
+
+def reply(text, stop="end_turn", ts="2026-12-24T10:00:01Z"):
+    return {"type": "assistant", "timestamp": ts,
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}], "stop_reason": stop}}
+
+
+def tool(name="Bash", ts="2026-12-24T10:00:01Z"):
+    return {"type": "assistant", "timestamp": ts,
+            "message": {"role": "assistant", "stop_reason": "tool_use",
+                        "content": [{"type": "tool_use", "id": "t1", "name": name, "input": {"command": "ls"}}]}}
+
+
+def queued(prompt, mode="prompt", ts="2026-12-24T10:00:02Z"):
+    return {"type": "attachment", "timestamp": ts,
+            "attachment": {"type": "queued_command", "prompt": prompt, "commandMode": mode, "timestamp": ts}}
+
+
+NOTICE = "<task-notification><status>completed</status></task-notification>"
+
+
+class TurnLines(unittest.TestCase):
+    def test_a_queued_prompt_is_the_user_line_it_stands_for(self):
+        got = agent.queued(queued("[from Office] set a timer"))
+        self.assertEqual(got["type"], "user")
+        self.assertEqual(got["message"]["content"], "[from Office] set a timer")
+        self.assertEqual(agent.turn_start(got), "prompt")
+        self.assertIsNone(agent.queued(user("hi")))
+        self.assertIsNone(agent.queued({"type": "attachment", "attachment": {"type": "edited_text_file"}}))
+
+    def test_a_turn_ends_on_a_final_reply_or_an_interruption_not_a_tool_call(self):
+        self.assertTrue(agent.turn_end(reply("done")))
+        self.assertFalse(agent.turn_end(tool()))
+        self.assertFalse(agent.turn_end(reply("streaming", stop=None)))
+        self.assertFalse(agent.turn_end({**reply("done"), "isSidechain": True}))
+        self.assertTrue(agent.turn_end(user("[Request interrupted by user]")))
+        self.assertIsNone(agent.turn_start(user("[Request interrupted by user]")))
+        self.assertFalse(agent.turn_end(user("go on")))
+
+
+class FollowingATranscript(unittest.TestCase):
+    def setUp(self):
+        self.projects = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.projects)
+        self.dir = "/tmp/some-project"
+        folder = agent.transcript_dirs(self.dir, self.projects)[0]
+        os.makedirs(folder)
+        self.file = os.path.join(folder, "abc123.jsonl")
+        open(self.file, "w").close()
+        self.t = agent.Transcript(self.dir, self.projects)
+        self.assertEqual(self.t.poll(), (True, []))
+
+    def write(self, *entries):
+        with open(self.file, "a") as f:
+            for e in entries:
+                f.write(json.dumps(e) + "\n")
+        return self.t.poll()
+
+    def texts(self, got):
+        return [(m["role"], m["text"]) for m in got[1]] if got else []  # None: nothing to show
+
+    def test_busy_from_the_prompt_until_the_turn_ends_even_through_tool_calls(self):
+        got = self.write(user("list the files"))
+        self.assertTrue(self.t.busy)
+        self.assertEqual(self.texts(got), [("user", "list the files")])
+        self.write(tool())
+        self.assertTrue(self.t.busy)
+        self.write(reply("Here they are."))
+        self.assertFalse(self.t.busy)
+        self.assertIsNone(self.t.poll())
+
+    def test_a_turn_ending_with_nothing_new_to_show_still_reports_the_change(self):
+        self.write(user("go"), tool())
+        got = self.write(reply("", stop="end_turn"))  # no text: no message, but the turn is over
+        self.assertEqual(got, (False, []))
+        self.assertFalse(self.t.busy)
+
+    def test_the_reply_to_a_task_notification_is_left_out(self):
+        got = self.write(user(NOTICE), reply("Spoken."))
+        self.assertNotIn(("assistant", "Spoken."), self.texts(got))
+
+    def test_a_prompt_queued_during_a_notice_turn_gets_its_reply_shown(self):
+        # the stuck "thinking" HUD: the voice prompt came while Claude answered its own background task's
+        # notification, so it was written as a queued_command attachment and its reply was dropped with the notice's
+        self.write(user(NOTICE))
+        got = self.write(queued("[from Office] what time is it"), reply("It's ten."))
+        self.assertEqual(self.texts(got), [("user", "[from Office] what time is it"), ("assistant", "It's ten.")])
+        self.assertFalse(self.t.busy)
+
+    def test_a_queued_task_notification_still_starts_a_notice(self):
+        self.write(user("hello"), reply("Hi."))
+        got = self.write(queued(NOTICE, mode="task-notification"), reply("Spoken."))
+        self.assertNotIn(("assistant", "Spoken."), self.texts(got))
+
+    def test_a_prompt_queued_during_a_prompt_turn_is_shown(self):
+        self.write(user("first"), tool())
+        got = self.write(queued("second"), reply("Both done."))
+        self.assertEqual(self.texts(got), [("user", "second"), ("assistant", "Both done.")])
+
+    def test_interrupting_ends_the_turn(self):
+        self.write(user("long job"), tool())
+        self.write(user("[Request interrupted by user for tool use]"))
+        self.assertFalse(self.t.busy)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,6 +9,10 @@
 - **Voice controls are an allowlist**: `service/start|stop|restart`, and `endpoints/<id>` with only `enabled`, `input`
   and `output` (the id must be a slug). The voice service's own paths are never passed through. The GETs are
   `/api/voice/status` and `/api/voice/events` (transcript events only).
+- **The schedule**: `GET /api/voice/schedule` lists the active entries with only what the page shows (no finished
+  entries or their results). `POST /api/voice/schedule/cancel` with `{"id": ...}` cancels one entry; it is a control
+  like the others (token and `X-Notes-Viewer: 1`), takes only an id (hex, so no label, `all` or path), and is logged.
+  Nothing can be added from the phone.
 - **The phone endpoint** uses three more routes, all token-checked and relayed by `notes_viewer/voice_control.py`,
   which checks the endpoint id and the session id before any call: `GET /api/voice/web/<id>/events` (the session's
   stream), `POST /api/voice/web/<id>/audio?session=` (raw PCM, at most 16 KB, with the same header rule as the other

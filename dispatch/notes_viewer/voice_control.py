@@ -1,5 +1,5 @@
-"""Dispatch as the notes viewer sees it: its status, start/stop/restart (launchctl), and each endpoint's mute and
-devices. The service on 127.0.0.1:8881 has no login of its own, so this module is the only way the notes viewer reaches
+"""Dispatch as the notes viewer sees it: its status, start/stop/restart (launchctl), each endpoint's mute and
+devices, and its schedule (listed, and an entry cancelled by id). The service on 127.0.0.1:8881 has no login of its own, so this module is the only way the notes viewer reaches
 it, and only through the calls below: no path is passed through from a request.
 
 When the service is not answering, the endpoints are read from its settings file so the page can still show them (all
@@ -146,6 +146,40 @@ def endpoint_change(eid, body):
         return _call("POST", f"/v1/endpoints/{eid}", changes)
     except (OSError, ValueError):
         return 503, {"error": "Dispatch is not answering"}
+
+
+SCHEDULE_ID = re.compile(r"^[0-9a-f]{6,32}$")  # an entry's id as schedule.py makes it (uuid hex)
+SCHEDULE_FIELDS = ("id", "kind", "label", "endpoint", "endpoint_name", "action", "target", "prompt", "next_due", "left",
+                   "duration")
+
+
+def schedule():
+    """(HTTP status, {"entries": [...]}): the active timers, alarms and scheduled requests, with only the fields the page
+    shows (a repeat as its text), or 503 when the service doesn't answer."""
+    try:
+        status, body = _call("GET", "/v1/schedule")
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering", "entries": []}
+    if status != 200:
+        return status, {"error": body.get("error") or f"HTTP {status}", "entries": []}
+    entries = [{**{k: e.get(k) for k in SCHEDULE_FIELDS},
+                "every": (e.get("rule") or {}).get("text") if isinstance(e.get("rule"), dict) else None}
+               for e in body.get("entries", []) if isinstance(e, dict)]
+    return 200, {"entries": entries}
+
+
+def schedule_cancel(body):
+    """Cancel one entry by its id: {id} -> (HTTP status, reply). Only an id is accepted (not a label or "all"), so the
+    phone cancels exactly the row it shows."""
+    if not isinstance(body, dict) or set(body) != {"id"} or not SCHEDULE_ID.match(str(body["id"])):
+        return 400, {"error": "expected {id} of a scheduled entry"}
+    try:
+        status, reply = _call("DELETE", f"/v1/schedule/{body['id']}")
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status == 200 and not reply.get("cancelled"):
+        return 404, {"error": "no such entry (it may have run already)"}
+    return status, reply
 
 
 WEB_SESSION = re.compile(r"^[A-Za-z0-9_-]{8,64}$")  # a session id the service made (browser.py: token_urlsafe)

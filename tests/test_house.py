@@ -29,13 +29,15 @@ GUARD_PATH = os.path.abspath(house_guard.__file__)
 
 class HookTest(unittest.TestCase):
     def test_only_home_assistant_tools_go_on(self):
-        for name in ("mcp__home-assistant__HassTurnOn", "mcp__home-assistant__GetLiveContext"):
+        for name in ("mcp__home-assistant__HassTurnOn", "mcp__home-assistant__GetLiveContext",
+                     "mcp__dispatch-schedule__schedule_add"):
             with self.subTest(name=name):
                 self.assertIsNone(house_guard.decide({"tool_name": name, "tool_input": {}}))
 
     def test_everything_else_is_denied(self):
         for name in ("Bash", "Read", "Write", "Edit", "WebFetch", "WebSearch", "Agent", "Task", "Skill",
                      "mcp__home-assistant__", "mcp__home-assistant-evil__x", "mcp__other__HassTurnOn",
+                     "mcp__dispatch-schedule__", "mcp__dispatch-schedule-evil__x",
                      "xmcp__home-assistant__HassTurnOn", "mcp__Home-Assistant__HassTurnOn", "", " Bash"):
             with self.subTest(name=name):
                 decision = house_guard.decide({"tool_name": name, "tool_input": {}})
@@ -74,7 +76,7 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(self.value(argv, "--mcp-config"), "/private/mcp.json")
         self.assertIn("--strict-mcp-config", argv)
         self.assertEqual(self.value(argv, "--tools"), "")  # no built-in tools at all
-        self.assertEqual(self.value(argv, "--allowedTools"), "mcp__home-assistant__*")
+        self.assertEqual(self.value(argv, "--allowedTools"), "mcp__home-assistant__*,mcp__dispatch-schedule__*")
         self.assertEqual(self.value(argv, "--permission-mode"), "dontAsk")  # refuse what isn't allowed, never ask
         self.assertEqual(self.value(argv, "--setting-sources"), "")  # no user or project hooks or allow rules
         self.assertEqual(self.value(argv, "--output-format"), "json")
@@ -145,13 +147,19 @@ class Workspace(unittest.TestCase):
 
 
 class McpConfigTest(Workspace):
-    def test_only_the_home_assistant_server_is_written_and_only_for_its_owner(self):
-        path = house.mcp_config()
+    def test_only_its_two_servers_are_written_and_only_for_its_owner(self):
+        path = house.mcp_config("kitchen")
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         data = json.loads(Path(path).read_text())
-        self.assertEqual(list(data["mcpServers"]), ["home-assistant"])
+        self.assertEqual(list(data["mcpServers"]), ["home-assistant", "dispatch-schedule"])  # not "other"
         self.assertEqual(data["mcpServers"]["home-assistant"]["url"], "http://ha.example:8123/mcp")
         self.assertTrue(path.startswith(house.HOUSE_DIR + os.sep))  # never in the repository
+
+    def test_the_schedule_tools_act_on_the_endpoint_that_asked(self):
+        sched = json.loads(Path(house.mcp_config("kitchen")).read_text())["mcpServers"]["dispatch-schedule"]
+        self.assertEqual(sched["env"]["DISPATCH_ENDPOINT"], "kitchen")
+        self.assertEqual(sched["args"][-2:], [os.path.abspath(house.schedule.__file__), "mcp"])
+        self.assertIn("-I", sched["args"])
 
     def test_without_the_server_there_is_no_house_agent(self):
         self.claude_json.write_text(json.dumps({"mcpServers": {}}))
@@ -248,7 +256,7 @@ class Service(unittest.TestCase):
         with mock.patch.object(service.house, "ask", return_value="The lights are off.") as agent_ask, \
                 mock.patch.object(service, "ask") as assist:
             self.assertEqual(self.svc.ask_home("what lights are on?"), "The lights are off.")
-        agent_ask.assert_called_once_with("what lights are on?", origin=None)
+        agent_ask.assert_called_once_with("what lights are on?", origin=None, endpoint=None)
         assist.assert_not_called()
 
     def test_a_failed_house_agent_falls_back_to_assist(self):

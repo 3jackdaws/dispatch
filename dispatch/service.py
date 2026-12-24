@@ -13,8 +13,10 @@ Environment (for tests; the LaunchAgent sets none of these):
 import asyncio
 import json
 import os
+import re
 import threading
 import time
+from collections import deque
 from types import SimpleNamespace
 
 from . import __version__, endpoints
@@ -22,10 +24,10 @@ from .audio import AudioEngine
 from .browser import Browser, WebSink
 from .config import Config
 from .log import get
-from . import house, transcripts
+from . import house, schedule, transcripts
 from .home import ask
 from .tts import TTS, Job
-from .voice.targets import AgentRegistry, HomeTarget, Targets
+from .voice.targets import AgentRegistry, HomeTarget, Targets, origin_tag
 
 log = get("service")
 VOICE_EVENTS = {"voice", "transcript", "submitted", "auto-submit", "hold", "agent", "blocked", "error", "refused", "home",
@@ -34,6 +36,8 @@ AGENT_POLL_SEC = 1.0  # how often the agents' transcripts are read
 AGENT_KEEP = 300  # messages kept per agent, for a page opened later
 # Commands that start or act on dictation: ignored while voice input is switched off (the dial still sends them).
 DICTATION_COMMANDS = {"listen", "toggle", "press", "release", "submit", "cancel"}
+RING_SOUND, RINGS = "Glass", 3  # a timer or alarm that's due: this chime, this many times, then what it's for
+SCHEDULE_EVENTS_KEEP = 30  # schedule events kept for the pages (GET /v1/schedule)
 
 
 class Bus:
@@ -98,6 +102,11 @@ class Service:
         self.subagents = {}  # agent directory -> agent.Subagents, following its session
         self.subagent_events = {}  # agent directory -> its last subagents event (the sub-agents of its session)
         self.enabled_seen = {ep["id"]: ep["enabled"] for ep in self.config.get()["endpoints"]}  # for mute announcements
+        # timers, alarms and scheduled requests, each run on the endpoint it was set from (schedule.py)
+        self.schedule_events = deque(maxlen=SCHEDULE_EVENTS_KEEP)  # the latest schedule events, for pages opened later
+        self.schedule = schedule.Schedule(fire=self._scheduled, log=log.info,
+                                          missed=lambda e, late: self._schedule_event("missed", e, late))
+        self.schedule.start()
 
     # -- events
 
@@ -175,7 +184,7 @@ class Service:
                 continue
             reset, messages = got
             ev = {"event": "agent-transcript", "directory": d, "name": agent.session_name(d), "session": t.session,
-                  "reset": reset, "messages": messages}
+                  "reset": reset, "messages": messages, "busy": t.busy}
             before = [] if reset or d not in self.agents else self.agents[d]["messages"]
             self.agents[d] = {**ev, "reset": True, "messages": (before + messages)[-AGENT_KEEP:]}
             self.bus.publish("voice", ev)
@@ -292,7 +301,7 @@ class Service:
             return (self.endpoint(eid) or ep)["name"]
 
         def home_ask(text):
-            return self.ask_home(text, origin=origin())
+            return self.ask_home(text, origin=origin(), endpoint=eid)
 
         target = Targets(emit, v.get("terminal") or None, float(v["agent_window"]) * 60, registry=self.agent_targets,
                          home=HomeTarget(emit, say, home_ask), origin=origin)
@@ -376,16 +385,186 @@ class Service:
         pipe.cmds.put(cmd)
         return True
 
-    def ask_home(self, text, origin=None):
-        """The reply to a home request. The house agent (house.py) answers when the voice settings say "agent". If it
-        can't (no claude, a failed or slow run), Home Assistant's Assist answers, so home control doesn't just stop.
-        origin: the endpoint the request was said on (the house agent is told; Assist gets the words as they were)."""
+    def ask_home(self, text, origin=None, endpoint=None):
+        """The reply to a home request. A spoken timer request (schedule.parse_request) is answered here, on the endpoint
+        it was said on, so timers work without Claude or Home Assistant. Otherwise the house agent (house.py) answers
+        when the voice settings say "agent"; it has the schedule tools for alarms and later requests. If it can't (no
+        claude, a failed or slow run), Home Assistant's Assist answers, so home control doesn't just stop.
+        origin: the endpoint's name (the house agent is told; Assist gets the words as they were); endpoint: its id."""
+        req = schedule.parse_request(text)
+        if req is not None:
+            return self.timer_request(req, endpoint)
         if self.config.get()["voice"].get("home_mode", "agent") == "agent":
             try:
-                return house.ask(text, origin=origin)
+                return house.ask(text, origin=origin, endpoint=endpoint)
             except house.HouseError as e:
                 log.warning("the house agent failed, Assist answers instead: %s", e)
         return ask(text)
+
+    # -- the schedule: timers, alarms and scheduled requests
+
+    def _endpoint_named(self, ref):
+        """The endpoint a request names (id or name); none named, the one that last asked an agent something (where a
+        spoken reply would go), else the first. ValueError if it names one that doesn't exist."""
+        if ref:
+            ep = next((e for e in self.config.get()["endpoints"] if ref in (e["id"], e["name"])), None)
+            if ep is None:
+                raise ValueError(f"no endpoint {ref!r}")
+            return ep
+        return (self.endpoint(self.asked[0]) if self.asked else None) or self.primary()
+
+    def _prompt_target(self, ep, target):
+        """The action a scheduled prompt runs as: "home" or "agent:<dir>" ("agent" is the endpoint's own agent wake
+        phrase). None: agent if the endpoint may use one, else home. ValueError for anything else."""
+        from .voice import agent
+        t = (target or "").strip()
+        if not t:
+            t = "agent" if ep and endpoints.allowed(ep["permissions"], "agent:~")[0] else "home"
+        if t.lower() == "home":
+            return "home"
+        if t.lower() == "agent":
+            cfg = self.config.get()
+            phrases = endpoints.wake_phrases_for(ep, cfg["voice"]["wake_phrases"]) if ep else []
+            found = next((w["action"] for w in phrases + cfg["voice"]["wake_phrases"] if agent.is_agent(w["action"])), None)
+            if not found:
+                raise ValueError("no agent wake phrase to send it to: give the target as agent:<dir>")
+            return found
+        if agent.is_agent(t):
+            if not os.path.isdir(agent.directory(t)):
+                raise ValueError(f"no directory {t.split(':', 1)[1]}")
+            return t
+        raise ValueError(f"a scheduled prompt goes to home or agent, not {t!r}")
+
+    def add_scheduled(self, body):
+        """A new schedule entry from a request body (the API, the command, the house agent's tools): one of in (a
+        duration), at (a time) or every (a rule); endpoint, label, prompt and target are optional. A prompt makes it
+        an action, run as if said on the endpoint, which must be allowed to (checked again when it runs). Returns the
+        entry; ValueError or PermissionError if it can't be set."""
+        when = [k for k in ("in", "at", "every") if body.get(k) not in (None, "")]
+        if len(when) != 1:
+            raise ValueError("give exactly one of in, at, every")
+        ep = self._endpoint_named(body.get("endpoint"))
+        now = time.time()
+        rule = duration = None
+        if when[0] == "in":
+            duration = body["in"] if isinstance(body["in"], (int, float)) else schedule.parse_duration(body["in"])
+            if not duration or duration <= 0:
+                raise ValueError(f"can't read the duration {body['in']!r}")
+            due = now + float(duration)
+        elif when[0] == "at":
+            due = schedule.parse_at(body["at"], now)
+        else:
+            rule = schedule.parse_rule(body["every"])
+            due = schedule.next_due(rule, now)
+        prompt = str(body.get("prompt") or "").strip() or None
+        action, target = "announce", None
+        if prompt:
+            action, target = "prompt", self._prompt_target(ep, body.get("target"))
+            ok, cap = endpoints.allowed(ep["permissions"], target) if ep else (False, None)
+            if not ok:
+                raise PermissionError(f"{ep['name'] if ep else 'that endpoint'} can't schedule {cap or target} requests")
+        kind = "action" if prompt else "timer" if when[0] == "in" else "alarm"
+        if kind == "timer" and duration > schedule.MAX_TIMER_SEC:
+            raise ValueError("a timer is at most 24 hours: use --at for later")
+        e = self.schedule.add(kind, due, body.get("label"), ep["id"] if ep else None, ep["name"] if ep else None,
+                              rule=rule, action=action, target=target, prompt=prompt,
+                              duration=float(duration) if kind == "timer" else None)
+        log.info("schedule %s set: %s", e["id"], schedule.summary(e))
+        self._schedule_event("set", e)
+        return e
+
+    def cancel_scheduled(self, ref=None, kinds=None):
+        gone = self.schedule.cancel(ref, kinds)
+        for e in gone:
+            log.info("schedule %s cancelled", e["id"])
+            self._schedule_event("cancelled", e)
+        return gone
+
+    def _schedule_event(self, state, e, late=0, result=None):
+        """Tell the pages (the HUD, the Agent and Activity tabs) what happened to an entry: set, cancelled, rang (a timer
+        or alarm), ran (an action), refused (an action its endpoint may no longer do) or missed (a recurring one skipped
+        after a long outage). An action sent to an agent carries its directory, so the HUD can follow the reply."""
+        ev = {"event": state, "entry": e, "at": time.time(), "late": round(late or 0, 1), "text": schedule.summary(e)}
+        if result:
+            ev["result"] = result
+        if state == "ran" and e.get("target") and e["target"] != "home":
+            from .voice import agent
+            ev["directory"] = agent.directory(e["target"])
+        self.schedule_events.append(ev)
+        self.bus.publish("schedule", ev)
+
+    def timer_request(self, req, endpoint=None):
+        """Do a spoken timer request (schedule.parse_request) said on the endpoint with this id; returns the reply."""
+        if req[0] == "set":
+            return schedule.set_reply(self.add_scheduled({"in": req[1], "label": req[2], "endpoint": endpoint}))
+        if req[0] == "cancel":
+            return schedule.cancel_reply(self.cancel_scheduled(req[1], kinds=("timer",)), req[1])
+        return schedule.list_reply(self.schedule.list())
+
+    def _speak_on(self, text, output):
+        voice, speed = self.tts.default_voice()
+        self.tts.submit(Job(text, voice, speed, capture=False, output=output))
+
+    def _scheduled(self, e, late):
+        """An entry is due (in the schedule's thread). A timer or alarm chimes, then says what it's for, on its endpoint's
+        speaker (the first endpoint's if that's gone); it rings even if the endpoint's mic is muted, which is about
+        listening. An action runs its prompt as if said on the endpoint, if the endpoint may still do that. Returns the
+        result, or None when a home request's reply comes later (recorded then)."""
+        ep = self.endpoint(e.get("endpoint"))
+        output = (ep or self.primary() or {}).get("output")
+        if e["action"] != "prompt":
+            label = e.get("label")
+            if label:  # a wake phrase said aloud would wake the mic that hears it
+                for w in self.config.get()["voice"]["wake_phrases"]:
+                    label = re.sub(rf"\b{re.escape(w['phrase'])}\b", "", label, flags=re.I)
+                label = " ".join(label.split()) or None
+            text = schedule.done_text({**e, "label": label}, late)
+            log.info("schedule %s: %s (%.0f s late) on %s", e["id"], text, late, output)
+            self._schedule_event("rang", e, late)
+            for _ in range(RINGS):
+                self.audio.chime(RING_SOUND, output)
+                time.sleep(0.8)
+            self._speak_on(text, output)
+            return "rang"
+        if ep is None:
+            log.warning("schedule %s: endpoint %s is gone; not run", e["id"], e.get("endpoint"))
+            self._schedule_event("refused", e, late, "the endpoint is gone")
+            return "refused: the endpoint is gone"
+        ok, cap = endpoints.allowed(ep["permissions"], e["target"])
+        if not ok:
+            log.warning("schedule %s: %s may not use %s now; not run", e["id"], ep["name"], cap)
+            self._schedule_event("refused", e, late, f"{ep['name']} may not use {cap} now")
+            self._speak_on("A scheduled request wasn't run: this room isn't allowed to do that any more.", ep["output"])
+            return f"refused: {ep['name']} may not use {cap}"
+        prompt = e["prompt"]
+        if late >= 60:
+            prompt += f" (This was scheduled for {schedule.clock_words(e['last_run'] - late)} and is running " \
+                      f"{schedule.describe(late)} late.)"
+        log.info("schedule %s: running %r on %s via %s", e["id"], prompt, ep["name"], e["target"])
+        self._schedule_event("ran", e, late)
+        if e["target"] == "home":
+            def run():
+                try:
+                    reply = self.ask_home(prompt, origin=ep["name"], endpoint=ep["id"])
+                except Exception as x:  # noqa: BLE001 -- said and recorded, like a spoken request's failure
+                    log.exception("schedule %s: the home request failed", e["id"])
+                    reply = "A scheduled request couldn't reach Home Assistant."
+                    self.schedule.record(e["id"], f"error: {x}")
+                else:
+                    self.schedule.record(e["id"], reply)
+                self._emit_voice({"event": "home", "text": prompt, "reply": reply, "endpoint": ep["id"]})
+                self._speak_on(reply, ep["output"])
+            threading.Thread(target=run, name=f"schedule-{e['id']}", daemon=True).start()
+            return None
+        from .voice import agent
+
+        def emit(ev):
+            self._emit_voice({**ev, "endpoint": ep["id"]})
+        window = float(self.config.get()["voice"]["agent_window"]) * 60
+        target = self.agent_targets.get(agent.directory(e["target"]), window, emit)
+        target.jobs.put(("send", origin_tag(ep["name"]) + prompt))
+        self.asked = (ep["id"], time.monotonic())  # the agent's spoken reply comes back to this endpoint
+        return f"sent to {agent.session_name(agent.directory(e['target']))}"
 
     def voice_settings(self, changes):
         """Save changed voice settings and apply them to every endpoint: no model reload."""

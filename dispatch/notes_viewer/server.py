@@ -16,6 +16,8 @@ Routes:
   /api/voice/events      server-sent events: only Dispatch's transcription (what is being dictated), read-only
   POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.dispatch
   POST /api/voice/endpoints/<id>                 an endpoint's enabled (the mute), input and output, and nothing else
+  /api/voice/schedule    Dispatch's active timers, alarms and scheduled requests (voice_control.py)
+  POST /api/voice/schedule/cancel                {id}: cancel that one entry (no adding from here)
   /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from Dispatch (read-only)
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
@@ -192,6 +194,9 @@ def make_handler(token: str):
                     return self._session(path[len("/api/session/"):], source, head, extra)
                 if path == "/api/voice/status":
                     return self._json(200, voice_control.status(), head, extra)
+                if path == "/api/voice/schedule":
+                    status, result = voice_control.schedule()
+                    return self._json(status, result, head, extra)
             except files.Forbidden as e:
                 return self._json(403, {"error": str(e)}, head=head)
             except files.NotFound:
@@ -439,6 +444,10 @@ def make_handler(token: str):
                 result = voice_control.service_action(action)
                 log.info("Dispatch: %s %s (%s)", action, "done" if result["ok"] else "failed", result["output"])
                 return self._json(200 if result["ok"] else 500, result, headers=cookies)
+            if rest == "schedule/cancel":
+                status, result = voice_control.schedule_cancel(body)
+                log.info("schedule cancel %s -> %s", json.dumps(body)[:80], status)
+                return self._json(status, result, headers=cookies)
             if rest.startswith("endpoints/"):
                 eid = rest[len("endpoints/"):]
                 status, result = voice_control.endpoint_change(eid, body)

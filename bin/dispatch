@@ -1,0 +1,5 @@
+#!/bin/sh
+# dispatch timer 10m tea | dispatch schedule add|list|cancel ...: Dispatch's schedule from a shell (dispatch/schedule.py,
+# which talks to the service on :8881). Stdlib only, so the system Python runs it. `make cli` links it into ~/.local/bin.
+here=$(dirname "$(readlink -f "$0")")
+exec /usr/bin/python3 -I "$here/../dispatch/schedule.py" "$@"

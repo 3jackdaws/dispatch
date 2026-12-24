@@ -561,12 +561,55 @@
         : [pick('input', 'Microphone'), pick('output', 'Speaker')]);
   }
 
-  function voiceView(data, busy, note, act, change) {
+  // the schedule: a row per timer, alarm or scheduled request, counting down here between polls (each row's due time
+  // is the moment of the poll plus what the service said was left, so the phone's own clock doesn't matter)
+  function leftText(sec) {
+    sec = Math.max(0, Math.round(sec));
+    const d = Math.floor(sec / 86400), hr = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    if (d) return `${d}d ${hr}h`;
+    if (hr) return `${hr}h ${String(m).padStart(2, '0')}m`;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  function scheduleRow(e, on, cancel) {
+    const what = e.label || (e.kind === 'action' ? e.prompt : e.kind) || e.kind;
+    const at = new Date(e.due).toLocaleTimeString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    const facts = [e.endpoint_name || e.endpoint, e.action === 'prompt' ? `to ${e.target}` : null,
+      e.every ? `repeats ${e.every}` : null, at].filter(Boolean).join(' · ');
+    const icon = { timer: '⏱', alarm: '⏰', action: '↻' }[e.kind] || '•'; // as the Dispatch web UI's schedule cards
+    return h('div', { class: 'ep sched' },
+      h('div', { class: 'card-head' }, h('span', null, h('span', { class: 'sched-icon' }, icon), what),
+        h('span', { class: 'pill' }, e.kind)),
+      e.label && e.kind === 'action' && e.prompt ? h('div', { class: 'meta' }, e.prompt) : null,
+      h('div', { class: 'sched-row' },
+        h('span', { class: 'sched-left', 'data-due': String(e.due) }, leftText((e.due - Date.now()) / 1000)),
+        h('button', {
+          class: 'btn danger',
+          disabled: !on || null,
+          onclick: () => cancel(e.id, what),
+        }, 'Cancel')),
+      h('div', { class: 'meta' }, facts));
+  }
+
+  function scheduleSection(data, cancel) {
+    const on = data.service.answering;
+    const sched = data.schedule || { entries: [] };
+    return [
+      h('h2', { class: 'section' }, 'Schedule'),
+      sched.entries.length
+        ? h('div', { class: 'list' }, sched.entries.map((e) => scheduleRow(e, on, cancel)))
+        : h('p', { class: 'muted small' }, !on ? 'Dispatch is not answering.'
+          : sched.error ? sched.error : 'No timers, alarms or scheduled requests. Set them by voice.'),
+    ];
+  }
+
+  function voiceView(data, busy, note, act, change, cancel) {
     const on = data.service.answering;
     const devices = data.devices || { inputs: [], outputs: [] };
     return h('div', { class: 'column' },
       serviceCard(data, busy, act),
       note ? h('p', { class: 'note small' }, note) : null,
+      scheduleSection(data, cancel),
       h('h2', { class: 'section' }, 'Endpoints'),
       h('p', { class: 'muted small' }, on
         ? 'Muted closes the endpoint\'s microphone and refuses what it hears. It says "Muted" on its speaker, and "Unmuted" when it is back.'
@@ -584,14 +627,22 @@
     let busy = false; // a service action is in flight
 
     const draw = () => {
-      if (last) app.replaceChildren(voiceView(last, busy, note, act, change));
+      if (last) app.replaceChildren(voiceView(last, busy, note, act, change, cancel));
     };
 
     const load = async (force = false) => {
       if (document.hidden && !force) return;
       try {
-        const data = await (await api('/api/voice/status', { cache: 'no-store' })).json();
+        const [data, sched] = await Promise.all([
+          api('/api/voice/status', { cache: 'no-store' }).then((r) => r.json()),
+          api('/api/voice/schedule', { cache: 'no-store' }).then((r) => r.json())
+            .catch((e) => ({ entries: [], error: e.message })),
+        ]);
         if (id !== renderId) return;
+        const now = Date.now();
+        // what is left changes at every poll, so the key leaves it out; a due time moves only if the entry did
+        const entries = (sched.entries || []).map(({ left, ...e }) => ({ ...e, due: Math.round((now + left * 1000) / 1000) * 1000 }));
+        data.schedule = { entries, error: sched.error || null };
         const key = JSON.stringify(data);
         const picking = document.activeElement && document.activeElement.tagName === 'SELECT';
         if (!force && (key === shown || picking)) return; // don't close an open device list under the finger
@@ -618,6 +669,17 @@
       if (id === renderId) await load(true);
     };
 
+    const cancel = async (eid, what) => {
+      if (!confirm(`Cancel ${what}?`)) return;
+      note = '';
+      try {
+        await voiceControl('/api/voice/schedule/cancel', { id: eid });
+      } catch (e) {
+        note = e.message;
+      }
+      if (id === renderId) await load(true);
+    };
+
     const change = async (eid, body) => {
       note = '';
       try {
@@ -631,6 +693,10 @@
     await load(true);
     stopPolling();
     pollTimer = setInterval(() => load(false), VOICE_POLL_MS);
+    const tick = setInterval(() => { // the schedule's countdowns, until the page shows something else
+      if (id !== renderId) return clearInterval(tick);
+      for (const el of app.querySelectorAll('.sched-left')) el.textContent = leftText((Number(el.dataset.due) - Date.now()) / 1000);
+    }, 1000);
   }
 
   // ---- router --------------------------------------------------------------------------------------------

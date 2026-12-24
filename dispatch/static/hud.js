@@ -1,14 +1,17 @@
 // The HUD (/hud, shown by the menu bar app in a click-through panel at the top right of the screen): your prompt to
-// an agent as it's said, then the agent's replies, after the earlier ones when the agent was woken again soon after.
-// It follows the service's events itself (chat.hudUpdate) and tells the panel whether to show and how tall it is.
-// Opened in a browser, it just renders.
+// an agent as it's said, then the agent's conversation from there as the Agent tab shows it (chat.conversation's
+// pieces: the same messages, tool calls and Markdown), its running sub-agents, and schedule cards (a timer set, an
+// alarm that rang, a scheduled request that ran). After the earlier prompts and replies when the agent was woken
+// again soon after. It follows the service's events itself (chat.hudUpdate) and tells the panel whether to show and
+// how tall it is. Opened in a browser, it just renders.
 'use strict'
 const $ = sel => document.querySelector(sel)
-const STATUS = { listening: 'listening', sending: 'sending…', failed: 'not sent' }
+const STATUS = { listening: 'listening', sending: 'sending…', failed: 'not sent', notice: '' }
 const CONTINUE_MS = 5 * 60 * 1000 // woken again within this long, the HUD carries on its conversation
 
 let hud = null, closed = null // closed: {hud, at}, the HUD that went away last
 let settings = { enabled: true, height: 50 } // the service's "hud" settings
+const subagents = {} // agent directory -> its sub-agents (the service's subagents events)
 
 const panel = msg => { try { window.webkit.messageHandlers.hud.postMessage(msg) } catch (e) {} }
 
@@ -36,38 +39,56 @@ function dismiss () {
 const toBottom = () => { $('#log').scrollTop = $('#log').scrollHeight }
 window.addEventListener('resize', toBottom) // (the panel is sized after each render)
 
+// What's being said, as the user's bubble
+function prompt () {
+  const partial = Object.assign(document.createElement('span'), { className: 'partial', textContent: hud.partial })
+  const li = Object.assign(document.createElement('li'), { className: 'user' })
+  li.append(hud.text + (hud.text && hud.partial ? ' ' : ''), partial)
+  return li
+}
+
 function render () {
   if (!hud || !settings.enabled) return panel({ show: false })
+  const chat = window.chat
+  const thinking = chat.hudThinking(hud)
   document.body.className = hud.state
   document.body.style.maxHeight = `${Math.round(window.screen.availHeight * settings.height / 100)}px`
   $('#icon').textContent = hud.state === 'failed' ? '✕' : '' // listening: a red recording light (hud.css)
   $('#title').textContent = hud.where
   const counting = hud.state === 'listening' && hud.sendIn != null
-  $('#status').textContent = counting ? 'sending…' : STATUS[hud.state] || (window.chat.hudThinking(hud) ? 'working…' : 'done')
+  $('#status').textContent = counting ? 'sending…' : hud.state in STATUS ? STATUS[hud.state] : thinking ? 'working…' : 'done'
   const bar = $('#countdown') // drains until auto-submit sends; restarts only for a new countdown
   if (counting && !bar.classList.contains('on')) bar.style.setProperty('--secs', `${hud.sendIn}s`)
   bar.classList.toggle('on', counting)
-  const items = hud.earlier.map(window.chat.item) // earlier prompts and replies, when woken again soon after
-  if (hud.text || hud.partial) {
-    const partial = Object.assign(document.createElement('span'), { className: 'partial', textContent: hud.partial })
-    const prompt = Object.assign(document.createElement('li'), { className: 'user' })
-    prompt.append(hud.text + (hud.text && hud.partial ? ' ' : ''), partial)
-    items.push(prompt)
+  // earlier prompts and replies, this prompt, the replies since, and the schedule cards among them by time
+  const own = { role: 'prompt', time: hud.at }
+  const items = chat.merge([...hud.earlier, own, ...hud.replies], hud.cards || [])
+    .map(x => x === own ? (hud.text || hud.partial ? prompt() : null) : x.card ? chat.scheduleCard(x.card) : chat.item(x))
+    .filter(Boolean)
+  if (thinking) {
+    const s = Object.entries(subagents).find(([d]) => chat.sameDir(d, hud.dir))
+    items.push(...(s ? s[1].filter(r => r.status === 'running').map(chat.subagent) : []), chat.thinking())
   }
-  items.push(...hud.replies.map(window.chat.item))
-  if (window.chat.hudThinking(hud)) items.push(window.chat.thinking())
   if (hud.state === 'failed') items.push(Object.assign(document.createElement('li'), { className: 'error', textContent: hud.message }))
   $('#log').replaceChildren(...items)
   toBottom()
-  panel({ show: true, height: Math.ceil(document.body.getBoundingClientRect().height), linger: window.chat.hudLinger(hud) })
+  panel({ show: true, height: Math.ceil(document.body.getBoundingClientRect().height), linger: chat.hudLinger(hud) })
 }
+
+setInterval(() => window.chat.tick($('#log')), 1000) // the cards' countdowns, where the page's timers run
 
 const es = new EventSource('/v1/events')
 es.onmessage = m => {
   let ev
   try { ev = JSON.parse(m.data) } catch (e) { return }
   if (ev.event === 'settings') { settings = ev.config.hud; return render() }
+  if (ev.channel === 'schedule') return update(ev)
   if (ev.channel !== 'voice') return
+  if (ev.event === 'subagents') {
+    subagents[ev.directory] = ev.subagents
+    if (hud && window.chat.hudThinking(hud) && window.chat.sameDir(ev.directory, hud.dir)) render()
+    return
+  }
   if (ev.event === 'error') ev = { ...ev, event: 'voice-error' }
   update(ev)
 }

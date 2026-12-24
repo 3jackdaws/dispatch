@@ -10,7 +10,7 @@ import numpy as np
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
-from . import endpoints, log as logmod, status as status_checks
+from . import endpoints, log as logmod, schedule, status as status_checks
 from .service import VOICE_EVENTS
 from .tts import Job, SR, blend
 from .audio import OutputUnavailable
@@ -499,6 +499,37 @@ def create_app(svc):
             eid = ref["id"] if ref else endpoint  # a deleted endpoint's history is still kept
         return svc.history.query(endpoint=eid, since=since, until=until, before=before, limit=max(1, min(limit, 200)),
                                  grouped=bool(group))
+
+    # -- the schedule: timers, alarms and scheduled requests (schedule.py)
+
+    @app.get("/v1/schedule")
+    def list_schedule():
+        entries, done = svc.schedule.list(done=True)
+        return {"entries": entries, "done": done, "events": list(svc.schedule_events)}
+
+    @app.post("/v1/schedule")
+    async def add_schedule(request: Request):
+        """Body: one of in (a duration: "10m", or seconds), at ("07:30", "tomorrow 06:00", "2026-12-25 07:30", ISO
+        8601) or every ("daily 08:00", "weekdays 7:30", "mon,fri 18:00", "2h"); endpoint (id or name), label, prompt
+        and target (home, agent or agent:<dir>) optional."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "a JSON object"}, status_code=400)
+        try:
+            e = svc.add_scheduled(body)
+        except PermissionError as x:
+            return JSONResponse({"error": str(x)}, status_code=403)
+        except ValueError as x:
+            return JSONResponse({"error": str(x)}, status_code=400)
+        return JSONResponse({"entry": e, "reply": schedule.set_reply(e)}, status_code=201)
+
+    @app.delete("/v1/schedule/{ref}")
+    def cancel_schedule(ref: str):
+        """Cancel by id, by label, "all", or "next" (the one due first)."""
+        return {"cancelled": svc.cancel_scheduled(ref)}
 
     @app.post("/v1/audio/chime")
     async def chime(request: Request):

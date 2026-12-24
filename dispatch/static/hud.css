@@ -8,6 +8,8 @@
   --panel: #2c2c2e;
   --line: #3a3a3c;
   --bad: #ff6369;
+  --ok: #30d158;
+  --warn: #ffd60a;
 }
 
 * { box-sizing: border-box; }

@@ -1,7 +1,7 @@
 // Service worker for the notes viewer. Bump CACHE when the shell changes.
 // App shell: network first (so a change shows on the next open), the cached copy when offline.
 // Content (/api/*): network first, cached copy when offline.
-const CACHE = 'notes-viewer-v10';
+const CACHE = 'notes-viewer-v12';
 const SHELL = [
   '/',
   '/manifest.webmanifest',

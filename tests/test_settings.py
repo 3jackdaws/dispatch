@@ -84,11 +84,15 @@ class ServiceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             svc.config.update({"voice": {"wake_phrases": [{"phrase": "hey agent", "action": "agent:" + work}]}})
             polls = [(True, [{"role": "user", "text": "hi"}]), (False, [{"role": "assistant", "text": "hello"}]), None]
-            svc.transcripts = {work: SimpleNamespace(session="s1", file=None, poll=lambda: polls.pop(0))}
-            for _ in range(3):
-                svc.check_transcripts()
+            t = SimpleNamespace(session="s1", file=None, busy=True, poll=lambda: polls.pop(0))
+            svc.transcripts = {work: t}
+            svc.check_transcripts()
+            t.busy = False  # the turn ended with the reply
+            svc.check_transcripts()
+            svc.check_transcripts()
             self.assertEqual([e["messages"] for e in published], [[{"role": "user", "text": "hi"}],
                                                                   [{"role": "assistant", "text": "hello"}]])
+            self.assertEqual([e["busy"] for e in published], [True, False])  # the HUD's sign that the agent is done
             self.assertEqual([m["text"] for m in svc.agents[work]["messages"]], ["hi", "hello"])
             svc.config.update({"voice": {"wake_phrases": []}})
             svc.check_transcripts()

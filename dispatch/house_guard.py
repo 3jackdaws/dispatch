@@ -1,4 +1,5 @@
-"""PreToolUse hook for the house agent (house.py): denies any tool that is not a Home Assistant MCP tool.
+"""PreToolUse hook for the house agent (house.py): denies any tool that is not a Home Assistant MCP tool or one of
+Dispatch's schedule tools (schedule.py's MCP server: timers, alarms and later home requests).
 
 Claude Code runs this with the tool call as JSON on stdin. It prints a deny decision for anything else, and for anything
 it can't read, so a bad input fails closed. It never allows a call: the house agent's --allowedTools and dontAsk mode
@@ -9,13 +10,13 @@ Run as a script: `python house_guard.py` (house.py writes that command into the 
 import json
 import sys
 
-PREFIX = "mcp__home-assistant__"
+PREFIXES = ("mcp__home-assistant__", "mcp__dispatch-schedule__")
 
 
 def decide(payload):
     """None to let the call go on to the normal checks, or the deny decision to print."""
     name = payload.get("tool_name") if isinstance(payload, dict) else None
-    if isinstance(name, str) and name.startswith(PREFIX) and len(name) > len(PREFIX):
+    if isinstance(name, str) and any(name.startswith(p) and len(name) > len(p) for p in PREFIXES):
         return None
     shown = name if isinstance(name, str) else "?"
     return {"hookSpecificOutput": {

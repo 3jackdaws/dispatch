@@ -56,7 +56,10 @@ A prompt to a Claude Code session (`claude:`, `agent:`) starts with the endpoint
 Dictation is sent when you say the submit word (`submit`), or by itself after a pause (`auto_submit`: `smart`, a
 number of seconds, or `off`).
 
-While you talk to an agent, the **HUD** at the top right shows the conversation. Its Done button hides it.
+While you talk to an agent, the **HUD** at the top right shows the conversation as the web UI's Agent tab does (the
+same messages, tool calls, Markdown and running sub-agents, drawn by the same `static/chat.js`), plus schedule cards.
+It shows "working…" until Claude's turn ends in the session's transcript, including prompts Claude Code queued while
+it was busy. Its Done button hides it.
 
 ### Menu bar
 
@@ -75,7 +78,8 @@ http://127.0.0.1:8881/, also opened from the menu bar.
   low agreement between the two is marked, which helps spot misheard or invented text. Transcripts are kept 30 days in
   `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them.
 - **Voice input**, **Audio**: settings, devices, endpoints, the mic test.
-- **Activity**: recent events and the log.
+- **Activity**: the schedule (timers, alarms, scheduled requests) with cancel buttons, then recent events and the log,
+  folded away until opened (each remembers its state in that browser).
 - **Status**: every part of Dispatch and what it depends on (launch agents, models, devices, the notes viewer, Home
   Assistant), each ok, warn or down, with Restart buttons.
 
@@ -93,10 +97,41 @@ own speaker.
   whatever macOS's default is at the moment.
 - **A phone can be an endpoint**: the notes app (below) has a mic button. Hold to talk, tap to keep listening.
 
+## Schedule (timers, alarms, later requests)
+
+Each entry belongs to the endpoint it was set from: a timer or alarm rings (chime, then a spoken line) on that
+endpoint's speaker, and a later request runs as if it was said there, with its reply spoken there.
+
+- **Kinds**: a **timer** (`--in 10m`), an **alarm** (`--at 7:30`, the next 7:30; also `tomorrow 7:30`, `fri 18:00`,
+  `2027-01-02 07:30`), or an **action**: `--prompt "..."` sent at that time to `--target agent` (the endpoint's agent
+  session, or `agent:<dir>`) or `--target home` (the house agent). Any of them can repeat: `--every "daily 7:30"`,
+  `"weekdays 6:30"`, `"mon,wed,fri 18:00"`, `"every 2h"`. Times are local and recomputed each time, so DST is handled.
+- **Permissions**: an action needs the endpoint's permission both when set and when it runs. A Public endpoint can only
+  schedule `home` requests.
+- **Voice**: "set a timer for ten minutes", "how long is left on the timer" and "cancel the timer" (a home wake phrase)
+  are answered by Dispatch itself. Alarms and later home requests go to the house agent, which has schedule tools
+  fixed to the endpoint that asked and to home requests only.
+- **CLI** (`make cli` links `~/.local/bin/dispatch`): `dispatch timer 10m [label] -e Office`,
+  `dispatch schedule add --at|--in|--every ... -e <endpoint> [-l label] [-p prompt -t agent|home]`,
+  `dispatch schedule list [--done]`, `dispatch schedule cancel <id|label|all>`. It takes explicit times; the agent calling
+  it turns "in half an hour" into `30m`.
+- **API**: `GET /v1/schedule` (entries, done, and the latest `events`), `POST /v1/schedule`
+  (`{"in"|"at"|"every", "endpoint", "label", "prompt", "target"}`), `DELETE /v1/schedule/{id|label|all}`. The web UI's
+  Activity tab and the phone app's Voice tab list entries with cancel buttons.
+- **Cards**: whatever sets or cancels an entry (voice, CLI, house agent, API, phone), the service publishes a
+  `schedule` event: `set`, `cancelled`, `rang` (a timer or alarm), `ran` (an action; with the agent's `directory`),
+  `refused` or `missed`. The HUD and the Agent tab show each as a card among the messages (icon, kind, label, endpoint,
+  countdown, recurrence, state; Cancel in the web UI), and the Activity tab lists the entries as the same cards. A
+  request that ran for an agent opens the HUD on that agent so its reply shows.
+- **Persistence**: `~/.config/dispatch/schedule.json` holds absolute due times (UTC epoch), written atomically. After
+  a restart an overdue one-off still fires, saying how late it is; a missed repeating entry runs once if it is less
+  than 3 hours late, otherwise it skips to its next time.
+
 ## Phone app (notes viewer)
 
 A read-only web app for the phone: browse and read the notes folder (`~/notes`), follow the Claude Code sessions in it
-and the house agent's, start or stop the voice service, mute endpoints, and talk to Dispatch.
+and the house agent's, start or stop the voice service, mute endpoints, see and cancel what is scheduled (Voice tab),
+  and talk to Dispatch.
 
 ```sh
 make notes-install   # start it at login (port 8890)
@@ -110,7 +145,7 @@ Open the URL once on the phone; a cookie keeps you signed in. To add it to the h
 Also: `make notes-status`, `notes-restart`, `notes-logs`, `notes-uninstall`.
 
 **Security in short**: the token grants read access to the whole notes folder. Nothing can be changed except the voice
-controls. HTML notes run in a sandbox and can't reach other notes or the controls. Don't forward port 8890 on the
+controls (including cancelling a scheduled entry; nothing can be scheduled from the phone). HTML notes run in a sandbox and can't reach other notes or the controls. Don't forward port 8890 on the
 router. Details: [docs/notes-viewer-security.md](docs/notes-viewer-security.md).
 
 ## Config

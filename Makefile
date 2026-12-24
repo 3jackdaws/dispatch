@@ -5,7 +5,7 @@ UID := $(shell id -u)
 SERVICE := local.dispatch
 UI := local.dispatch-ui
 
-.PHONY: app install uninstall restart status logs test notes-install notes-uninstall notes-restart notes-status notes-url notes-icons notes-logs
+.PHONY: app install uninstall restart status logs test cli notes-install notes-uninstall notes-restart notes-status notes-url notes-icons notes-logs
 
 # Build "Dispatch.app" (app/build.sh), install it to ~/Applications and load its two LaunchAgents: the service
 # (local.dispatch, the app's executable with --service: speech, TTS, HTTP on :8881) and the UI (local.dispatch-ui:
@@ -37,6 +37,10 @@ logs:
 
 test:
 	@$(PY) -m unittest discover -s tests -v
+
+# The dispatch command (bin/dispatch: timers, alarms and scheduled requests), linked into ~/.local/bin
+cli:
+	@mkdir -p $(HOME)/.local/bin && ln -sf $(CURDIR)/bin/dispatch $(HOME)/.local/bin/dispatch && echo "linked ~/.local/bin/dispatch"
 
 # The notes viewer is a separate process (port 8890), so these never touch the voice service.
 NOTES := local.dispatch-notes

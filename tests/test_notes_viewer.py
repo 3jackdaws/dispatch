@@ -232,7 +232,7 @@ class Http(unittest.TestCase):
 
 
 class FakeService(http.server.BaseHTTPRequestHandler):
-    """Stands in for Dispatch on 127.0.0.1:8881: /health, /status, and POST /v1/endpoints/<id>."""
+    """Stands in for Dispatch on 127.0.0.1:8881: /health, /status, POST /v1/endpoints/<id>, and the schedule (a1b2c3)."""
     seen = []
 
     def log_message(self, *args):
@@ -256,6 +256,12 @@ class FakeService(http.server.BaseHTTPRequestHandler):
                                               "voice": {"state": "idle"},
                                               "state": {"input": {"message": "listening on Mic"}}}],
                                "audio": {"devices": {"inputs": ["Mic"], "outputs": ["Speaker"]}}})
+        if self.path == "/v1/schedule":
+            return self._send({"entries": [{"id": "a1b2c3", "kind": "timer", "label": "tea", "endpoint": "office",
+                                            "endpoint_name": "Office", "action": "announce", "target": None,
+                                            "prompt": None, "rule": None, "next_due": 1.0e9, "left": 300.0,
+                                            "duration": 600, "created_at": 1.0e9, "last_result": "private"}],
+                               "done": [{"id": "ffffff"}]})
         if self.path == "/v1/voice/events":  # a stream: transcripts mixed with other events, then the end
             events = [{"channel": "voice", "event": "settings", "config": {}},
                       {"channel": "voice", "event": "transcript", "text": "turn the", "partial": "lights off"},
@@ -268,6 +274,10 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         self._send({"error": "not found"}, 404)
+
+    def do_DELETE(self):
+        FakeService.seen.append(("DELETE " + self.path, None))
+        return self._send({"cancelled": [{"id": "a1b2c3"}] if self.path == "/v1/schedule/a1b2c3" else []})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -337,6 +347,31 @@ class VoiceControl(unittest.TestCase):
         self.assertEqual(data["endpoints"][0]["name"], "Office")
         self.assertEqual(data["devices"]["outputs"], ["Speaker"])
         self.assertEqual(self.call("/api/voice/status", method="GET")[0], 401)
+
+    def test_the_schedule_is_listed_with_only_what_the_page_shows(self):
+        status, body = self.call("/api/voice/schedule", method="GET", headers={"Cookie": f"nv_auth={self.token}"})
+        self.assertEqual(status, 200)
+        [e] = json.loads(body)["entries"]
+        self.assertEqual((e["id"], e["label"], e["endpoint_name"], e["left"], e["every"]), ("a1b2c3", "tea", "Office", 300.0, None))
+        self.assertNotIn("last_result", e)  # what a request answered stays off the phone
+        self.assertEqual(self.call("/api/voice/schedule", method="GET")[0], 401)
+
+    def test_cancel_is_a_control_and_by_id_only(self):
+        FakeService.seen.clear()
+        self.assertEqual(self.call("/api/voice/schedule/cancel", headers={"X-Notes-Viewer": "1"},
+                                   body={"id": "a1b2c3"})[0], 401)
+        headers = {"Cookie": f"nv_auth={self.token}", "Content-Type": "application/x-www-form-urlencoded"}
+        self.assertEqual(self.call("/api/voice/schedule/cancel", headers=headers, body={"id": "a1b2c3"})[0], 403)
+        self.assertEqual(self.call("/api/voice/schedule/cancel", method="GET",
+                                   headers={"Cookie": f"nv_auth={self.token}"})[0], 404)
+        for body in ({"id": "all"}, {"id": "tea"}, {"id": "../x"}, {"id": "a1b2c3", "x": 1}, {}, [1]):
+            with self.subTest(body=body):
+                self.assertEqual(self.call("/api/voice/schedule/cancel", headers=self.ok_headers(), body=body)[0], 400)
+        self.assertEqual(FakeService.seen, [])  # nothing refused reached the service
+        status, body = self.call("/api/voice/schedule/cancel", headers=self.ok_headers(), body={"id": "a1b2c3"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(FakeService.seen, [("DELETE /v1/schedule/a1b2c3", None)])
+        self.assertEqual(self.call("/api/voice/schedule/cancel", headers=self.ok_headers(), body={"id": "abcdef"})[0], 404)
 
     def test_mute_goes_to_the_endpoint_as_enabled_only(self):
         FakeService.seen.clear()

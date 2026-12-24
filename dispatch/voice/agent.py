@@ -225,6 +225,34 @@ def messages(entry):
     return out
 
 
+INTERRUPTED = "[Request interrupted"  # what Claude Code writes as a user line when the user stops a turn
+
+
+def queued(entry):
+    """A prompt Claude Code got while it was busy, written as an attachment (queued_command) rather than a user line,
+    as the user line it stands for; None for any other line. Claude takes it up within the turn under way, so without
+    this the reply to a prompt said while it answered a task notification would be left out with that notice's."""
+    a = entry.get("attachment") if entry.get("type") == "attachment" else None
+    if not isinstance(a, dict) or a.get("type") != "queued_command" or not isinstance(a.get("prompt"), str):
+        return None
+    return {"type": "user", "message": {"role": "user", "content": a["prompt"]},
+            "timestamp": a.get("timestamp") or entry.get("timestamp")}
+
+
+def turn_end(entry):
+    """True for the line that ends Claude's turn: its last reply (a stop reason other than tool_use) or the user
+    stopping it."""
+    msg = entry.get("message") or {}
+    if entry.get("isSidechain"):
+        return False
+    if entry.get("type") == "assistant":
+        return msg.get("stop_reason") not in (None, "tool_use")
+    content = msg.get("content")
+    text = content if isinstance(content, str) else next(
+        (b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"), "")
+    return entry.get("type") == "user" and text.lstrip().startswith(INTERRUPTED)
+
+
 def turn_start(entry):
     """A transcript line that starts a turn -> "notice" (a background task finished, e.g. Claude's own `say`)
     or "prompt"; None for any other line."""
@@ -233,8 +261,8 @@ def turn_start(entry):
         return None
     texts = [content] if isinstance(content, str) else [
         b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"]
-    if not texts:
-        return None  # a tool result
+    if not texts or texts[0].lstrip().startswith(INTERRUPTED):
+        return None  # a tool result, or the turn being stopped
     return "notice" if texts[0].lstrip().startswith("<task-notification>") else "prompt"
 
 
@@ -245,18 +273,20 @@ class Transcript:
         self.path, self.projects = path, projects
         self.file, self.offset, self.rest = False, 0, b""  # False: not looked yet (None: no transcript)
         self.notice = False  # in a turn a task notification started: Claude's reply to it is left out
+        self.busy = False  # Claude is in a turn (a prompt or a notice started one, and it hasn't ended)
 
     @property
     def session(self):
         return os.path.basename(self.file)[:-len(".jsonl")] if self.file else None
 
     def poll(self):
-        """-> (reset, new messages), or None if nothing changed. reset: a different session (or the first
-        look), whose messages these are from the start (the last MAX_MESSAGES)."""
+        """-> (reset, new messages), or None if nothing changed (busy included). reset: a different session (or the
+        first look), whose messages these are from the start (the last MAX_MESSAGES)."""
         latest = latest_transcript(self.path, self.projects)
         reset = latest != self.file
+        was_busy = self.busy
         if reset:
-            self.file, self.offset, self.rest, self.notice = latest, 0, b"", False
+            self.file, self.offset, self.rest, self.notice, self.busy = latest, 0, b"", False, False
         if not self.file:
             return (True, []) if reset else None
         try:
@@ -271,14 +301,17 @@ class Transcript:
         for line in lines:
             try:
                 entry = json.loads(line)
+                entry = queued(entry) or entry
                 turn = turn_start(entry)
                 if turn:
-                    self.notice = turn == "notice"
+                    self.notice, self.busy = turn == "notice", True
+                elif turn_end(entry):
+                    self.busy = False
                 if not (self.notice and entry.get("type") == "assistant"):
                     new += messages(entry)
             except (ValueError, AttributeError):
                 continue
-        if not reset and not new:
+        if not reset and not new and self.busy == was_busy:
             return None
         return reset, new[-MAX_MESSAGES:]
 
