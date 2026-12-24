@@ -14,6 +14,8 @@ UI := local.dispatch-ui
 app install:
 	app/build.sh
 	@for l in $(SERVICE) $(UI); do launchctl bootout gui/$(UID)/$$l 2>/dev/null || true; done
+	@# bootout returns before the job is gone, and bootstrap fails (error 5) while it is still there
+	@for l in $(SERVICE) $(UI); do for i in $$(seq 1 50); do launchctl print gui/$(UID)/$$l >/dev/null 2>&1 || break; sleep 0.2; done; done
 	rm -rf "$(APP)"
 	mv "app/build/Dispatch.app" "$(APP)"
 	cp launchd/$(SERVICE).plist launchd/$(UI).plist $(AGENTS)/
@@ -43,6 +45,7 @@ TOKEN := $(CURDIR)/notes-viewer.token
 
 notes-install:
 	@cp launchd/$(NOTES).plist $(AGENTS)/ && launchctl bootout gui/$(UID)/$(NOTES) 2>/dev/null; \
+		for i in $$(seq 1 50); do launchctl print gui/$(UID)/$(NOTES) >/dev/null 2>&1 || break; sleep 0.2; done; \
 		launchctl bootstrap gui/$(UID) $(AGENTS)/$(NOTES).plist && echo "loaded $(NOTES)"
 
 notes-uninstall:

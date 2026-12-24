@@ -391,14 +391,6 @@ class EndpointsApi(unittest.TestCase):
         self.assertEqual(self.client.delete("/v1/endpoints/office").status_code, 200)
         self.assertEqual([e["id"] for e in self.svc.config.get()["endpoints"]], ["lobby"])
 
-    def test_the_old_input_and_output_routes_change_the_first_endpoint(self):
-        self.client.post("/v1/endpoints", json={"name": "Lobby"})
-        r = self.client.post("/v1/config", json={"input": "USB PnP Audio Device", "output": "Fosi"})
-        self.assertEqual(r.status_code, 200, r.text)
-        first, second = self.svc.config.get()["endpoints"]
-        self.assertEqual((first["input"], first["output"]), ("USB PnP Audio Device", "Fosi"))
-        self.assertEqual(second["input"], "System default")
-
     def test_speech_goes_to_the_named_endpoint_speaker(self):
         self.client.post("/v1/endpoints", json={"name": "Lobby", "preset": "public"})
         self.client.post("/v1/endpoints/lobby", json={"output": "Fosi"})
@@ -430,10 +422,10 @@ class EndpointsApi(unittest.TestCase):
         self.assertEqual(self.client.get("/v1/audio/level?endpoint=nobody").status_code, 404)
         self.assertEqual(self.client.get("/v1/audio/level").status_code, 200)
 
-    def test_status_carries_the_endpoints_and_the_old_device_keys(self):
+    def test_status_carries_the_endpoints(self):
         status = self.client.get("/status").json()
         self.assertEqual(status["endpoints"][0]["name"], "Office")
-        self.assertEqual(status["config"]["input"], SPEAKERPHONE)
+        self.assertEqual(status["endpoints"][0]["input"], SPEAKERPHONE)
         self.assertIn("input", status["audio"])
 
 GLOBAL_PHRASES = [{"phrase": "Input", "action": "type"}, {"phrase": "Computer", "action": "agent:/tmp"},

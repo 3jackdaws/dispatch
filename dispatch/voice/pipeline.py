@@ -5,7 +5,6 @@ Moved from knob-thing's voice/voice.py. The logic is unchanged; what changed is 
 """
 import math
 import queue
-import re
 import subprocess
 import threading
 import time
@@ -29,7 +28,7 @@ WAKE_OVERLAP_SEC = 0.5  # more than that, so a wake phrase on the edge of the wi
 WAKE_WINDOW_BLOCKS = math.ceil((WAKE_WINDOW_SEC + WAKE_OVERLAP_SEC) / BLOCK_SEC)
 RELEASE_TAIL_SEC = 0.3  # keep hearing this long after the talk button is let go: the last word trails off
 
-SOUNDS = {"wake": "Tink", "submit": "Glass", "sleep": "Bottle", "hold": "Pop"}  # the "sound" command changes them
+SOUNDS = {"wake": "Tink", "submit": "Glass", "sleep": "Bottle", "hold": "Pop"}  # the settings change the submit sound
 
 
 def run_hook(command, emit):
@@ -520,17 +519,6 @@ class VoiceInput:
             self.submit()
         elif kind == "cancel":
             self.cancel()
-        elif kind == "auto-submit":
-            try:
-                self.auto.set(cmd.get("mode", "off"))
-            except ValueError:
-                self.emit({"event": "error", "message": f"bad auto-submit {cmd.get('mode')!r}"})
-        elif kind == "on-wake":
-            self.on_wake = str(cmd.get("command") or "")
-        elif kind == "sound":
-            for name, sound in cmd.items():
-                if name in SOUNDS:
-                    self.sounds[name] = str(sound) if re.fullmatch(r"[A-Za-z ]+", str(sound)) else SOUNDS[name]
         elif kind == "settings":
             self.apply(cmd.get("voice") or {})
         elif kind == "mute":

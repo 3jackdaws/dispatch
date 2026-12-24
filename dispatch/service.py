@@ -198,7 +198,7 @@ class Service:
         return next((ep for ep in self.config.get()["endpoints"] if ep["id"] == eid), None)
 
     def primary(self):
-        """The first endpoint: the one the older routes (the dial, POST /v1/config input and output) act on."""
+        """The first endpoint: the one the dial's commands act on."""
         eps = self.config.get()["endpoints"]
         return eps[0] if eps else None
 
@@ -432,7 +432,6 @@ class Service:
         eps = [{**ep, "running": ep["id"] in self.pipes, "voice": self.ep_voice.get(ep["id"]),
                 "state": {"input": aud["input"], "output": aud["output"]}, "level": aud["level"]}
                for ep, aud in zip(cfg["endpoints"], audio["endpoints"])]
-        first = cfg["endpoints"][0] if cfg["endpoints"] else None
         return {
             "service": {"version": __version__, "pid": os.getpid(), "started": self.started,
                         "uptime": round(time.time() - self.started, 1)},
@@ -446,8 +445,7 @@ class Service:
             "endpoints": eps,
             "audio": audio,
             "permissions": permissions(),
-            # the first endpoint's devices under the names the older clients use
-            "config": {**cfg, "input": first["input"] if first else None, "output": first["output"] if first else None},
+            "config": cfg,
         }
 
     def health(self):

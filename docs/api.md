@@ -17,7 +17,7 @@ Speech to a missing speaker fails with HTTP 500; it is never sent to another dev
 
 - `GET /status` (everything), `GET /v1/log?lines=N`, `GET /v1/audio/level?endpoint=` (the mic test).
 - `GET /v1/status`: the Status tab's checks, grouped by service (`status.py`), each ok, warn or down, cached 5 s.
-- `POST /v1/config` `{input?, output?, muted?, tts?, hud?}`: input and output change the first endpoint's devices.
+- `POST /v1/config` `{muted?, tts?, hud?}`. An endpoint's devices are changed with `POST /v1/endpoints/<id>`.
 - `POST /v1/audio/restart` (reopens all streams), `POST /v1/service/restart` (the service exits; launchd starts it).
 
 ## Endpoints
@@ -34,9 +34,9 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
 ## Voice
 
 - `GET` and `POST /v1/voice/settings` `{voice: {...}}`: checked before saving, 400 with `errors` if a value is bad.
-- `POST /v1/voice/command` `{cmd}`: `toggle`, `listen`, `sleep`, `press`, `release`, `submit`, `cancel`, `wake`,
-  `wake-toggle`, `auto-submit`, `sound`, `on-wake`, and `mute` with `on`. While voice input is off, dictation commands
-  return `{ok: false, ignored}`.
+- `POST /v1/voice/command` `{cmd}`: `toggle`, `listen`, `sleep`, `press`, `release`, `submit`, `cancel`,
+  `wake-toggle`, and `mute` with `on`. While voice input is off, dictation commands return `{ok: false, ignored}`.
+  Settings (auto-submit, sounds, the on-wake command) are changed with `POST /v1/voice/settings`.
 - `GET /v1/agents` (each agent's directory, screen name and messages), `GET /v1/subagents` (the Agent tool's runs in
   each agent's session).
 - `GET /v1/transcripts?endpoint=all|<id or name>&since=<epoch>&until=<epoch>&before=<next>&limit=50&group=1`: what the

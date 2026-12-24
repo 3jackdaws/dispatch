@@ -14,8 +14,7 @@ PATH = os.environ.get("DISPATCH_CONFIG") or os.path.expanduser("~/.config/dispat
 SPEAKERPHONE = "EMEET OfficeCore M0 Plus"
 
 DEFAULTS = {
-    # The first endpoint is the one that POST /v1/config input and output, the dial's commands and speech without an
-    # endpoint use.
+    # The first endpoint is the one the dial's commands, the menu bar's devices and speech without an endpoint use.
     "endpoints": [endpoints.new("Office", SPEAKERPHONE, SPEAKERPHONE, "private", id="office")],
     "muted": False,
     "tts": {"voice": "bm_george", "speed": 1.1},

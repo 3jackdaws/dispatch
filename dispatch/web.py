@@ -210,14 +210,7 @@ def create_app(svc):
         body = await request.json()
         logmod.get("service").info("config request from %s UA=%r body=%s", request.client,
                                    request.headers.get("user-agent"), json.dumps(body))
-        changes, errors, device = {}, [], {}
-        for key in ("input", "output"):  # the older routes: the first endpoint's devices
-            if key in body:
-                name = str(body[key] or "").strip()
-                if not name:
-                    errors.append(f"{key}: choose a device or System default")
-                else:
-                    device[key] = name
+        changes, errors = {}, []
         if "tts" in body:
             t = body["tts"] or {}
             tts = {}
@@ -246,17 +239,12 @@ def create_app(svc):
                 except (TypeError, ValueError):
                     errors.append("HUD height: a % of the screen")
             changes["hud"] = hud
-        if device:
-            eps = svc.config.get()["endpoints"]
-            changes["endpoints"] = [{**eps[0], **device}, *eps[1:]]
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
         if changes:
             svc.config.update(changes)
             svc.audio.poke()
             logmod.get("service").info("settings changed: %s", json.dumps(changes))
-            if "endpoints" in changes:
-                svc.sync_pipelines()
         if "muted" in body:
             svc.set_mute(bool(body["muted"]))
         elif changes:

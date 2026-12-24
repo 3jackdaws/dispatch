@@ -361,7 +361,9 @@ class Menu(rumps.App):
             menu.add(item)
 
     def choose(self, kind, name):
-        self.call("/v1/config", {kind: name}, alert=lambda e: f"Could not change the {kind} device: {e}")
+        """The menu's devices are the first endpoint's (the one the audio status's input and output describe)."""
+        eid = self.s["endpoints"][0]["id"]
+        self.call(f"/v1/endpoints/{eid}", {kind: name}, alert=lambda e: f"Could not change the {kind} device: {e}")
 
     # -- actions: the calls run in worker threads; a failure is shown as an alert, then the state is polled again
 
