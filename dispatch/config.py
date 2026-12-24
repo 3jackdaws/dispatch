@@ -2,8 +2,6 @@
 
 Devices are stored by name, never by index, and resolved again every time a stream opens. "System default" is an
 explicit choice, not a fallback. An endpoint is a microphone and a speaker with the permissions it has (endpoints.py).
-A settings file from before endpoints had one input and output at the top level: those become the endpoint Office,
-with every permission, so what it did before still happens.
 """
 import copy
 import json
@@ -16,8 +14,8 @@ PATH = os.environ.get("DISPATCH_CONFIG") or os.path.expanduser("~/.config/dispat
 SPEAKERPHONE = "EMEET OfficeCore M0 Plus"
 
 DEFAULTS = {
-    # The first endpoint is the one the older routes use (POST /v1/config input and output, the dial's commands, speech
-    # without an endpoint).
+    # The first endpoint is the one that POST /v1/config input and output, the dial's commands and speech without an
+    # endpoint use.
     "endpoints": [endpoints.new("Office", SPEAKERPHONE, SPEAKERPHONE, "private", id="office")],
     "muted": False,
     "tts": {"voice": "bm_george", "speed": 1.1},
@@ -45,16 +43,6 @@ def _merge(base, over):
     return out
 
 
-def migrate(raw):
-    """A settings file from before endpoints -> the same file with endpoints: one, Office, from its input and output."""
-    if "endpoints" not in raw:
-        raw["endpoints"] = [endpoints.new("Office", raw.get("input") or SPEAKERPHONE,
-                                          raw.get("output") or SPEAKERPHONE, "private", id="office")]
-    raw.pop("input", None)
-    raw.pop("output", None)
-    return raw
-
-
 class Config:
     def __init__(self, path=PATH):
         self.path = path
@@ -62,8 +50,7 @@ class Config:
         self.data = copy.deepcopy(DEFAULTS)
         try:
             with open(path) as f:
-                self.data = _merge(DEFAULTS, migrate(json.load(f)))
-            self.data.pop("filler", None)  # retired: a settings file saved while the thinking filler existed
+                self.data = _merge(DEFAULTS, json.load(f))
         except (OSError, ValueError):
             pass  # first run, or unreadable: the defaults (the next save rewrites the file)
         self.data["endpoints"] = [endpoints.normalise(e) for e in self.data["endpoints"]]

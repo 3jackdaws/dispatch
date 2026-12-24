@@ -1,4 +1,4 @@
-"""The HTTP API and web UI on 127.0.0.1:8881. The Kokoro endpoints are the ones kokoro-native had (speak uses them)."""
+"""The HTTP API and web UI on 127.0.0.1:8881. The speech routes are what `speak` uses."""
 import asyncio
 import json
 import os
@@ -563,10 +563,6 @@ def create_app(svc):
         if not 0.25 <= speed <= 4.0:
             raise ValueError("speed must be between 0.25 and 4")
         return text, ",".join(parts), speed
-
-    @app.get("/health/tts")
-    def tts_health():
-        return svc.health()
 
     @app.post("/v1/audio/play")
     async def play(request: Request):

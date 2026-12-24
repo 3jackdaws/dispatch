@@ -15,7 +15,7 @@ Speech to a missing speaker fails with HTTP 500; it is never sent to another dev
 
 ## Status and control
 
-- `GET /status` (everything), `GET /v1/devices`, `GET /v1/log?lines=N`, `GET /v1/audio/level?endpoint=` (the mic test).
+- `GET /status` (everything), `GET /v1/log?lines=N`, `GET /v1/audio/level?endpoint=` (the mic test).
 - `GET /v1/status`: the Status tab's checks, grouped by service (`status.py`), each ok, warn or down, cached 5 s.
 - `POST /v1/config` `{input?, output?, muted?, tts?, hud?}`: input and output change the first endpoint's devices.
 - `POST /v1/audio/restart` (reopens all streams), `POST /v1/service/restart` (the service exits; launchd starts it).

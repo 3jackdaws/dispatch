@@ -6,12 +6,12 @@ import threading
 class AppTarget:
     """Types into one app with CGEvents: the one in front when dictation started, or a new Claude Code window.
     Nothing is typed while another app is in front. Needs Accessibility permission for the app that runs
-    this (the settings app, or your terminal)."""
+    this (Dispatch, or your terminal)."""
 
     def __init__(self, emit, terminal=None):
-        from . import keys as claude_dial
+        from . import keys
         from . import launch
-        self.dial, self.launch, self.emit = claude_dial, launch, emit
+        self.keys, self.launch, self.emit = keys, launch, emit
         self.terminal = terminal  # where claude: wake phrases open Claude Code; None: the system's default
         self.app = None  # bundle ID of the app we type into
         self.opening = None  # the osascript opening a Claude Code window, until the window is up
@@ -28,7 +28,7 @@ class AppTarget:
                 self.emit({"event": "error", "message": f"can't open a terminal: {e}"})
                 self.app = None
             return True
-        app, self.opening = self.dial.frontmost_app(), None
+        app, self.opening = self.keys.frontmost_app(), None
         new, self.app = app != self.app, app
         return new
 
@@ -42,23 +42,23 @@ class AppTarget:
                 self.emit({"event": "error", "message": f"can't open Claude Code: {error}"})
                 self.app = None
             self.opening = None
-        app = self.dial.frontmost_app()
+        app = self.keys.frontmost_app()
         ok = self.app is not None and app == self.app
         if not ok and app != self.blocked:
-            self.emit({"event": "blocked", "app": app, "name": self.dial.app_name(app) if app else None,
-                       "want": self.app, "want_name": self.dial.app_name(self.app) if self.app else None})
+            self.emit({"event": "blocked", "app": app, "name": self.keys.app_name(app) if app else None,
+                       "want": self.app, "want_name": self.keys.app_name(self.app) if self.app else None})
         self.blocked = None if ok else app
         return ok
 
     def type_text(self, text):
-        self.dial.type_text(text)
+        self.keys.type_text(text)
 
     def backspace(self, n):
         for _ in range(n):
-            self.dial.press("backspace")
+            self.keys.press("backspace")
 
     def enter(self):
-        self.dial.press("enter")
+        self.keys.press("enter")
 
 
 class AgentTarget:

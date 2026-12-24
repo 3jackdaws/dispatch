@@ -89,7 +89,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/service.py` | wires the audio engine, TTS and each endpoint's voice input together; the event bus |
 | `dispatch/audio.py`, `devices.py` | the audio engine (watchdog, reopening, output, chimes); device list and IDs from CoreAudio |
 | `dispatch/endpoints.py` | endpoints: permissions, presets, and the check every action goes through |
-| `dispatch/config.py` | settings in `~/.config/dispatch/config.json`, and the migration from before endpoints |
+| `dispatch/config.py` | settings in `~/.config/dispatch/config.json` |
 | `dispatch/tts.py` | Kokoro generation and playback |
 | `dispatch/web.py` | the HTTP API and server-sent events |
 | `dispatch/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |

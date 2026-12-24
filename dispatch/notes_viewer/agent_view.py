@@ -209,8 +209,3 @@ def _etag(path):
                 continue
             parts += [s.st_mtime_ns, s.st_size]
     return '"' + hashlib.sha1(repr(parts).encode()).hexdigest()[:20] + '"'
-
-
-def etag_for(sid, source="notes"):
-    path = session_path(sid, source)
-    return None if path is None else _etag(path)

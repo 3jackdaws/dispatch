@@ -5,7 +5,7 @@ viewer runs from `.venv` directly; `make notes-restart` picks up changes.
 
 ## Tests
 
-`make test` runs the unit tests (`tests/test_*.py`): endpoint migration, permissions and refusals, each endpoint's wake
+`make test` runs the unit tests (`tests/test_*.py`): endpoint settings, permissions and refusals, each endpoint's wake
 phrase targets, shared devices (with fake streams), Home Assistant (against a local fake server), the settings and
 commands, the house agent (its hook, its command line, the fallback to Assist, and the reply spoken on the asking
 endpoint, with Claude mocked), the notes viewer, the sub-agent reader and wake-phrase matching. No models load and no

@@ -9,9 +9,6 @@ from pathlib import Path
 
 NOTES_ROOT = Path(os.environ.get("NOTES_VIEWER_ROOT", "/Users/ian/notes")).resolve()
 
-# text files larger than this are offered as a download instead of being rendered
-TEXT_VIEW_LIMIT = 2_000_000
-
 MARKDOWN_EXT = {".md", ".markdown", ".mdx"}
 HTML_EXT = {".html", ".htm"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".avif", ".bmp"}

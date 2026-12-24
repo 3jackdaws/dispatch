@@ -1,4 +1,4 @@
-"""Audio endpoints: settings migration, permissions enforced before anything runs, shared devices, Home Assistant, and the
+"""Audio endpoints: settings, permissions enforced before anything runs, shared devices, Home Assistant, and the
 endpoints API. Nothing is loaded and no audio device is opened (the streams are fakes); run with `make test`.
 """
 import http.server
@@ -16,7 +16,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from dispatch import audio, devices, endpoints, home
-from dispatch.config import SPEAKERPHONE, Config, migrate
+from dispatch.config import SPEAKERPHONE, Config
 from dispatch.service import Bus, Service
 from dispatch.voice import pipeline
 from dispatch.voice.dictation import Commands, wake_phrase
@@ -30,42 +30,21 @@ def office(**over):
                                 **over})
 
 
-class Migration(unittest.TestCase):
-    def test_old_input_and_output_become_office_with_every_permission(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "config.json")
-            with open(path, "w") as f:
-                json.dump({"input": "System default", "output": "Fosi", "muted": False, "tts": {"voice": "bm_george",
-                           "speed": 1.1}}, f)
-            cfg = Config(path)
-            eps = cfg.get()["endpoints"]
-            self.assertEqual(len(eps), 1)
-            self.assertEqual((eps[0]["name"], eps[0]["id"]), ("Office", "office"))
-            self.assertEqual((eps[0]["input"], eps[0]["output"]), ("System default", "Fosi"))
-            self.assertEqual(eps[0]["permissions"], {k: True for k in endpoints.CAPABILITIES})
-            self.assertTrue(eps[0]["enabled"])
-            self.assertIsNone(eps[0]["wake_phrases"])
-            self.assertNotIn("input", cfg.get())
-            cfg.update({"muted": True})
-            with open(path) as f:
-                saved = json.load(f)
-            self.assertNotIn("input", saved)
-            self.assertNotIn("output", saved)
-            self.assertEqual(saved["endpoints"][0]["output"], "Fosi")
-
+class Settings(unittest.TestCase):
     def test_no_file_gives_the_speakerphone_office(self):
         with tempfile.TemporaryDirectory() as d:
             eps = Config(os.path.join(d, "missing.json")).get()["endpoints"]
             self.assertEqual((eps[0]["input"], eps[0]["output"]), (SPEAKERPHONE, SPEAKERPHONE))
 
-    def test_a_file_with_endpoints_is_kept_and_stray_keys_dropped(self):
-        raw = {"input": "old", "endpoints": [{"name": "Den", "input": "Mic"}]}
-        out = migrate(raw)
-        self.assertEqual(out["endpoints"], [{"name": "Den", "input": "Mic"}])
-        self.assertNotIn("input", out)
-        ep = endpoints.normalise(out["endpoints"][0])
-        self.assertEqual(ep["permissions"], {k: False for k in endpoints.CAPABILITIES}, "missing permissions are off")
-        self.assertTrue(ep["enabled"])
+    def test_a_saved_endpoint_is_kept_and_missing_permissions_are_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            with open(path, "w") as f:
+                json.dump({"endpoints": [{"name": "Den", "input": "Mic"}]}, f)
+            ep = Config(path).get()["endpoints"][0]
+            self.assertEqual((ep["name"], ep["input"]), ("Den", "Mic"))
+            self.assertEqual(ep["permissions"], {k: False for k in endpoints.CAPABILITIES})
+            self.assertTrue(ep["enabled"])
 
 
 class Permissions(unittest.TestCase):

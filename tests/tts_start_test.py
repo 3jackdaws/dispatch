@@ -2,7 +2,7 @@
 
 Nothing plays: sounddevice's OutputStream is replaced by a fake that records what it is given, and the watchdog thread
 is not started. The race is forced deterministically: the first write of a job holds the output lock, and the idle
-check runs from another thread while that write is in progress, as the watchdog's does. Run with `make test`.
+check runs from another thread while that write is in progress, as the watchdog's does. Run by hand: .venv/bin/python tests/tts_start_test.py.
 """
 import os
 import sys

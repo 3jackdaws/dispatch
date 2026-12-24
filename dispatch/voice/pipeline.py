@@ -535,13 +535,10 @@ class VoiceInput:
             self.apply(cmd.get("voice") or {})
         elif kind == "mute":
             self.muted = bool(cmd.get("on"))
-            self.emit({"event": "voice-mute", "muted": self.muted})
             if self.muted and self.listening:
                 self.stop("muted")
             elif not self.listening:
                 self.set_state("idle")  # the service shows "off" while muted or switched off
-        elif kind == "bad":
-            self.emit({"event": "error", "message": f"bad command: {cmd['error']}"})
         elif kind not in ("listen", "sleep"):
             self.emit({"event": "error", "message": f"unknown command {kind!r}"})
 
