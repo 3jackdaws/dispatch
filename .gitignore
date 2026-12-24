@@ -6,8 +6,6 @@ __pycache__/
 # Build output (make app)
 app/build/
 
-# Local snapshots (not part of the project)
-backup/
 
 # Logs and crash output
 *.log

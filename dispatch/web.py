@@ -528,7 +528,7 @@ def create_app(svc):
         subprocess.Popen(["open", f"x-apple.systempreferences:com.apple.preference.security?{pane}"])
         return {"ok": True}
 
-    # -- Kokoro (kokoro-native's API, unchanged)
+    # -- Kokoro: speech and voices
 
     @app.get("/v1/audio/voices")
     async def voices():

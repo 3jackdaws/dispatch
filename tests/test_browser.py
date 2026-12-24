@@ -4,7 +4,6 @@ the notes viewer's relay of the page's calls (its token check). Nothing is loade
 """
 import base64
 import io
-import json
 import queue
 import threading
 import time
@@ -15,10 +14,9 @@ from unittest import mock
 import numpy as np
 from fastapi.testclient import TestClient
 
-from dispatch import audio, browser, endpoints
+from dispatch import browser, endpoints
 from dispatch.audio import WebMic
 from dispatch.browser import WebSink
-from dispatch.voice import pipeline
 from dispatch.voice.dictation import Commands, wake_phrase
 from dispatch.web import create_app
 

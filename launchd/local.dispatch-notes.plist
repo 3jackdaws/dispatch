@@ -19,7 +19,7 @@
 		<key>PATH</key>
 		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
 	</dict>
-	<!-- Read-only web app for the notes folder on the home LAN, port 8890 (see dispatch/notes_viewer/README). -->
+	<!-- Read-only web app for the notes folder on the home LAN, port 8890 (see README). -->
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>

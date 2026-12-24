@@ -1,5 +1,5 @@
 """Where dictation goes: the app in front (AppTarget), a new Claude Code window (launch), or a Claude Code session kept
-running in screen (AgentTarget, agent.py). Moved from knob-thing unchanged except for the imports."""
+running in screen (AgentTarget, agent.py)."""
 import queue
 import threading
 

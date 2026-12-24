@@ -85,8 +85,8 @@ def _words(text):
 def align(canary, parakeet):
     """One alignment of the two texts, as columns (canary word or None, parakeet word or None, similarity, status):
     status is "same" (the identical word), "near" (a near-miss, see similar), "differ" (paired, nothing alike),
-    "canary-only" or "parakeet-only" (a word the other model didn't write). It's the backtrace of the same soft edit
-    distance agreement() used to take, so the columns are the score's own work."""
+    "canary-only" or "parakeet-only" (a word the other model didn't write). It's the backtrace of the soft edit
+    distance the score is summed from, so the columns are the score's own work."""
     a, b = _words(canary), _words(parakeet)
     n, m = len(a), len(b)
     cost = [[0.0] * (m + 1) for _ in range(n + 1)]  # the least cost of lining up a[:i] with b[:j]

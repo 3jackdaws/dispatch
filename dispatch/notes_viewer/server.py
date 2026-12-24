@@ -39,7 +39,6 @@ import os
 import re
 import ssl
 import urllib.error
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -402,7 +401,7 @@ def make_handler(token: str):
             self._control()
 
         def _control(self):
-            """POST /api/voice/...: the voice controls. Any other POST is refused, as before."""
+            """POST /api/voice/...: the voice controls. Any other POST is refused."""
             url = urlsplit(self.path)
             query = parse_qs(url.query, keep_blank_values=True)
             path = url.path

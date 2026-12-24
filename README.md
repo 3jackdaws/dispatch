@@ -61,7 +61,7 @@ While you talk to an agent, the **HUD** at the top right shows the conversation.
 🎙 listening · 🔊 speaking · 💤 idle · ⏳ loading · 🔇 voice input off or mic muted · ⚠️ a device is missing ·
 ⭕ the service is not running.
 
-The menu switches devices, mutes the mic, stops speech, opens the web UI and quits. Quit stays quit until the next
+The menu switches the first endpoint's devices, mutes the mic, stops speech, opens the web UI and quits. Quit stays quit until the next
 login.
 
 ### Web UI
@@ -87,7 +87,8 @@ own speaker.
 - **Wake phrases**: each endpoint picks which phrases it hears and can give a phrase its own target. For example, the
   kitchen sends "Computer" to `home` while the office sends it to `agent:~/notes`.
 - **Devices are chosen by name and never swapped silently.** If one is missing, the menu bar shows ⚠️ and Dispatch
-  keeps retrying the mic. Speech is never sent to another device. "System default" is a choice of its own.
+  keeps retrying the mic. Speech is never sent to another device. "System default" is a choice of its own: it follows
+  whatever macOS's default is at the moment.
 - **A phone can be an endpoint**: the notes app (below) has a mic button. Hold to talk, tap to keep listening.
 
 ## Phone app (notes viewer)
@@ -101,7 +102,7 @@ make notes-url       # print the URL with its access token
 ```
 
 Open the URL once on the phone; a cookie keeps you signed in. To add it to the home screen, use the URL with
-`?token=`. The phone's mic button needs https (set `NOTES_VIEWER_TLS_CERT` and `NOTES_VIEWER_TLS_KEY` in
+`?token=`. The phone's mic button needs https (set `DISPATCH_NOTES_TLS_CERT` and `DISPATCH_NOTES_TLS_KEY` in
 `launchd/local.dispatch-notes.plist`, or put it behind a proxy).
 
 Also: `make notes-status`, `notes-restart`, `notes-logs`, `notes-uninstall`.

@@ -3,11 +3,9 @@ file, HTTP), the grouping and counts, and the cache. No network, no launchd, no 
 """
 import json
 import os
-import queue
 import tempfile
 import time
 import unittest
-import urllib.error
 from types import SimpleNamespace
 from unittest import mock
 

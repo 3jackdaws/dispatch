@@ -1,7 +1,6 @@
 """Voice input: wake phrases, speech-to-text, typing into apps and Claude Code sessions.
 
-Moved from knob-thing's voice/voice.py. The logic is unchanged; what changed is where the microphone blocks come from
-(the audio engine, opened and watched by name) and where events go (the service's bus instead of stdout).
+The microphone blocks come from the audio engine (opened and watched by name), and events go to the service's bus.
 """
 import math
 import queue
@@ -12,7 +11,6 @@ import time
 from .. import endpoints
 from ..log import get
 from .dictation import AutoSubmit, Commands, Dictation, TalkButton, punctuate, wake_phrase
-from .loading import LoadProgress
 from .targets import Targets
 
 log = get("pipeline")
@@ -386,8 +384,7 @@ class VoiceInput:
         if text or info:
             self.record("sent" if text else "empty", info, reason=how, prompt=text)
         self.show()
-        # The submit chime already says it's done. With afplay the two chimes overlapped and sounded like one; on a
-        # single output stream they play one after the other, so a submit no longer adds the sleep chime.
+        # The submit chime already says it's done, so a sent phrase adds no sleep chime.
         self.sleep("sent", chime=not text)
 
     def cancel(self):

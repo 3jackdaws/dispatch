@@ -1,4 +1,4 @@
-// Agent conversations for the web UI's Agent panel and the HUD (from knob-thing's logic.js and conversation.js):
+// Agent conversations for the web UI's Agent panel and the HUD:
 // Claude's Markdown as elements, the chat bubbles (chat.css), and the HUD's state from the service's events.
 // Loads in a page (window.chat) or in node for the tests (module.exports).
 (function (exports) {

@@ -1,6 +1,6 @@
 """Kokoro-82M on MLX (Apple Silicon): synthesis and playback on the chosen output device.
 
-Same behaviour as the kokoro-native service it replaces (see README): strict FIFO playback, stop cuts the sound
+Playback is strict FIFO: stop cuts the sound
 within about 10 ms, and a speak request with wait=true returns once its audio has played. One generation thread owns
 all MLX work (MLX streams are per-thread); one writer thread owns the output device. Two FIFO queues mean generating
 a later job can overlap playing an earlier one, while the audio reaches the device in request order.

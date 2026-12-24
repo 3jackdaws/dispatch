@@ -16,8 +16,8 @@ def main():
 
     server.setup_logging()
     token = auth.load_or_create()
-    cert = os.environ.get("NOTES_VIEWER_TLS_CERT")
-    key = os.environ.get("NOTES_VIEWER_TLS_KEY")
+    cert = os.environ.get("DISPATCH_NOTES_TLS_CERT")
+    key = os.environ.get("DISPATCH_NOTES_TLS_KEY")
     httpd = server.build(args.host, args.port, token, cert, key)
     scheme = "https" if httpd.tls else "http"
     log.info("serving %s on %s://%s:%d (root %s)", files_root(), scheme, args.host, args.port, files_root())

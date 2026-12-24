@@ -231,7 +231,7 @@ class Http(unittest.TestCase):
         self.assertIn(f"token={self.token}", json.loads(self.request("/manifest.webmanifest", headers=self.cookie())[2])["start_url"])
 
 
-class FakeVoiceAgent(http.server.BaseHTTPRequestHandler):
+class FakeService(http.server.BaseHTTPRequestHandler):
     """Stands in for Dispatch on 127.0.0.1:8881: /health, /status, and POST /v1/endpoints/<id>."""
     seen = []
 
@@ -271,7 +271,7 @@ class FakeVoiceAgent(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-        FakeVoiceAgent.seen.append((self.path, body))
+        FakeService.seen.append((self.path, body))
         if self.path.startswith("/v1/endpoints/office"):
             return self._send({"ok": True})
         self._send({"errors": ["no"]}, 404)
@@ -283,7 +283,7 @@ class VoiceControl(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.token = auth.load_or_create(TMP / "control-token")
-        cls.voice = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeVoiceAgent)
+        cls.voice = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeService)
         threading.Thread(target=cls.voice.serve_forever, daemon=True).start()
         cls.voice_patch = mock.patch.object(voice_control, "VOICE_URL", f"http://127.0.0.1:{cls.voice.server_address[1]}")
         cls.voice_patch.start()
@@ -339,19 +339,19 @@ class VoiceControl(unittest.TestCase):
         self.assertEqual(self.call("/api/voice/status", method="GET")[0], 401)
 
     def test_mute_goes_to_the_endpoint_as_enabled_only(self):
-        FakeVoiceAgent.seen.clear()
+        FakeService.seen.clear()
         status, _ = self.call("/api/voice/endpoints/office", headers=self.ok_headers(), body={"enabled": False})
         self.assertEqual(status, 200)
-        self.assertEqual(FakeVoiceAgent.seen, [("/v1/endpoints/office", {"enabled": False})])
+        self.assertEqual(FakeService.seen, [("/v1/endpoints/office", {"enabled": False})])
 
     def test_devices_go_through_as_names(self):
-        FakeVoiceAgent.seen.clear()
+        FakeService.seen.clear()
         status, _ = self.call("/api/voice/endpoints/office", headers=self.ok_headers(), body={"output": "Fosi"})
         self.assertEqual(status, 200)
-        self.assertEqual(FakeVoiceAgent.seen[-1][1], {"output": "Fosi"})
+        self.assertEqual(FakeService.seen[-1][1], {"output": "Fosi"})
 
     def test_other_fields_and_bad_ids_are_refused_without_a_call(self):
-        FakeVoiceAgent.seen.clear()
+        FakeService.seen.clear()
         for path, body in (("/api/voice/endpoints/office", {"permissions": {"type": True}}),
                            ("/api/voice/endpoints/office", {"enabled": False, "name": "x"}),
                            ("/api/voice/endpoints/office", {"input": ""}),
@@ -361,7 +361,7 @@ class VoiceControl(unittest.TestCase):
             with self.subTest(path=path, body=body):
                 status, _ = self.call(path, headers=self.ok_headers(), body=body)
                 self.assertEqual(status, 400)
-        self.assertEqual(FakeVoiceAgent.seen, [])
+        self.assertEqual(FakeService.seen, [])
 
     def test_only_the_three_service_actions_exist(self):
         for action in ("status", "bootout", "../stop"):

@@ -13,7 +13,6 @@ The session is kept for SESSION_WINDOW_SEC after the last request (as an agent's
 Its transcript is in ~/.claude/projects/<mangled folder>, which the notes viewer lists as the House sessions.
 """
 import json
-import logging
 import os
 import re
 import shlex

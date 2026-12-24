@@ -15,7 +15,6 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dispatch import endpoints, transcripts  # noqa: E402
-from dispatch.voice import pipeline  # noqa: E402
 from dispatch.voice.dictation import Commands, wake_phrase  # noqa: E402
 from dispatch.web import create_app  # noqa: E402
 from test_endpoints import api_service  # noqa: E402
