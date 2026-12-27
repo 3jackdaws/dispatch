@@ -305,7 +305,10 @@ class VoiceInput:
         return self.np.concatenate(keep) if keep else self.np.zeros(0, self.np.float32)
 
     def gate_on(self):
-        return self.gate is not None and self.gate.on()
+        """Whether speech in a voice that isn't enrolled is left out. Not while a phone's talk button is held: holding it
+        is intent enough, and the phone's microphone sounds unlike the room mics the voices were enrolled on (its
+        owner's speech scored far under the threshold and was dropped while the page showed it)."""
+        return self.gate is not None and self.gate.on() and not self.hold_active
 
     def stats(self):
         """Seconds of speech in the utterance, its level (RMS) and the VAD's peak, for the wake log, and the loudest

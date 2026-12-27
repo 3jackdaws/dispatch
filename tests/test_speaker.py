@@ -232,6 +232,17 @@ class PromptAndBackgroundVoices(unittest.TestCase):
         feed(vi, Speech.blocks("Computer turn on the lights") + tv("explosion boss") + Speech.silence())
         self.assertIn("explosion", vi.target.text)
 
+    def test_a_held_talk_button_keeps_every_voice(self):
+        # the phone's mic: its owner's speech can score as another voice, and holding the button already says it's theirs
+        vi = make_gated()
+        vi.talk_action = vi.action
+        vi.hold_down()
+        feed(vi, tv("explosion boss level") + Speech.silence())
+        self.assertEqual([r for r in vi.records if r["outcome"] == "other-voice"], [])
+        self.assertIn("explosion", vi.target.text)
+        vi.hold_up()
+        self.assertTrue(vi.gate_on())  # let go: the check is back for what the room hears
+
     def test_idle_speech_is_not_judged(self):
         vi = make_gated()
         feed(vi, tv("explosion boss level shield") + Speech.silence())
