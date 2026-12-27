@@ -29,7 +29,7 @@ SID = "aaaaaaaa-1111-2222-3333-444444444444"
 os.environ["NOTES_VIEWER_ROOT"] = str(NOTES)
 os.environ["NOTES_VIEWER_PROJECTS"] = str(PROJECTS)
 
-from dispatch.notes_viewer import agent_view, auth, files, passes, server, voice_control  # noqa: E402
+from dispatch.notes_viewer import agent_view, auth, files, passes, server, shortcut, voice_control  # noqa: E402
 
 
 def make_tree():
@@ -384,6 +384,10 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             return self._send({"agents": [
                 {"directory": "/elsewhere", "session": "99999999-1111-2222-3333-444444444444", "busy": True},
                 {"directory": str(files.NOTES_ROOT) + "/", "session": SID, "busy": True, "messages": []}]})
+        if self.path.startswith("/v1/web/iphone/said?since="):
+            since = int(self.path.split("=", 1)[1])
+            said = [{"seq": 1, "text": "first"}, {"seq": 2, "text": "second"}]
+            return self._send({"said": [x for x in said if x["seq"] > since], "next": 2})
         if self.path.startswith("/v1/web/phone/prompt?expect="):
             expect = urllib.parse.unquote(self.path.split("=", 1)[1])
             return self._send({"allowed": expect == str(files.NOTES_ROOT), "reason": None, "directory": expect,
@@ -412,7 +416,11 @@ class FakeService(http.server.BaseHTTPRequestHandler):
         return self._send({"cancelled": [{"id": "a1b2c3"}] if self.path == "/v1/schedule/a1b2c3" else []})
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.startswith("/v1/web/iphone/recording?"):  # raw PCM, not JSON
+            FakeService.seen.append((self.path, len(raw)))
+            return self._send({"sent": "what time is it", "name": "iPhone"})
+        body = json.loads(raw or b"{}")
         FakeService.seen.append((self.path, body))
         if self.path.startswith("/v1/endpoints/office"):
             return self._send({"ok": True})
@@ -659,6 +667,217 @@ class VoiceControl(_Relay):
             status, body = self.call("/api/voice/service/restart", headers=self.ok_headers(), body={})
         self.assertEqual(status, 500)
         self.assertFalse(json.loads(body)["ok"])
+
+
+def _wav(seconds, rate=16000, channels=1):
+    """A WAV of a quiet tone, as bytes."""
+    import io
+    import wave
+    n = int(seconds * rate)
+    frames = b"".join(int(3000 * (1 if (i // 20) % 2 else -1)).to_bytes(2, "little", signed=True) * channels
+                      for i in range(n))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(frames)
+    return buf.getvalue()
+
+
+def _m4a(seconds):
+    """An AAC m4a, as an iPhone's Record Audio makes, of a quiet tone (made with afconvert)."""
+    d = Path(tempfile.mkdtemp(dir=TMP))
+    (d / "in.wav").write_bytes(_wav(seconds, 44100))
+    subprocess.run(["/usr/bin/afconvert", "-f", "m4af", "-d", "aac", str(d / "in.wav"), str(d / "out.m4a")], check=True,
+                   capture_output=True)
+    return (d / "out.m4a").read_bytes()
+
+
+class Shortcut(_Relay):
+    """POST /api/voice/shortcut: the token as a Bearer header only, the type, size and rate limits, the decoding, and
+    the reply read from the notes agent's transcript."""
+
+    ROUTE = server.SHORTCUT_ROUTE
+
+    def post(self, data, headers=None, bearer=True):
+        h = {"Authorization": f"Bearer {self.token}"} if bearer else {}
+        req = urllib.request.Request(self.base + self.ROUTE, data=data, method="POST", headers={**h, **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as res:
+                return res.status, dict(res.headers), res.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read().decode()
+
+    def test_only_the_bearer_token_opens_it_and_nothing_reaches_dispatch_without_it(self):
+        FakeService.seen.clear()
+        wav = _wav(0.5)
+        with mock.patch.object(shortcut, "ask") as ask:
+            for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": f"Basic {self.token}"},
+                            {"Authorization": self.token}, {"Cookie": f"nv_auth={self.token}", "X-Notes-Viewer": "1"}):
+                with self.subTest(headers=list(headers)):
+                    status, h, _ = self.post(wav, headers, bearer=False)
+                    self.assertEqual(status, 401)
+                    self.assertEqual(h.get("WWW-Authenticate"), "Bearer")
+            req = urllib.request.Request(f"{self.base}{self.ROUTE}?token={self.token}", data=wav, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req)
+            self.assertEqual(e.exception.code, 401)  # never in the URL, where logs keep it
+            ask.assert_not_called()
+        self.assertEqual(FakeService.seen, [])
+
+    def test_a_recording_is_decoded_to_16k_mono_and_the_reply_comes_back_as_text(self):
+        got = []
+
+        def ask(pcm):
+            got.append(len(pcm))
+            return "what time is it", "It's **noon**."
+        for name, data, seconds in (("m4a", _m4a(1.0), 1.0), ("wav", _wav(1.5, 44100, 2), 1.5)):
+            with self.subTest(kind=name), mock.patch.object(shortcut, "ask", ask):
+                status, headers, body = self.post(data, {"Content-Type": "audio/m4a"})
+                self.assertEqual((status, body), (200, "It's **noon**.\n"))
+                self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+                self.assertEqual(headers["Cache-Control"], "no-store")
+                self.assertAlmostEqual(got.pop() / 32000, seconds, delta=0.1)  # 16-bit samples at 16 kHz, one channel
+
+    def test_other_types_too_large_too_long_or_empty_are_refused_before_dispatch(self):
+        with mock.patch.object(shortcut, "ask") as ask:
+            for data in (b"<html>not audio</html>" * 4, b"\x00\x00\x00\x18ftypM4A garbage after" * 4,
+                         b"RIFF\x00\x00\x00\x00AVI LIST"):
+                with self.subTest(data=data[:12]):
+                    self.assertEqual(self.post(data)[0], 415)
+            with mock.patch.object(shortcut, "BODY_LIMIT", 1000):
+                self.assertEqual(self.post(b"\0" * 1001)[0], 413)
+            with mock.patch.object(shortcut, "RECORDING_MAX_SEC", 1):
+                status, _, body = self.post(_wav(1.5))
+                self.assertEqual(status, 413)
+                self.assertIn("seconds", body)
+            self.assertEqual(self.post(b"")[0], 400)
+            ask.assert_not_called()
+
+    def test_one_at_a_time_and_a_few_in_ten_minutes(self):
+        now = [0.0]
+        lim = shortcut.Limiter(count=2, window=600, clock=lambda: now[0])
+        lim.take()
+        with self.assertRaises(shortcut.Refused) as e:
+            lim.take()  # the first is still going
+        self.assertEqual(e.exception.status, 429)
+        lim.done()
+        lim.take()
+        lim.done()
+        with self.assertRaises(shortcut.Refused):
+            lim.take()  # two in the window
+        now[0] = 601
+        lim.take()
+
+    def test_a_refusal_from_dispatch_says_why_as_text(self):
+        with mock.patch.object(shortcut, "ask", side_effect=shortcut.Refused(403, "Dispatch: iPhone is muted")):
+            self.assertEqual(self.post(_wav(0.5))[::2], (403, "Dispatch: iPhone is muted\n"))
+
+    def test_what_was_said_is_read_from_the_iphone_endpoint(self):
+        self.assertEqual(voice_control.said(1), (["second"], 2))
+        with mock.patch.object(voice_control, "VOICE_URL", "http://127.0.0.1:9"):
+            self.assertEqual(voice_control.said(3), ([], 3))
+
+    def test_the_recording_goes_to_the_iphone_endpoint_for_the_notes_folders_agent(self):
+        FakeService.seen.clear()
+        self.assertEqual(voice_control.recording(b"\0\0" * 100), (200, {"sent": "what time is it", "name": "iPhone"}))
+        path, size = FakeService.seen[0]
+        self.assertEqual(path, f"/v1/web/iphone/recording?expect={urllib.parse.quote(str(files.NOTES_ROOT))}")
+        self.assertEqual(size, 200)
+
+    def test_the_shortcut_downloads_with_the_token_only(self):
+        f = TMP / "iphone" / "Dispatch.shortcut"
+        with mock.patch.object(server, "SHORTCUT_PATH", f):
+            cookie = {"Cookie": f"nv_auth={self.token}"}
+            self.assertEqual(self.call(server.SHORTCUT_DOWNLOAD, "GET", cookie)[0], 404)
+            f.parent.mkdir(exist_ok=True)
+            f.write_bytes(b"AEA1signed")
+            self.assertEqual(self.call(server.SHORTCUT_DOWNLOAD, "GET")[0], 401)
+            self.assertEqual(self.call(server.SHORTCUT_DOWNLOAD, "GET", {"Authorization": f"Bearer {self.token}"})[0], 401)
+            self.assertEqual(self.call(server.SHORTCUT_DOWNLOAD, "GET", cookie), (200, b"AEA1signed"))
+
+
+class ShortcutReply(unittest.TestCase):
+    """shortcut.ask: the reply to this prompt, read from the notes agent's transcript once it's done."""
+
+    def turns(self, *pairs):
+        return [{"role": r, "text": t} for r, t in pairs]
+
+    def run_ask(self, states, sent="what time is it", wait=10, said=()):
+        """states: (session, busy, turns) as the agent is on each read; the first is before the recording. said: what
+        Dispatch has said on the endpoint by each read (the first before the recording)."""
+        reads = iter(states)
+        current = {}
+        said_reads = iter(said)
+
+        def spoken(since=0):
+            texts = next(said_reads, said[-1] if said else [])
+            return texts[since:], len(texts)
+
+        def agent():
+            sid, busy, turns = next(reads, states[-1])  # the last state stays
+            current["turns"] = turns
+            return sid, busy, None
+        clock = [0.0]
+        with mock.patch.object(voice_control, "agent", agent), \
+                mock.patch.object(voice_control, "recording", return_value=(200, {"sent": sent, "name": "iPhone"})), \
+                mock.patch.object(voice_control, "said", spoken), \
+                mock.patch.object(agent_view, "current", lambda sid: ("e", {"turns": current["turns"]})):
+            return shortcut.ask(b"pcm", wait=wait, poll=1, clock=lambda: clock[0],
+                                sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+
+    def test_the_reply_after_this_prompt_once_the_agent_is_done(self):
+        before = self.turns(("user", "[from iPhone] what day is it"), ("assistant", "Friday."))
+        asked = before + self.turns(("user", "[from iPhone] what time is it"))
+        states = [("s1", False, before), ("s1", True, before), ("s1", True, asked),
+                  ("s1", True, asked + self.turns(("assistant", "Let me check."))),
+                  ("s1", False, asked + self.turns(("assistant", "Let me check.\n\nIt's noon.")))]
+        self.assertEqual(self.run_ask(states), ("what time is it", "Let me check.\n\nIt's noon."))
+
+    def test_what_the_agent_said_aloud_comes_first_and_earlier_speech_is_left_out(self):
+        asked = self.turns(("user", "[from iPhone] what time is it"))
+        done = asked + self.turns(("assistant", "It's **noon**, Friday."))
+        states = [("s1", False, []), ("s1", True, asked), ("s1", False, done)]
+        said = [["an old answer"], ["an old answer"], ["an old answer", "It's noon."]]
+        self.assertEqual(self.run_ask(states, said=said)[1], "It's noon.\n\n---\n\nIt's **noon**, Friday.")
+        only_spoken = [("s1", False, []), ("s1", False, asked)]
+        self.assertEqual(self.run_ask(only_spoken, said=[[], ["It's noon."]])[1], "It's noon.")
+
+    def test_a_house_agent_answer_is_its_speech(self):
+        states = [("s1", False, [])] * 3
+        self.assertEqual(self.run_ask(states, said=[[], [], ["The lights are off."]])[1], "The lights are off.")
+
+    def test_an_earlier_iphone_prompt_is_not_this_ones(self):
+        before = self.turns(("user", "[from iPhone] what day is it"), ("assistant", "Friday."))
+        states = [("s1", False, before)] * 3 + [("s1", False, before + self.turns(
+            ("user", "[from iPhone] what time is it"), ("assistant", "Noon.")))]
+        self.assertEqual(self.run_ask(states)[1], "Noon.")
+
+    def test_a_new_session_is_read_from_its_start(self):
+        old = self.turns(("user", "[from iPhone] a"), ("assistant", "b"), ("user", "c"))
+        states = [("s1", False, old), ("s2", False, self.turns(("user", "[from iPhone] what time is it"),
+                                                              ("assistant", "Noon.")))]
+        self.assertEqual(self.run_ask(states)[1], "Noon.")
+
+    def test_still_working_at_the_deadline_returns_what_is_there(self):
+        asked = self.turns(("user", "[from iPhone] what time is it"), ("assistant", "Looking."))
+        heard, reply = self.run_ask([("s1", False, [])] + [("s1", True, asked)] * 20, wait=3)
+        self.assertTrue(reply.startswith("Looking.\n\n"))
+        self.assertIn("Still working", reply)
+        _, reply = self.run_ask([("s1", False, [])] + [("s1", True, [])] * 20, wait=3)
+        self.assertIn("what time is it", reply)
+        self.assertIn("Still working", reply)
+
+    def test_nothing_heard_waits_for_nothing(self):
+        self.assertEqual(self.run_ask([("s1", False, [])], sent=""), ("", "Nothing was heard."))
+
+    def test_dispatch_refusing_it_is_a_refusal(self):
+        with mock.patch.object(voice_control, "agent", return_value=(None, False, "x")), \
+                mock.patch.object(voice_control, "recording", return_value=(409, {"error": "voice input is off"})):
+            with self.assertRaises(shortcut.Refused) as e:
+                shortcut.ask(b"pcm")
+        self.assertEqual((e.exception.status, str(e.exception)), (409, "Dispatch: voice input is off"))
 
 
 class Workers(_Relay):

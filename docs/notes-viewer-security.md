@@ -1,10 +1,11 @@
 # Notes viewer security
 
 - **Token**: `notes-viewer.token` (gitignored, created with mode 600 on first run; `NOTES_VIEWER_TOKEN_FILE` moves it).
-  It is compared in constant time and accepted as `?token=` or as the cookie `nv_auth`. Anyone with it can read the
-  notes folder.
+  It is compared in constant time and accepted as `?token=` or as the cookie `nv_auth` (and, on the iPhone Shortcut's
+  route only, as `Authorization: Bearer`, see below). Anyone with it can read the notes folder.
 - **Read-only, except the controls**: GET and HEAD only. The one exception is POST on `/api/voice/...`, the voice
-  controls and the text box, which also require the header `X-Notes-Viewer: 1`. A cross-site form cannot send that
+  controls and the text box, which also require the header `X-Notes-Viewer: 1` (the Shortcut's route instead takes
+  the token only as a Bearer header). A cross-site form cannot send that
   header, and a cross-site fetch would need a CORS preflight this server never answers. The notes folder itself is
   never written.
 - **Voice controls are an allowlist**: `service/start|stop|restart`, and `endpoints/<id>` with only `enabled`, `input`
@@ -59,6 +60,27 @@
   notes.isogen.net over https. Its setup QR code (the link with the token) is shown by Dispatch's own web page on the
   Mac (`GET /v1/phone-setup` on 127.0.0.1:8881, which answers only a loopback client addressing a loopback host name, so
   a rebound DNS name can't read it); the notes viewer has no such route.
+- **The iPhone Shortcut** (`iphone/`, the Action button: Record Audio, then Get Contents of URL) uses one route,
+  `POST /api/voice/shortcut`, with the recording as the body. The token comes only in `Authorization: Bearer <token>`
+  (Shortcuts keeps no cookie, and the URL would put it in logs): the cookie and `?token=` are refused there, so a page
+  elsewhere can't make a browser send it, and since a cross-site request can't set `Authorization` without a CORS
+  preflight (never answered), it needs no `X-Notes-Viewer`. The token is checked before the body is read. Limits: the
+  body at most 8 MB; only m4a/MP4 (`ftyp`), CAF and WAV, by their first bytes (anything else is a 415 before any
+  decoding); decoded with `/usr/bin/afconvert` in a fresh temporary folder (30 s at most) to 16 kHz mono, and at most
+  2 minutes of it; one recording at a time and at most 20 in 10 minutes (429). The request picks nothing else: the
+  notes viewer fixes the endpoint (`iphone`, or `NOTES_VIEWER_SHORTCUT_ENDPOINT`) and passes the notes folder as
+  `expect`, and Dispatch (`POST /v1/web/iphone/recording`) checks it as for a typed prompt (a web endpoint, not muted,
+  with the agent permission, its talk action the notes folder's agent), refuses it while a page has that endpoint's
+  session, and feeds it to the endpoint's pipeline as a held talk button (the voice gate off, the Parakeet check on). So
+  it reaches the same agent as the text box, tagged `[from iPhone]`. The answer is plain text: what the agent said on
+  the iPhone endpoint (`GET /v1/web/iphone/said`: the text of speech sent to that endpoint, kept 10 minutes) and its
+  written reply after that prompt, read from the notes agent's current session as `GET /api/agent` reads it. It waits
+  up to 55 s (`NOTES_VIEWER_SHORTCUT_WAIT`) and then answers with what is there. Each request is logged with the client
+  address, the body's size, the time, the status and the lengths of what was heard and replied, not the text. The
+  signed Shortcut holds the token, so it is a secret like the token file: `make shortcut` writes it to
+  `~/.config/dispatch/iphone/Dispatch.shortcut` (mode 600, outside the repo; `NOTES_VIEWER_SHORTCUT` moves it), and
+  `GET /download/dispatch.shortcut` serves that one fixed file, token-gated like the APK (cookie or `?token=`, not
+  the Bearer header).
 - **Paths** are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is
   refused.
 - **HTML notes** are served with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups

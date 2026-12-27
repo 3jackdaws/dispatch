@@ -26,11 +26,16 @@ Routes:
   /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from Dispatch (read-only)
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
+  POST /api/voice/shortcut   an iPhone Shortcut's recording (m4a, caf or wav, at most 2 minutes), said to the notes
+                         agent on the iPhone endpoint; answers with the agent's reply as text (shortcut.py). The token
+                         comes in the header Authorization: Bearer <token>, and only there
   /download/dispatch-assistant.apk   the Android assistant app (android/), built by `make android`, to sideload
+  /download/dispatch.shortcut        the iPhone Shortcut (iphone/), built by `make shortcut`; it holds the token
   /healthz               liveness, no content
 
 A POST needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
 fetch that sends it needs a CORS preflight, which this server never answers, so only this app's pages can make a change.
+The Shortcut's POST takes the token as Authorization: Bearer instead, which a cross-site request can't send either.
 The phone's audio goes through the same token check; Dispatch itself has no login, and nothing reaches it from
 here except the calls in voice_control.py.
 
@@ -46,12 +51,13 @@ import mimetypes
 import os
 import re
 import ssl
+import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import agent_view, auth, files, passes, voice_control
+from . import agent_view, auth, files, passes, shortcut, voice_control
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOG_PATH = os.path.expanduser("~/Library/Logs/dispatch-notes.log")
@@ -62,6 +68,11 @@ WEB_AUDIO_LIMIT = 16 * 1024  # bytes of a phone's audio in one POST (browser.py'
 # The Android assistant app (android/): `make android` copies the signed APK here, outside the repo and the notes folder
 APK_PATH = Path(os.environ.get("NOTES_VIEWER_APK", os.path.expanduser("~/.config/dispatch/android/dispatch-assistant.apk")))
 APK_ROUTE = "/download/dispatch-assistant.apk"
+# The iPhone Shortcut (iphone/build_shortcut.py): `make shortcut` signs it here. It holds the token, so it's served as the APK is
+SHORTCUT_PATH = Path(os.environ.get("NOTES_VIEWER_SHORTCUT",
+                                    os.path.expanduser("~/.config/dispatch/iphone/Dispatch.shortcut")))
+SHORTCUT_DOWNLOAD = "/download/dispatch.shortcut"
+SHORTCUT_ROUTE = "/api/voice/shortcut"  # the Shortcut's recording (shortcut.py)
 
 log = logging.getLogger("notes_viewer")
 access = logging.getLogger("notes_viewer.http")
@@ -109,6 +120,8 @@ def setup_logging(path=LOG_PATH):
 
 
 def make_handler(token: str):
+    limiter = shortcut.Limiter()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "notes-viewer"
         protocol_version = "HTTP/1.1"
@@ -189,6 +202,8 @@ def make_handler(token: str):
                     return self._static("sw.js", head, extra, no_cache=True)
                 if path == APK_ROUTE:
                     return self._apk(head, extra)
+                if path == SHORTCUT_DOWNLOAD:
+                    return self._shortcut_file(head, extra)
                 if path.startswith("/static/"):
                     return self._static(path[len("/static/"):], head, extra)
                 if path == "/api/list":
@@ -270,6 +285,14 @@ def make_handler(token: str):
             headers = {**extra, "Cache-Control": "private, no-cache",
                        "Content-Disposition": f"attachment; filename=\"{APK_PATH.name}\""}
             return self._send(200, APK_PATH.read_bytes(), "application/vnd.android.package-archive", headers, head)
+
+        def _shortcut_file(self, head, extra):
+            """The iPhone Shortcut, as a download: one fixed file, as the APK."""
+            if not SHORTCUT_PATH.is_file():
+                return self._json(404, {"error": "not built yet (make shortcut)"}, head=head)
+            headers = {**extra, "Cache-Control": "private, no-cache",
+                       "Content-Disposition": "attachment; filename=\"Dispatch.shortcut\""}
+            return self._send(200, SHORTCUT_PATH.read_bytes(), "application/octet-stream", headers, head)
 
         def _raw(self, rel, download, head, extra):
             target = files.resolve(rel)
@@ -435,7 +458,47 @@ def make_handler(token: str):
             self._json(405, {"error": "read-only"})
 
         def do_POST(self):
+            if urlsplit(self.path).path == SHORTCUT_ROUTE:
+                return self._shortcut()
             self._control()
+
+        def _shortcut(self):
+            """POST /api/voice/shortcut: an iPhone Shortcut's recording -> the notes agent's reply, as text/plain
+            (Markdown). The token comes as Authorization: Bearer, checked before the body is read; the cookie and
+            ?token= don't count here, so a page elsewhere can't make the browser send one (and no X-Notes-Viewer is
+            needed: a cross-site request can't set Authorization without a CORS preflight, which is never answered)."""
+            started = time.monotonic()
+            scheme, _, given = (self.headers.get("Authorization") or "").partition(" ")
+            if scheme.lower() != "bearer" or not auth.matches(given.strip(), token):
+                self.close_connection = True
+                return self._send(401, "Not authorised: send Authorization: Bearer <token>.\n",
+                                  headers={"WWW-Authenticate": "Bearer"})
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self.close_connection = True
+                return self._send(400, "Bad Content-Length.\n")
+            if length > shortcut.BODY_LIMIT:
+                self.close_connection = True
+                return self._send(413, "The recording is too large.\n")
+            if length <= 0:
+                return self._send(400, "No recording was sent.\n")
+            raw = self.rfile.read(length)
+            heard = reply = ""
+            try:
+                limiter.take()
+                try:
+                    pcm = shortcut.decode(raw)
+                    heard, reply = shortcut.ask(pcm)
+                finally:
+                    limiter.done()
+                status, text = 200, reply
+            except shortcut.Refused as e:
+                status, text = e.status, str(e)
+            log.info("shortcut from %s: %s bytes, %.0f s -> %s, heard %s characters, replied %s",
+                     self.client_address[0], length, time.monotonic() - started, status, len(heard), len(reply))
+            return self._send(status, text.rstrip() + "\n", "text/plain; charset=utf-8",
+                              {"Cache-Control": "no-store"})
 
         def _control(self):
             """POST /api/voice/...: the voice controls. Any other POST is refused."""

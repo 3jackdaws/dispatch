@@ -1,8 +1,9 @@
 """Dispatch as the notes viewer sees it: its status, start/stop/restart (launchctl), each endpoint's mute and
-devices, its schedule (listed, and an entry cancelled by id), which session the notes agent is in, a prompt typed on the phone (to the phone endpoint's
-agent, which must be the notes folder's), and the workers reporting to the notes agent (listed, read, and told a
-follow-up). The service on 127.0.0.1:8881 has no login of its own, so this module is the only way the notes viewer reaches
-it, and only through the calls below: no path is passed through from a request.
+devices, its schedule (listed, and an entry cancelled by id), which session the notes agent is in, a prompt typed on
+the phone (to the phone endpoint's agent, which must be the notes folder's) or recorded by the iPhone Shortcut (to the
+iPhone endpoint's, likewise), and the workers reporting to the notes agent (listed, read, and told a follow-up). The
+service on 127.0.0.1:8881 has no login of its own, so this module is the only way the notes viewer reaches it, and
+only through the calls below: no path is passed through from a request.
 
 When the service is not answering, the endpoints are read from its settings file so the page can still show them (all
 disabled).
@@ -288,6 +289,34 @@ def prompt_send(body):
     if status != 200:
         return status, {"error": reply.get("error") or f"HTTP {status}"}
     return 200, {"sent": True, "session": reply.get("session")}
+
+
+SHORTCUT_ENDPOINT = os.environ.get("NOTES_VIEWER_SHORTCUT_ENDPOINT", "iphone")  # the iPhone Shortcut's (shortcut.py)
+RECORDING_TIMEOUT = 120.0  # seconds Dispatch may take to hear a recording (it reads faster than real time)
+
+
+def recording(pcm):
+    """A finished recording (16 kHz 16-bit mono PCM) said on the iPhone Shortcut's endpoint, to the notes agent ->
+    (HTTP status, {sent, name} or {error}): what was sent ("" for nothing heard) and the endpoint's name, its prompts'
+    tag. The endpoint and the agent's directory are fixed here, and Dispatch checks them as for a typed prompt."""
+    try:
+        return _call("POST", f"/v1/web/{SHORTCUT_ENDPOINT}/recording?expect={urllib.parse.quote(str(files.NOTES_ROOT))}",
+                     raw=pcm, timeout=RECORDING_TIMEOUT)
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+
+
+def said(since=0):
+    """(what was said on the iPhone Shortcut's endpoint after seq since: [texts], the latest seq), or ([], since) when
+    Dispatch doesn't answer."""
+    try:
+        status, body = _call("GET", f"/v1/web/{SHORTCUT_ENDPOINT}/said?since={int(since)}")
+    except (OSError, ValueError):
+        return [], since
+    if status != 200:
+        return [], since
+    texts = [x["text"] for x in body.get("said") or [] if isinstance(x, dict) and isinstance(x.get("text"), str)]
+    return texts, int(body.get("next") or since)
 
 
 def transcripts():
