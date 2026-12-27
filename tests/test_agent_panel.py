@@ -111,7 +111,10 @@ class PanelRoutesTest(unittest.TestCase):
         write_transcript(self.projects, meta, [
             {"type": "user", "message": {"role": "user", "content": "Count the errors"}},
             {"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "name": "Bash", "input": {"command": "grep ERROR log"}}], "stop_reason": "tool_use"}},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "grep ERROR log"}}],
+                "stop_reason": "tool_use"}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ERROR a\nERROR b\nERROR c"}]}},
             {"type": "assistant", "message": {"content": [{"type": "text", "text": "Three."}], "stop_reason": "end_turn"}}])
         r = self.client.get(f"/v1/workers/{meta['id']}")
         self.assertEqual(r.status_code, 200)
@@ -119,6 +122,8 @@ class PanelRoutesTest(unittest.TestCase):
         self.assertEqual((body["status"], body["busy"], body["screen"]), (work.RUNNING, False, meta["screen"]))
         self.assertEqual([(m["role"], m["text"]) for m in body["messages"]],
                          [("user", "Count the errors"), ("tool", "Bash grep ERROR log"), ("assistant", "Three.")])
+        tool = body["messages"][1]  # the Bash call opens to its command and output
+        self.assertEqual((tool["command"], tool["output"], tool["error"]), ("grep ERROR log", "ERROR a\nERROR b\nERROR c", False))
         self.assertEqual(body["doing"], "Three.")
         self.assertEqual(self.client.get("/v1/workers/nope").status_code, 404)
 

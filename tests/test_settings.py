@@ -84,7 +84,7 @@ class ServiceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             svc.config.update({"voice": {"wake_phrases": [{"phrase": "hey agent", "action": "agent:" + work}]}})
             polls = [(True, [{"role": "user", "text": "hi"}]), (False, [{"role": "assistant", "text": "hello"}]), None]
-            t = SimpleNamespace(session="s1", file=None, busy=True, poll=lambda: polls.pop(0))
+            t = SimpleNamespace(session="s1", file=None, busy=True, filled=[], poll=lambda: polls.pop(0))
             svc.transcripts = {work: t}
             svc.check_transcripts()
             t.busy = False  # the turn ended with the reply
@@ -97,6 +97,39 @@ class ServiceTest(unittest.TestCase):
             svc.config.update({"voice": {"wake_phrases": []}})
             svc.check_transcripts()
             self.assertEqual(svc.agents, {})
+
+    def test_a_bash_calls_output_that_comes_later_is_sent_by_its_id(self):
+        """The call goes out with no output while it runs; its output follows in a later event (outputs), which the
+        Agent tab fills in by id, and the kept messages (a page opened later) have it already."""
+        from dispatch.voice import agent
+        svc, published = fake_service()
+        with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as projects:
+            svc.config.update({"voice": {"wake_phrases": [{"phrase": "hey agent", "action": "agent:" + work}]}})
+            folder = agent.transcript_dirs(work, projects)[0]
+            os.makedirs(folder)
+            session = os.path.join(folder, "s1.jsonl")
+            lines = [{"type": "user", "message": {"role": "user", "content": "list it"}},
+                     {"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [
+                         {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"}}]}}]
+            with open(session, "w") as f:
+                f.write("".join(json.dumps(x) + "\n" for x in lines))
+            svc.transcripts = {work: agent.Transcript(work, projects)}
+            svc.check_transcripts()
+            [first] = published
+            self.assertEqual([(m["role"], m.get("id"), m.get("output")) for m in first["messages"]],
+                             [("user", None, None), ("tool", "toolu_1", None)])
+            self.assertNotIn("outputs", first)
+            with open(session, "a") as f:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "a.txt"}]}}) + "\n")
+            svc.check_transcripts()
+            second = published[-1]
+            self.assertEqual((second["messages"], second["outputs"]),
+                             ([], [{"id": "toolu_1", "output": "a.txt", "error": False}]))
+            self.assertEqual(svc.agents[work]["messages"][1]["output"], "a.txt")
+            self.assertNotIn("outputs", svc.agents[work])
+            svc.check_transcripts()  # nothing new: no event
+            self.assertEqual(len(published), 2)
 
     def test_subagents_are_published_when_their_list_changes(self):
         svc, published = fake_service()

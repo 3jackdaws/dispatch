@@ -154,14 +154,14 @@ def _subagent_transcript(svc, directory, rid):
             lines = f.read().splitlines()
     except OSError as e:
         raise LookupError(f"no transcript for sub-agent {rid}: {e}") from e
-    out = []
+    out, calls = [], {}
     for line in lines:
         try:
             entry = json.loads(line)
         except ValueError:
             continue
         if isinstance(entry, dict):
-            out += agent.messages({**entry, "isSidechain": False})
+            out += agent.messages({**entry, "isSidechain": False}, calls)
     return {"status": run["status"], "description": run.get("description"), "messages": out[-agent.MAX_MESSAGES:]}
 
 

@@ -48,6 +48,8 @@ PROJECTS = os.path.expanduser("~/.claude/projects")
 WORKERS = os.environ.get("DISPATCH_WORKERS") or os.path.expanduser("~/.local/state/dispatch/workers")  # work.py's state
 MAX_MESSAGES = 300  # of a transcript, kept for the app
 TOOL_ARGS = ["description", "command", "file_path", "path", "pattern", "url", "query", "prompt"]  # what a tool call shows
+OUTPUT_TOOLS = ("Bash",)  # tool calls shown with their command and output (the app opens one to show them)
+OUTPUT_MAX = 4000  # characters of a command's output kept for the app
 
 
 def is_agent(spec):
@@ -256,6 +258,12 @@ def tool_label(block):
     return _clip(f"{block.get('name', 'tool')} {arg}".strip())
 
 
+def _clip_block(text, n):
+    """text with its line breaks, clipped to n characters."""
+    text = str(text).strip()
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
 def hook_context(entry):
     """The Dispatch context the UserPromptSubmit hook gave a prompt (prompt_meta.hook), from its attachment line (it
     follows the prompt's user line): "Dispatch: from Office · heard 4c26f5 · 94% agree"; None for any other line."""
@@ -267,10 +275,12 @@ def hook_context(entry):
     return next((x.strip() for x in lines if isinstance(x, str) and prompt_meta.parse(x)), None)
 
 
-def messages(entry):
+def messages(entry, calls=None):
     """One transcript line -> messages for the app: {"role": "user" | "assistant" | "tool" | "command" | "context",
     "text", "time"}. Leaves out thinking, tool results, and what Claude Code adds to the conversation itself.
-    "context": the hook's Dispatch context for the user message before it (chat.js shows it under that one)."""
+    "context": the hook's Dispatch context for the user message before it (chat.js shows it under that one).
+    A Bash call also has its tool_use "id", "command", "output" (None until its result is read) and "error"; calls (tool_use id -> its
+    message) pairs a result read on a later line with the call, so pass the same dict for every line of a transcript."""
     kind, msg = entry.get("type"), entry.get("message") or {}
     ctx = hook_context(entry)
     if ctx:
@@ -293,6 +303,15 @@ def messages(entry):
             out.append({"role": kind, "text": text})
         elif b.get("type") == "tool_use":
             out.append({"role": "tool", "text": tool_label(b)})
+            if b.get("name") in OUTPUT_TOOLS:
+                command = (b.get("input") or {}).get("command") or ""
+                out[-1].update(id=b.get("id"), command=_clip_block(command, OUTPUT_MAX), output=None, error=False)
+                if calls is not None and b.get("id"):
+                    calls[b["id"]] = out[-1]
+        elif b.get("type") == "tool_result" and calls is not None and b.get("tool_use_id") in calls:
+            call = calls.pop(b["tool_use_id"])
+            call["output"] = _clip_block(_result_text(b.get("content")), OUTPUT_MAX)
+            call["error"] = bool(b.get("is_error"))
     for m in out:
         m["time"] = entry.get("timestamp")
     return out
@@ -348,6 +367,8 @@ class Transcript:
         self.file, self.offset, self.rest = False, 0, b""  # False: not looked yet (None: no transcript)
         self.notice = False  # in a turn a task notification started: Claude's reply to it is left out
         self.busy = False  # Claude is in a turn (a prompt or a notice started one, and it hasn't ended)
+        self.calls = {}  # tool_use id -> the Bash call's message, until its result gives it its output
+        self.filled = []  # the Bash calls of earlier polls whose output the last poll read (the app updates them)
 
     @property
     def session(self):
@@ -362,6 +383,8 @@ class Transcript:
         was_busy = self.busy
         if reset:
             self.file, self.offset, self.rest, self.notice, self.busy = latest, 0, b"", False, False
+            self.calls = {}
+        waiting, self.filled = dict(self.calls), []
         if not self.file:
             return (True, []) if reset else None
         try:
@@ -377,18 +400,21 @@ class Transcript:
             try:
                 entry = json.loads(line)
                 entry = queued(entry) or entry
-                turn = turn_start(entry)
+                turn, ended = turn_start(entry), turn_end(entry)
                 if turn == "notice" and self.busy:
                     pass  # a notice that arrives during a turn is taken up in it: the reply to the prompt is shown
                 elif turn:
                     self.notice, self.busy = turn == "notice", True
-                elif turn_end(entry):
+                elif ended:
                     self.busy = False
                 if not (self.notice and entry.get("type") == "assistant"):
-                    new += messages(entry)
+                    new += messages(entry, self.calls)
+                if ended:
+                    self.calls = {}  # the turn is over: an interrupted call's result never comes
             except (ValueError, AttributeError):
                 continue
-        if not reset and not new and self.busy == was_busy:
+        self.filled = [] if reset else [m for m in waiting.values() if m["output"] is not None]
+        if not reset and not new and not self.filled and self.busy == was_busy:
             return None
         return reset, new[-MAX_MESSAGES:]
 

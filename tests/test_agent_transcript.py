@@ -31,6 +31,13 @@ def tool(name="Bash", ts="2026-12-24T10:00:01Z"):
                         "content": [{"type": "tool_use", "id": "t1", "name": name, "input": {"command": "ls"}}]}}
 
 
+def result(output, tid="t1", error=False, ts="2026-12-24T10:00:02Z"):
+    return {"type": "user", "timestamp": ts,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": output}],
+                 "is_error": error}]}}
+
+
 def queued(prompt, mode="prompt", ts="2026-12-24T10:00:02Z"):
     return {"type": "attachment", "timestamp": ts,
             "attachment": {"type": "queued_command", "prompt": prompt, "commandMode": mode, "timestamp": ts}}
@@ -126,10 +133,56 @@ class FollowingATranscript(unittest.TestCase):
         got = self.write(queued("second"), reply("Both done."))
         self.assertEqual(self.texts(got), [("user", "second"), ("assistant", "Both done.")])
 
+    def test_a_bash_calls_output_arrives_with_its_result_on_a_later_poll(self):
+        got = self.write(user("list the files"), tool())
+        call = got[1][-1]
+        self.assertIsNone(call["output"])  # still running
+        self.assertEqual(call["id"], "t1")  # the app fills a call it has already by its id
+        got = self.write(result("a.txt"))
+        self.assertEqual(call["output"], "a.txt")
+        self.assertEqual(got, (False, []))  # nothing new to show, but there is a change: the call's output
+        self.assertEqual(self.t.filled, [call])
+        self.assertIsNone(self.t.poll())
+        self.assertEqual(self.t.filled, [])
+        # read again from the start (a worker's view is), the call has its output at once
+        fresh = agent.Transcript(self.dir, self.projects).poll()[1]
+        self.assertEqual([(m["role"], m["text"], m.get("output")) for m in fresh],
+                         [("user", "list the files", None), ("tool", "Bash ls", "a.txt")])
+
     def test_interrupting_ends_the_turn(self):
         self.write(user("long job"), tool())
         self.write(user("[Request interrupted by user for tool use]"))
         self.assertFalse(self.t.busy)
+
+
+class BashOutput(unittest.TestCase):
+    """A Bash call carries its command and, once its result is read, its output: the notes viewer's worker view opens
+    the call to show them."""
+
+    def test_a_call_gets_its_output_from_the_result_line(self):
+        calls = {}
+        [call] = agent.messages(tool(), calls)
+        self.assertEqual((call["text"], call["command"], call["output"], call["error"]), ("Bash ls", "ls", None, False))
+        self.assertEqual(agent.messages(result("a.txt\nb.txt"), calls), [])  # the result is not a message of its own
+        self.assertEqual(call["output"], "a.txt\nb.txt")
+        self.assertEqual(calls, {})
+
+    def test_only_bash_calls_and_a_failed_one_is_marked(self):
+        calls = {}
+        [read] = agent.messages(tool("Read"), calls)
+        self.assertNotIn("output", read)
+        self.assertEqual(calls, {})
+        [call] = agent.messages(tool(), calls)
+        agent.messages(result("ls: nope: No such file", error=True), calls)
+        self.assertTrue(call["error"])
+
+    def test_long_output_is_clipped_with_its_lines(self):
+        calls = {}
+        [call] = agent.messages(tool(), calls)
+        agent.messages(result("line\n" * 2000), calls)
+        self.assertEqual(len(call["output"]), agent.OUTPUT_MAX)
+        self.assertTrue(call["output"].startswith("line\nline\n"))
+        self.assertTrue(call["output"].endswith("…"))
 
 
 if __name__ == "__main__":

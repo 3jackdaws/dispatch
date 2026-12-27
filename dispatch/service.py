@@ -200,8 +200,12 @@ class Service:
             reset, messages = got
             ev = {"event": "agent-transcript", "directory": d, "name": agent.session_name(d), "session": t.session,
                   "reset": reset, "messages": messages, "busy": t.busy}
+            if t.filled:  # Bash calls sent before whose output has come since: the pages fill them in by id
+                ev["outputs"] = [{k: m[k] for k in ("id", "output", "error")} for m in t.filled]
             before = [] if reset or d not in self.agents else self.agents[d]["messages"]
-            self.agents[d] = {**ev, "reset": True, "messages": (before + messages)[-AGENT_KEEP:]}
+            # the kept messages are the transcript's own, so they have those outputs already
+            self.agents[d] = {**{k: v for k, v in ev.items() if k != "outputs"}, "reset": True,
+                              "messages": (before + messages)[-AGENT_KEEP:]}
             self.bus.publish("voice", ev)
         self.subagents = {d: self.subagents.get(d) or agent.Subagents() for d in self.transcripts}
         for d in list(self.subagent_events):
