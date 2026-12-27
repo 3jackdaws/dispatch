@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Dispatch">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="description" content="Dispatch: the notes folder and Claude Code output, read-only.">
+<meta name="description" content="Dispatch: the notes folder, Claude Code sessions, and the voice controls.">
 <title>Dispatch</title>
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
@@ -21,6 +21,9 @@
 </head>
 <body>
 <header class="topbar">
+  <button id="menu-btn" class="icon-btn menu-btn" type="button" aria-label="Menu" aria-expanded="false" aria-controls="menu">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+  </button>
   <button id="back" class="icon-btn" aria-label="Back" hidden>&#8249;</button>
   <h1 id="title">Dispatch</h1>
   <div id="actions" class="actions"></div>
@@ -29,16 +32,29 @@
   <p class="muted pad">Loading&hellip;</p>
 </main>
 <div class="micbar">
+  <p id="prompt-note" class="prompt-note" aria-live="polite" hidden></p>
   <p id="phone-status" class="phone-status" aria-live="polite">Connecting…</p>
-  <button id="phone-mic" class="phone-mic" type="button" data-state="offline" aria-pressed="false"
-          aria-label="Phone microphone: hold to talk, tap to keep listening">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>
-  </button>
+  <!-- in a notes agent's session the form is a pill: the text box, then one round button, which is the microphone
+       until there is text and the send arrow after (app.js, syncPrompt) -->
+  <form id="prompt" class="prompt" autocomplete="off">
+    <textarea id="prompt-text" rows="1" maxlength="2000" enterkeyhint="send" placeholder="Type to the agent"
+              aria-label="Type a message to the agent, as if said on the phone"></textarea>
+    <button id="prompt-send" class="prompt-send" type="submit" aria-label="Send" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.58L20 12l-8-8z"/></svg>
+    </button>
+    <button id="phone-mic" class="phone-mic" type="button" data-state="offline" aria-pressed="false"
+            aria-label="Phone microphone: hold to talk, tap to keep listening">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>
+    </button>
+  </form>
 </div>
-<nav class="tabbar" aria-label="Sections">
-  <a href="#/files" data-tab="files">Files</a>
+<div id="scrim" class="scrim" aria-hidden="true"></div>
+<nav id="menu" class="menu" aria-label="Sections">
+  <p class="menu-head">Dispatch</p>
+  <a href="#/files/" data-tab="files">Files</a>
   <a href="#/agent" data-tab="agent">Agent</a>
   <a href="#/voice" data-tab="voice">Voice</a>
+  <a href="#/schedule" data-tab="schedule">Schedule</a>
 </nav>
 <script src="/static/vendor/marked.min.js"></script>
 <script src="/static/vendor/purify.min.js"></script>

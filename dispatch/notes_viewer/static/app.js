@@ -1,11 +1,12 @@
-/* Notes viewer: a hash-routed, read-only client for /api. No build step; marked, DOMPurify and highlight.js are vendored.
+/* Notes viewer: a hash-routed client for /api. No build step; marked, DOMPurify and highlight.js are vendored. The
+ * sections are in a menu that slides over from the left; the app opens on the last one used (Agent the first time).
  *   #/files/<enc folder>   folder listing (newest first)
  *   #/view/<enc file>      one file: markdown, html (full screen, in a sandboxed frame), image, pdf, text
- *   #/agent                Claude Code sessions for the notes folder
- *   #/agent/<session id>   one session's prompts and replies, refreshed while open
- *   #/house                the house agent's sessions (the requests to control the house), read-only, like #/agent
- *   #/house/<session id>   one of them
+ *   #/agent                the notes agent's current Claude Code session only, refreshed while open, with a text box to
+ *                          type to the agent and the Sub-agents panel: its sub-agents, and the dispatch work workers
+ *   #/agent/worker/<id>    one worker's transcript in place of the conversation, with a box for a follow-up
  *   #/voice                Dispatch: its service (start, stop, restart) and each endpoint's mute and devices
+ *   #/schedule             the timers, alarms and scheduled requests, counting down, each with a cancel button
  */
 (() => {
   'use strict';
@@ -14,6 +15,13 @@
   const titleEl = document.getElementById('title');
   const backBtn = document.getElementById('back');
   const actionsEl = document.getElementById('actions');
+  const menu = document.getElementById('menu');
+  const menuBtn = document.getElementById('menu-btn');
+  const scrim = document.getElementById('scrim');
+  const promptForm = document.getElementById('prompt');
+  const promptText = document.getElementById('prompt-text');
+  const promptSend = document.getElementById('prompt-send');
+  const promptNote = document.getElementById('prompt-note');
 
   const POLL_MS = 4000;
   const PASS_RENEW_MS = 5 * 60_000; // an HTML note's pass is renewed this long before it runs out (server.py)
@@ -23,6 +31,8 @@
   const TEXT_LIMIT = 2_000_000;
   const BADGE = { folder: 'DIR', markdown: 'MD', html: 'HTML', image: 'IMG', pdf: 'PDF', text: 'TXT', binary: 'BIN' };
   const KIND_LABEL = { folder: 'Folder', markdown: 'Markdown', html: 'HTML', image: 'Image', pdf: 'PDF', text: 'Text', binary: 'File' };
+  const LAST_SECTION = 'nv.section'; // localStorage: the section the app opens on
+  const SECTION_HOME = { files: '#/files/', view: '#/files/', agent: '#/agent', house: '#/agent', workers: '#/agent', voice: '#/voice', schedule: '#/schedule' };
 
   let pollTimer = null;
   let renderId = 0; // guards against an old async render finishing after a newer route
@@ -109,7 +119,7 @@
     return res;
   }
 
-  // ---- chrome: title, back button, actions, tabs --------------------------------------------------------
+  // ---- chrome: title, back button, actions, and the menu's current section ------------------------------
 
   function setChrome({ title, back = null, actions = [], tab = null }) {
     titleEl.textContent = title;
@@ -122,9 +132,91 @@
       backBtn.onclick = null;
     }
     actionsEl.replaceChildren(...actions);
-    for (const a of document.querySelectorAll('.tabbar a')) {
+    for (const a of menu.querySelectorAll('a')) {
       a.classList.toggle('on', a.dataset.tab === tab);
+      if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
     }
+  }
+
+  // ---- the menu: slides over from the left; a tap outside it, a swipe to the left or Escape closes it -------
+
+  const menuOpen = () => menu.classList.contains('open');
+
+  function openMenu() {
+    if (menuOpen()) return;
+    menu.classList.add('open');
+    scrim.classList.add('open');
+    menuBtn.setAttribute('aria-expanded', 'true');
+    (menu.querySelector('a.on') || menu.querySelector('a')).focus();
+  }
+
+  function closeMenu(refocus = true) {
+    if (!menuOpen()) return;
+    const inside = menu.contains(document.activeElement);
+    menu.classList.remove('open', 'dragging');
+    menu.style.transform = '';
+    scrim.classList.remove('open');
+    menuBtn.setAttribute('aria-expanded', 'false');
+    if (refocus && inside) menuBtn.focus();
+  }
+
+  menuBtn.addEventListener('click', () => (menuOpen() ? closeMenu() : openMenu()));
+  scrim.addEventListener('click', () => closeMenu());
+  // a link closes it, also one to the section already shown (no hashchange then)
+  menu.addEventListener('click', (ev) => { if (ev.target.closest('a')) closeMenu(); });
+  document.addEventListener('keydown', (ev) => {
+    if (!menuOpen()) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeMenu();
+    } else if (ev.key === 'Tab') { // focus stays in the menu while it is open
+      const links = [...menu.querySelectorAll('a')];
+      const at = links.indexOf(document.activeElement);
+      if (ev.shiftKey && at <= 0) { ev.preventDefault(); links[links.length - 1].focus(); }
+      else if (!ev.shiftKey && (at === -1 || at === links.length - 1)) { ev.preventDefault(); links[0].focus(); }
+    }
+  });
+
+  // the menu follows a finger dragging it to the left, and closes if it went far enough
+  let swipe = null; // {x, y, dx, sideways: null until the drag's direction is known}
+  const swipeStart = (ev) => {
+    if (!menuOpen() || ev.touches.length !== 1) return;
+    swipe = { x: ev.touches[0].clientX, y: ev.touches[0].clientY, dx: 0, sideways: null };
+  };
+  const swipeMove = (ev) => {
+    if (!swipe) return;
+    const dx = ev.touches[0].clientX - swipe.x, dy = ev.touches[0].clientY - swipe.y;
+    if (swipe.sideways === null && Math.hypot(dx, dy) > 8) swipe.sideways = Math.abs(dx) > Math.abs(dy);
+    if (!swipe.sideways) return;
+    swipe.dx = Math.min(0, dx);
+    menu.classList.add('dragging');
+    menu.style.transform = `translateX(${swipe.dx}px)`;
+  };
+  const swipeEnd = () => {
+    if (!swipe) return;
+    const far = swipe.sideways && swipe.dx < -Math.min(80, menu.offsetWidth / 3);
+    swipe = null;
+    menu.classList.remove('dragging');
+    menu.style.transform = '';
+    if (far) closeMenu();
+  };
+  for (const el of [menu, scrim]) {
+    el.addEventListener('touchstart', swipeStart, { passive: true });
+    el.addEventListener('touchmove', swipeMove, { passive: true });
+    el.addEventListener('touchend', swipeEnd);
+    el.addEventListener('touchcancel', swipeEnd);
+  }
+
+  // the section the app opens on next time (the home-screen icon opens / with no hash)
+  function rememberSection(section) {
+    try { localStorage.setItem(LAST_SECTION, SECTION_HOME[section] || SECTION_HOME.files); } catch (_) { /* private mode */ }
+  }
+
+  function lastSection() {
+    let s = null;
+    try { s = localStorage.getItem(LAST_SECTION); } catch (_) { /* private mode */ }
+    return Object.values(SECTION_HOME).includes(s) ? s : SECTION_HOME.agent;
   }
 
   function showError(msg) {
@@ -140,7 +232,7 @@
   }
 
   // what's being said to the notes agent, as a speech bubble after its conversation (as the web UI shows it): an agent
-  // wake starts it, stopping without sending drops it, and once sent it stays until the conversation has the message
+  // wake starts it, stopping without sending drops it; once sent, it becomes a pending message in the conversation
   let liveSrc = null;
 
   function stopLive() {
@@ -148,11 +240,10 @@
     liveSrc = null;
   }
 
-  function startLive(turn, isMine) {
+  function startLive(turn, isMine, hooks) {
     stopLive();
     const bubble = turn.querySelector('.bubble');
-    let d = null; // {text, partial, sent, after: how many user turns the conversation had when it was sent}
-    let users = 0; // the user turns in the conversation as last drawn
+    let d = null; // {text, partial}: what is being said now
     const render = () => {
       const show = !!(d && (d.text || d.partial));
       if (show) {
@@ -168,58 +259,26 @@
       try { ev = JSON.parse(m.data); } catch (_) { return; }
       if (ev.event === 'voice') {
         if (ev.state === 'listening' && ev.agent && isMine(ev.agent)) {
-          if (!d || d.sent) d = { text: '', partial: '' };
-        } else if (d && !d.sent) d = null;
+          if (!d) d = { text: '', partial: '' };
+        } else d = null;
       } else if (ev.event === 'transcript') {
-        if (!d || d.sent) return;
+        if (!d) return;
         d = { ...d, text: ev.text || '', partial: ev.partial || '' };
       } else if (ev.event === 'submitted') {
         if (!d) return;
-        d = { ...d, text: ev.text || d.text, partial: '', sent: true, after: users };
+        const text = ev.text || d.text;
+        d = null;
+        if (text) hooks.submitted(text);
       } else if (ev.event === 'error' || ev.event === 'offline') {
-        if (!d || (ev.event === 'error' && !d.sent)) return;
+        if (!d) return;
         d = null;
       } else return;
       render();
-    };
-    // the conversation has a new user turn since the message was sent (the message itself): the bubble's job is done
-    return (turns) => {
-      users = turns.filter((t) => t.role === 'user').length;
-      if (d && d.sent && users > d.after) { d = null; render(); }
     };
   }
 
   function liveTurn() {
     return h('div', { class: 'turn user live-turn', hidden: true }, h('div', { class: 'bubble' }));
-  }
-
-  // the sub-agents of a session (the Agent tool's runs), at the bottom of the conversation
-  const SUB_STATE = { running: 'Running', completed: 'Done', failed: 'Failed' };
-
-  function subagentsNode(all) {
-    // only the ones at work: a finished one goes (one resumed by SendMessage is running again, so it comes back)
-    const runs = (all || []).filter((r) => r.status === 'running');
-    if (!runs.length) return null;
-    return h('div', { class: 'subs' },
-      h('div', { class: 'section' }, `Sub-agents (${runs.length})`),
-      h('div', { class: 'list' }, runs.map((r) => {
-        const meta = [
-          r.type,
-          r.background ? 'background' : null,
-          r.calls ? `${r.calls} tool call${r.calls === 1 ? '' : 's'}` : null,
-          r.started ? fmtClock(r.started) : null,
-        ].filter(Boolean).join(' · ');
-        return h('details', { class: `sub ${r.status}` },
-          h('summary', null,
-            h('span', { class: `pill ${r.status === 'completed' ? 'live' : r.status === 'failed' ? 'muted-pill' : ''}` },
-              SUB_STATE[r.status] || r.status),
-            h('span', { class: 'name' }, r.description || 'Sub-agent')),
-          h('div', { class: 'meta' }, meta),
-          r.status === 'running' && r.doing ? h('div', { class: 'meta' }, `Now: ${r.doing}`) : null,
-          r.report
-            ? h('div', { class: 'sub-report' }, renderMarkdown(r.report, ''))
-            : h('p', { class: 'meta' }, r.status === 'running' ? 'Still running.' : 'No report.'));
-      })));
   }
 
   // ---- folders -------------------------------------------------------------------------------------------
@@ -249,9 +308,10 @@
     },
       h('span', { class: `badge ${e.kind}` }, BADGE[e.kind] || 'FILE'),
       h('span', { class: 'main' },
-        h('div', { class: 'name' }, e.name),
+        // a note by its title (its front matter's, or its first heading), its file name under it
+        h('div', { class: 'name' }, e.title || e.name),
         h('div', { class: 'meta' },
-          [KIND_LABEL[e.kind] || 'File', e.size != null ? fmtSize(e.size) : null, fmtWhen(e.mtime)]
+          [e.title ? e.name : KIND_LABEL[e.kind] || 'File', e.size != null ? fmtSize(e.size) : null, fmtWhen(e.mtime)]
             .filter(Boolean).join(' · '))),
       h('span', { class: 'chev' }, '›')));
     app.replaceChildren(h('div', { class: 'column' },
@@ -330,7 +390,7 @@
       h('a', { class: 'btn', href: pass ? pass.url : rawUrl(path), target: '_blank', rel: 'noopener' }, 'Raw'),
       h('a', { class: 'btn', href: rawUrl(path, true) }, 'Download'),
     ];
-    setChrome({ title: name, back, actions, tab: 'files' });
+    setChrome({ title: entry.title || name, back, actions, tab: 'files' });
     app.scrollTop = 0;
 
     if (entry.kind === 'html') {
@@ -361,7 +421,9 @@
     const text = await (await api(rawUrl(path))).text();
     if (id !== renderId) return;
     if (entry.kind === 'markdown') {
-      app.replaceChildren(h('div', { class: 'column' }, renderMarkdown(text, parent)));
+      app.replaceChildren(h('div', { class: 'column' },
+        entry.title ? h('div', { class: 'file-path' }, path) : null, // the title is in the top bar; where it is, here
+        renderMarkdown(text, parent)));
     } else {
       app.replaceChildren(h('pre', { class: 'text-view' }, text));
     }
@@ -370,37 +432,28 @@
 
   // ---- agent: sessions and one conversation --------------------------------------------------------------
 
-  // the Agent tab's two lists: the notes folder's sessions (#/agent) and the house agent's (#/house)
-  function sourceSwitch(source) {
-    return h('div', { class: 'seg' },
-      h('a', { href: '#/agent', class: source === 'notes' ? 'on' : null }, 'Notes'),
-      h('a', { href: '#/house', class: source === 'house' ? 'on' : null }, 'House'));
+  // A worker's report to the agent (agent_view.worker_report): one line until tapped, then all of it; its title opens
+  // the worker's transcript (#/agent/worker/<id>), as its card in the Sub-agents panel does.
+  function reportNode(t, when, base) {
+    const r = t.report;
+    const name = r.title || r.id;
+    const title = base === '#/agent'
+      ? h('a', { class: 'name', href: `#/agent/worker/${enc(r.id)}`, onclick: (e) => e.stopPropagation() }, name)
+      : h('span', { class: 'name' }, name);
+    return h('div', { class: 'turn report' },
+      h('details', { class: `report-card${r.status === 'failed' ? ' failed' : ''}` },
+        h('summary', null,
+          h('span', { class: 'pill' }, 'worker'),
+          title,
+          h('span', { class: `report-status ${r.status === 'failed' ? 'bad' : 'ok'}` }, r.status),
+          h('span', { class: 'clip' }, r.result)),
+        h('div', { class: 'report-full' }, t.text)),
+      when);
   }
 
-  async function renderSessions(id, source = 'notes') {
-    const base = source === 'house' ? '#/house' : '#/agent';
-    setChrome({ title: source === 'house' ? 'House' : 'Agent', tab: 'agent' });
-    const data = await (await api(`/api/sessions${source === 'house' ? '?source=house' : ''}`)).json();
-    if (id !== renderId) return;
-    const current = data.sessions.find((s) => s.current);
-    const rows = data.sessions.map((s) => h('a', { class: 'row', href: `${base}/${s.id}` },
-      h('span', { class: 'badge text' }, 'AI'),
-      h('span', { class: 'main' },
-        h('div', { class: 'name' }, s.title, s.current ? h('span', { class: 'pill live' }, 'live') : null),
-        h('div', { class: 'meta' }, `${s.turns} messages · ${fmtWhen(new Date(s.updated).getTime() / 1000)}`)),
-      h('span', { class: 'chev' }, '›')));
-    app.replaceChildren(h('div', { class: 'column' },
-      sourceSwitch(source),
-      current ? h('a', { class: 'btn primary', href: `${base}/${current.id}`, style: 'display:block;text-align:center;padding:12px;margin-bottom:14px' }, 'Open the current session') : null,
-      h('p', { class: 'muted small' }, source === 'house'
-        ? 'What was said to control the house, and the house agent\'s replies, newest first. It can only use Home Assistant.'
-        : 'Conversations with Claude Code in the notes folder, newest first.'),
-      rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'muted' }, 'No sessions yet.')));
-    app.scrollTop = 0;
-  }
-
-  function turnNode(t) {
+  function turnNode(t, base = '#/agent') {
     const when = t.time ? h('div', { class: 'stamp' }, fmtClock(t.time)) : null;
+    if (t.role === 'user' && t.report) return reportNode(t, when, base);
     if (t.role === 'user') {
       return h('div', { class: 'turn user' }, h('div', { class: 'bubble' }, t.text), when);
     }
@@ -417,35 +470,73 @@
     return h('div', { class: 'turn assistant' }, ...parts);
   }
 
-  async function renderSession(sid, id, source = 'notes') {
-    const base = source === 'house' ? '#/house' : '#/agent';
-    const qs = source === 'house' ? '?source=house' : '';
-    setChrome({
-      title: 'Conversation',
-      back: base,
-      tab: 'agent',
-      actions: [h('button', { class: 'btn', onclick: () => { app.scrollTop = app.scrollHeight; } }, 'Latest')],
-    });
+  // the status pill in the top bar, as the desktop's: no session yet, working… or waiting
+  function agentPill(data) {
+    const text = !data.session ? (data.reason || 'no session yet') : data.busy ? 'working…' : 'waiting';
+    return h('span', { class: `pill agent-pill${data.busy ? ' bad' : data.session ? ' ok' : ''}` }, text);
+  }
+
+  // The notes agent's conversation: only its current session (/api/agent; Dispatch says which it is, so no other
+  // session can be opened), refreshed while open, with the Sub-agents panel under it and a text box to type to the agent.
+  async function renderAgent(id) {
+    setChrome({ title: 'Agent', tab: 'agent' });
     const box = h('div', { class: 'chat' });
     const live = liveTurn();
-    app.replaceChildren(box, live);
-    app.classList.remove('full');
-    // the bubble shows in the notes agent's conversations, for dictation to the notes folder's agent
-    const heard = source === 'house' ? () => {} : startLive(live, (dir) => /(^|\/)notes\/?$/.test(dir));
-
+    const panel = agentPanel(id);
+    app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, box, live), panel.node));
     let etag = null;
     let showing = SHOW_LAST;
     let first = true;
     let last = null;
 
+    // A prompt sent to the notes agent shows in its conversation at once, as pending: a typed one when it is sent, a
+    // spoken one when it is submitted. draw drops it once the transcript has it (a user turn after the ones there were
+    // when it was sent), or after a while if the transcript never does.
+    const PENDING_MS = 2 * 60_000;
+    const words = (s) => s.split(/\s+/).join(' ');
+    let waiting = []; // {text, after: the user turns there were when sent, at}
+    const addPending = (text) => {
+      const p = { text, after: last ? last.turns.filter((t) => t.role === 'user').length : 0, at: Date.now() };
+      waiting.push(p);
+      if (last) draw(last);
+      return p;
+    };
+    const dropPending = (p) => {
+      waiting = waiting.filter((x) => x !== p);
+      if (last) draw(last);
+    };
+    const onSubmitted = (text) => {
+      addPending(text);
+      app.scrollTop = app.scrollHeight;
+      quickPoll();
+    };
+
+    // after a prompt, the conversation is read each second for a while (not every POLL_MS), so the transcript's turn
+    // and the reply show at once
+    let quickTimer = null;
+    let quickUntil = 0;
+    const quickPoll = () => {
+      quickUntil = Date.now() + 15_000;
+      if (quickTimer) return;
+      quickTimer = setInterval(() => {
+        if (id !== renderId || Date.now() > quickUntil) {
+          clearInterval(quickTimer);
+          quickTimer = null;
+          return;
+        }
+        refresh(false);
+      }, 1000);
+    };
+
+    // the bubble for what's being dictated to the notes folder's agent
+    startLive(live, (dir) => /(^|\/)notes\/?$/.test(dir), { submitted: onSubmitted });
+
     const draw = (data) => {
-      setChrome({
-        title: data.title || 'Conversation',
-        back: base,
-        tab: 'agent',
-        actions: [h('button', { class: 'btn', onclick: () => { app.scrollTop = app.scrollHeight; } }, 'Latest')],
-      });
+      setChrome({ title: 'Agent', tab: 'agent', actions: [agentPill(data)] });
       const turns = data.turns;
+      const users = turns.filter((t) => t.role === 'user');
+      waiting = waiting.filter((p) => Date.now() - p.at < PENDING_MS
+        && !users.slice(p.after).some((t) => words(t.text).includes(words(p.text))));
       const start = Math.max(0, turns.length - showing);
       const nodes = [];
       if (start > 0) {
@@ -453,25 +544,27 @@
           `Show ${Math.min(start, SHOW_LAST)} earlier`));
       }
       for (const t of turns.slice(start)) nodes.push(turnNode(t));
-      if (!turns.length) nodes.push(h('p', { class: 'muted' }, 'No messages yet.'));
-      const subs = subagentsNode(data.subagents);
-      if (subs) nodes.push(subs);
+      for (const p of waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
+      if (!turns.length && !waiting.length) {
+        nodes.push(h('p', { class: 'muted empty' }, 'Nothing yet: say the agent\'s wake phrase, a request, then the submit word, or type below.'));
+      }
       box.replaceChildren(...nodes);
-      heard(turns);
+      panel.subagents(data.subagents || []);
     };
 
     const refresh = async (force = false) => {
       if (document.hidden && !force) return;
       try {
-        const res = await api(`/api/session/${enc(sid)}${qs}`, { headers: etag && !force ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
+        const res = await api('/api/agent', { headers: etag && !force ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
         if (id !== renderId) return;
         if (res.status === 304) return;
         const data = await res.json();
-        etag = res.headers.get('ETag') || etag;
+        etag = res.headers.get('ETag');
         const nearBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
+        const moved = last && last.session !== data.session; // the agent is in a new session: start at its end
         draw(data);
         last = data;
-        if (first || nearBottom) app.scrollTop = app.scrollHeight;
+        if (first || nearBottom || moved) app.scrollTop = app.scrollHeight;
         first = false;
       } catch (e) {
         if (id === renderId && !last) showError(e.message);
@@ -479,8 +572,311 @@
     };
 
     await refresh(true);
+    if (id !== renderId) return;
     stopPolling();
-    pollTimer = setInterval(() => refresh(false), POLL_MS);
+    pollTimer = setInterval(() => {
+      refresh(false);
+      panel.workers();
+    }, POLL_MS);
+    setupPrompt(id, quickPoll, (text) => {
+      // shown as it is sent; the returned function takes it back if the send fails
+      const p = addPending(text);
+      app.scrollTop = app.scrollHeight;
+      return () => dropPending(p);
+    });
+  }
+
+  // ---- the text box: typed to the notes agent as if it came by voice from the phone (POST /api/voice/prompt) ----
+  // It goes to the agent's current session, the one on screen; Dispatch picks the agent and checks the phone endpoint
+  // may use it. The reply shows in the conversation, and is heard on the phone as a voice prompt's is.
+
+  let promptFor = null; // {id, sent, pending, url}: the conversation on screen, the notes agent's or a worker's
+  let sending = false;
+
+  function setPromptNote(nodes, error = false) {
+    const kids = [].concat(nodes || []);
+    promptNote.replaceChildren(...kids);
+    promptNote.hidden = !kids.length;
+    promptNote.classList.toggle('error', error);
+  }
+
+  // the round button in the pill is the microphone until there is text (has-text hides it), then the send arrow
+  function syncPrompt() {
+    const text = promptText.value.trim();
+    promptText.readOnly = sending;
+    promptForm.classList.toggle('has-text', !!text);
+    promptSend.disabled = sending || promptText.disabled || !text;
+    promptSend.setAttribute('aria-label', sending ? 'Sending' : 'Send');
+    promptSend.setAttribute('aria-busy', String(sending));
+  }
+
+  function fitPrompt() {
+    promptText.style.height = 'auto';
+    promptText.style.height = `${Math.min(promptText.scrollHeight + 2, 132)}px`;
+  }
+
+  async function setupPrompt(id, sent, pending) {
+    promptFor = { id, sent, pending };
+    let info;
+    try {
+      const res = await fetch('/api/voice/prompt', { credentials: 'same-origin', cache: 'no-store' });
+      info = await res.json().catch(() => ({}));
+      if (res.status === 401) info = { reason: 'Not authorised on this device.' };
+    } catch (_) {
+      info = { reason: 'The notes viewer is not answering.' };
+    }
+    if (id !== renderId) return;
+    promptText.disabled = !info.allowed;
+    promptText.placeholder = info.allowed ? 'Type to the agent' : `Can't type: ${info.reason || 'Dispatch is not answering'}`;
+    setPromptNote(null);
+    syncPrompt();
+  }
+
+  promptText.addEventListener('input', () => { fitPrompt(); syncPrompt(); });
+  promptText.addEventListener('keydown', (ev) => {
+    // Enter sends, Shift+Enter is a new line (not while an input method is composing)
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      promptForm.requestSubmit();
+    }
+  });
+  promptForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const text = promptText.value.trim();
+    if (!text || sending || !promptFor || promptText.disabled) return;
+    const at = promptFor;
+    sending = true;
+    if (!at.note) setPromptNote(null);
+    syncPrompt();
+    const unpend = at.pending ? at.pending(text) : () => {}; // shown in the conversation at once, taken back if not sent
+    try {
+      await voiceControl(at.url || '/api/voice/prompt', { text });
+      promptText.value = '';
+      fitPrompt();
+      if (at.id === renderId) at.sent();
+    } catch (e) {
+      unpend();
+      if (at.id === renderId) setPromptNote(`Not sent: ${e.message}`, true);
+    }
+    sending = false;
+    syncPrompt();
+  });
+
+  // Keyboard-safe: while the text box has the keyboard, the page is the part of the screen above it (iOS leaves the
+  // page under the keyboard), so the box stays in view; the conversation keeps its bottom in view if it was there.
+  function fitViewport() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const s = document.body.style;
+    const atBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
+    if (document.activeElement === promptText && vv.height < window.innerHeight - 40) {
+      s.top = `${vv.offsetTop}px`;
+      s.bottom = 'auto';
+      s.height = `${vv.height}px`;
+    } else {
+      s.top = s.bottom = s.height = '';
+    }
+    if (atBottom) app.scrollTop = app.scrollHeight;
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', fitViewport);
+    window.visualViewport.addEventListener('scroll', fitViewport);
+  }
+  promptText.addEventListener('focus', () => setTimeout(fitViewport, 50));
+  promptText.addEventListener('blur', () => setTimeout(fitViewport, 50));
+
+  // ---- the Sub-agents panel, and a worker's transcript --------------------------------------------------------
+  // As the desktop Agent tab has them (chat.js entryCard): the session's sub-agents, then the dispatch work workers
+  // reporting to the notes agent (/api/voice/workers), each a card with a dot for its state, its title, what it is
+  // doing, and a dashed border for a worker. A worker's card opens its transcript in place of the conversation, which a
+  // follow-up can be typed to while its session is up; a sub-agent's card opens its report.
+
+  const WORKER_OK = ['idle', 'closed', 'done'];
+  const WORKER_POLL_MS = 2000; // a worker's transcript while it is open
+  const PANEL_OPEN = 'nv.agentPanel'; // localStorage: the Sub-agents panel was left open
+
+  function fmtTook(sec) {
+    sec = Math.max(0, Math.round(sec));
+    if (sec < 60) return `${sec} s`;
+    if (sec < 3600) return `${Math.floor(sec / 60)} min`;
+    return `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+  }
+
+  // what a worker's card says (chat.js workerFacts); started and ended are epoch seconds
+  function workerFacts(w, now = Date.now() / 1000) {
+    const running = w.status === 'running';
+    const took = fmtTook((w.ended && !running ? w.ended : now) - (w.started || now));
+    const state = running ? `running ${took}` : w.status === 'idle' ? `idle, done after ${took}` : `${w.status} after ${took}`;
+    const meta = [w.label, state, running || !w.started ? null : `started ${fmtWhen(w.started)}`,
+      w.tells ? `${w.tells} follow-up${w.tells > 1 ? 's' : ''}` : null].filter(Boolean).join(' · ');
+    const doing = running ? (w.doing || 'starting…')
+      : !WORKER_OK.includes(w.status) && w.error ? w.error
+        : w.delivered === false ? 'report not delivered' : w.doing || '';
+    return { kind: 'worker', running, dot: running ? 'warn' : WORKER_OK.includes(w.status) ? 'ok' : 'bad', title: w.title || w.label || w.id, meta, doing };
+  }
+
+  // what a sub-agent's card says (chat.js subagentFacts); started and ended are ISO times
+  function subagentFacts(s, now = Date.now()) {
+    const running = s.status === 'running';
+    const start = Date.parse(s.started);
+    const took = isNaN(start) ? '' : fmtTook(((s.ended ? Date.parse(s.ended) : now) - start) / 1000);
+    const meta = [s.type, isNaN(start) ? null : fmtClock(start), running ? `running ${took}` : `${s.status} after ${took}`]
+      .filter(Boolean).join(' · ');
+    return { kind: 'subagent', running, dot: running ? 'warn' : s.status === 'completed' ? 'ok' : 'bad',
+      title: s.description || '(no description)', meta, doing: running ? (s.doing || 'starting…') : s.doing || '' };
+  }
+
+  function entryCard(f, open, extra) {
+    return h('li', { class: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? '' : ' finished'}`,
+      role: 'button', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(e); } },
+    h('div', { class: 'top' }, h('span', { class: `dot ${f.dot}` }), h('span', { class: 'title' }, f.title),
+      f.kind === 'worker' ? h('span', { class: 'tag' }, 'worker') : null),
+    h('div', { class: 'meta' }, f.meta),
+    f.doing ? h('div', { class: 'doing' }, f.doing) : null,
+    extra || null);
+  }
+
+  // The panel docked under the conversation: its head (Sub-agents, and how many run) opens and closes the cards.
+  // subagents(list) takes the session's, from /api/agent; workers() reads the workers again.
+  function agentPanel(id) {
+    let open = false;
+    try { open = localStorage.getItem(PANEL_OPEN) === '1'; } catch (_) { /* closed */ }
+    const count = h('span', { class: 'pill' });
+    const list = h('ol', { class: 'panel-list' });
+    const head = h('button', { type: 'button', class: 'panel-head', 'aria-expanded': String(open) },
+      h('span', { class: 'panel-title' }, 'Sub-agents'), count, h('span', { class: 'panel-chev', 'aria-hidden': 'true' }, '▴'));
+    const node = h('aside', { class: `agent-panel${open ? ' open' : ''}` }, head, list);
+    let runs = [];
+    let jobs = [];
+    let shown = '';
+    const expanded = new Set(); // the sub-agents whose report is open
+    const draw = () => {
+      const key = JSON.stringify([runs, jobs, [...expanded]]) + Math.floor(Date.now() / 60_000); // the ages move on too
+      if (key === shown) return;
+      shown = key;
+      const running = runs.filter((r) => r.status === 'running').length + jobs.filter((w) => w.status === 'running').length;
+      count.textContent = running ? `${running} running` : runs.length + jobs.length ? 'none running' : 'none';
+      count.className = `pill${running ? ' running' : ''}`;
+      const cards = [
+        ...runs.map((r) => {
+          const key = r.id || r.description;
+          const report = expanded.has(key)
+            ? h('div', { class: 'sub-report' }, r.report ? renderMarkdown(r.report, '') : h('p', { class: 'meta' }, r.status === 'running' ? 'Still running.' : 'No report.'))
+            : null;
+          return entryCard(subagentFacts(r), (e) => {
+            if (e && e.target.closest && e.target.closest('.sub-report')) return;
+            if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+            draw();
+          }, report);
+        }),
+        ...jobs.map((w) => entryCard(workerFacts(w), () => { location.hash = `#/agent/worker/${enc(w.id)}`; })),
+      ];
+      list.replaceChildren(...(cards.length ? cards
+        : [h('li', { class: 'empty' }, 'None yet: the sub-agents Claude Code starts in this session show here, and the workers dispatch work starts for it.')]));
+    };
+    head.onclick = () => {
+      open = !open;
+      node.classList.toggle('open', open);
+      head.setAttribute('aria-expanded', String(open));
+      try { localStorage.setItem(PANEL_OPEN, open ? '1' : '0'); } catch (_) { /* not remembered */ }
+    };
+    const workers = async () => {
+      if (document.hidden) return;
+      try { jobs = await workersJson(); } catch (_) { return; }
+      if (id === renderId) draw();
+    };
+    draw();
+    workers();
+    return { node, workers, subagents: (list) => { runs = list; draw(); } };
+  }
+
+  const workersJson = async () => (await (await api('/api/voice/workers', { cache: 'no-store' })).json()).workers || [];
+
+  // a worker's transcript: prompts and replies as a conversation's, and its tool calls folded into one line per run
+  function workerTurns(msgs) {
+    const nodes = [];
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (m.role === 'tool') {
+        const run = [m];
+        while (i + 1 < msgs.length && msgs[i + 1].role === 'tool') run.push(msgs[++i]);
+        nodes.push(h('details', { class: 'tool-run' },
+          h('summary', null, `${run.length} tool call${run.length === 1 ? '' : 's'}`, h('span', { class: 'clip' }, ` · ${run[run.length - 1].text}`)),
+          h('ul', null, run.map((t) => h('li', null, t.text)))));
+      } else {
+        nodes.push(turnNode({ role: m.role, text: m.text, time: m.time, tools: 0 }, '#/agent/worker'));
+      }
+    }
+    return nodes;
+  }
+
+  // A worker's transcript in place of the conversation (the desktop's viewer): "Worker: title · status" at the top,
+  // back to the conversation, and the text box to the worker while it takes a follow-up.
+  async function renderWorker(wid, id) {
+    const back = h('button', { type: 'button', class: 'btn', onclick: () => { location.hash = '#/agent'; } }, '← Conversation');
+    setChrome({ title: 'Agent', tab: 'agent', actions: [back] });
+    const head = h('div', { class: 'worker-head' });
+    const box = h('div', { class: 'chat' });
+    app.replaceChildren(head, box);
+    let shown = '';
+    let first = true;
+    let pending = []; // follow-ups sent, shown until the transcript has them
+    let last = null;
+    const draw = (w) => {
+      const f = workerFacts(w);
+      head.replaceChildren(...[
+        h('div', { class: 'viewhead' }, h('span', { class: `dot ${f.dot}`, title: w.status }),
+          h('span', { class: 'clip' }, `Worker: ${f.title} · ${w.status}`)),
+        h('div', { class: 'meta' }, f.meta),
+        f.doing && !w.busy ? h('div', { class: `doing${f.dot === 'bad' ? ' bad' : ''}` }, f.doing) : null].filter(Boolean));
+      const users = w.messages.filter((m) => m.role === 'user').map((m) => m.text).join('\n');
+      pending = pending.filter((p) => Date.now() - p.at < 120_000 && !users.includes(p.text));
+      const nodes = workerTurns(w.messages);
+      if (!w.messages.length) nodes.push(h('p', { class: 'muted' }, 'Nothing yet.'));
+      for (const p of pending) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
+      if (w.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'dot warn' }), w.doing ? `Working: ${w.doing}` : 'Working…'));
+      box.replaceChildren(...nodes);
+      // as the desktop's box: it goes to the worker, and a closed or failed one takes nothing
+      promptText.disabled = !w.can_tell;
+      promptText.placeholder = w.can_tell ? 'A follow-up' : `Can't send: ${w.reason || 'it takes no follow-ups'}`;
+      if (!promptNote.classList.contains('error')) setPromptNote(w.can_tell ? 'To the worker:' : null);
+      syncPrompt();
+    };
+    const refresh = async (force) => {
+      if (document.hidden && !force) return;
+      let w;
+      try {
+        w = await (await api(`/api/voice/workers/${enc(wid)}`, { cache: 'no-store' })).json();
+      } catch (e) {
+        if (id === renderId && !last) throw e;
+        return;
+      }
+      if (id !== renderId) return;
+      const key = JSON.stringify(w) + pending.length;
+      if (key === shown && !force) return;
+      shown = key;
+      last = w;
+      const nearBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
+      draw(w);
+      if (first || nearBottom) app.scrollTop = app.scrollHeight;
+      first = false;
+    };
+    promptFor = {
+      id, url: `/api/voice/workers/${enc(wid)}/tell`, note: true,
+      sent: () => refresh(true),
+      pending: (text) => {
+        const p = { text, at: Date.now() };
+        pending.push(p);
+        if (last) draw(last);
+        app.scrollTop = app.scrollHeight;
+        return () => { pending = pending.filter((x) => x !== p); if (last) draw(last); };
+      },
+    };
+    setPromptNote(null);
+    await refresh(true);
+    if (id !== renderId) return;
+    stopPolling();
+    pollTimer = setInterval(() => refresh(false), WORKER_POLL_MS);
   }
 
   // ---- voice: Dispatch's service, and each audio endpoint's mute and devices -----------------------
@@ -561,8 +957,8 @@
         : [pick('input', 'Microphone'), pick('output', 'Speaker')]);
   }
 
-  // the schedule: a row per timer, alarm or scheduled request, counting down here between polls (each row's due time
-  // is the moment of the poll plus what the service said was left, so the phone's own clock doesn't matter)
+  // ---- schedule: a row per timer, alarm or scheduled request, counting down here between polls (each row's due time
+  // is the moment of the poll plus what the service reported was left, so the phone's own clock doesn't matter) -----
   function leftText(sec) {
     sec = Math.max(0, Math.round(sec));
     const d = Math.floor(sec / 86400), hr = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
@@ -591,25 +987,72 @@
       h('div', { class: 'meta' }, facts));
   }
 
-  function scheduleSection(data, cancel) {
-    const on = data.service.answering;
-    const sched = data.schedule || { entries: [] };
-    return [
-      h('h2', { class: 'section' }, 'Schedule'),
+  function scheduleView(sched, note, cancel) {
+    const on = !sched.error;
+    return h('div', { class: 'column' },
+      note ? h('p', { class: 'note small' }, note) : null,
       sched.entries.length
         ? h('div', { class: 'list' }, sched.entries.map((e) => scheduleRow(e, on, cancel)))
-        : h('p', { class: 'muted small' }, !on ? 'Dispatch is not answering.'
-          : sched.error ? sched.error : 'No timers, alarms or scheduled requests. Set them by voice.'),
-    ];
+        : h('p', { class: 'muted small' }, sched.error || 'No timers, alarms or scheduled requests. Set them by voice.'));
   }
 
-  function voiceView(data, busy, note, act, change, cancel) {
+  async function renderSchedule(id) {
+    setChrome({ title: 'Schedule', tab: 'schedule' });
+    let shown = null; // the schedule's JSON as last drawn, so an unchanged poll doesn't redraw the page
+    let last = null;
+    let note = ''; // what the last cancel answered, if it failed
+
+    const draw = () => { if (last) app.replaceChildren(scheduleView(last, note, cancel)); };
+
+    const load = async (force = false) => {
+      if (document.hidden && !force) return;
+      let sched;
+      try {
+        sched = await (await api('/api/voice/schedule', { cache: 'no-store' })).json();
+      } catch (e) {
+        sched = { entries: [], error: e.message };
+      }
+      if (id !== renderId) return;
+      const now = Date.now();
+      // what is left changes at every poll, so the key leaves it out; a due time moves only if the entry did
+      const entries = (sched.entries || []).map(({ left, ...e }) => ({ ...e, due: Math.round((now + left * 1000) / 1000) * 1000 }));
+      const data = { entries, error: sched.error || null };
+      const key = JSON.stringify(data);
+      if (!force && key === shown) return;
+      shown = key;
+      last = data;
+      draw();
+    };
+
+    const cancel = async (eid, what) => {
+      if (!confirm(`Cancel ${what}?`)) return;
+      note = '';
+      try {
+        await voiceControl('/api/voice/schedule/cancel', { id: eid });
+      } catch (e) {
+        note = e.message;
+      }
+      if (id === renderId) await load(true);
+    };
+
+    await load(true);
+    if (id !== renderId) return;
+    stopPolling();
+    pollTimer = setInterval(() => load(false), VOICE_POLL_MS);
+    const tick = setInterval(() => { // the countdowns, until the page shows something else
+      if (id !== renderId) return clearInterval(tick);
+      for (const el of app.querySelectorAll('.sched-left')) el.textContent = leftText((Number(el.dataset.due) - Date.now()) / 1000);
+    }, 1000);
+  }
+
+  // ---- voice: the service and the endpoints ---------------------------------------------------------------
+
+  function voiceView(data, busy, note, act, change) {
     const on = data.service.answering;
     const devices = data.devices || { inputs: [], outputs: [] };
     return h('div', { class: 'column' },
       serviceCard(data, busy, act),
       note ? h('p', { class: 'note small' }, note) : null,
-      scheduleSection(data, cancel),
       h('h2', { class: 'section' }, 'Endpoints'),
       h('p', { class: 'muted small' }, on
         ? 'Muted closes the endpoint\'s microphone and refuses what it hears. It says "Muted" on its speaker, and "Unmuted" when it is back.'
@@ -627,22 +1070,14 @@
     let busy = false; // a service action is in flight
 
     const draw = () => {
-      if (last) app.replaceChildren(voiceView(last, busy, note, act, change, cancel));
+      if (last) app.replaceChildren(voiceView(last, busy, note, act, change));
     };
 
     const load = async (force = false) => {
       if (document.hidden && !force) return;
       try {
-        const [data, sched] = await Promise.all([
-          api('/api/voice/status', { cache: 'no-store' }).then((r) => r.json()),
-          api('/api/voice/schedule', { cache: 'no-store' }).then((r) => r.json())
-            .catch((e) => ({ entries: [], error: e.message })),
-        ]);
+        const data = await (await api('/api/voice/status', { cache: 'no-store' })).json();
         if (id !== renderId) return;
-        const now = Date.now();
-        // what is left changes at every poll, so the key leaves it out; a due time moves only if the entry did
-        const entries = (sched.entries || []).map(({ left, ...e }) => ({ ...e, due: Math.round((now + left * 1000) / 1000) * 1000 }));
-        data.schedule = { entries, error: sched.error || null };
         const key = JSON.stringify(data);
         const picking = document.activeElement && document.activeElement.tagName === 'SELECT';
         if (!force && (key === shown || picking)) return; // don't close an open device list under the finger
@@ -669,17 +1104,6 @@
       if (id === renderId) await load(true);
     };
 
-    const cancel = async (eid, what) => {
-      if (!confirm(`Cancel ${what}?`)) return;
-      note = '';
-      try {
-        await voiceControl('/api/voice/schedule/cancel', { id: eid });
-      } catch (e) {
-        note = e.message;
-      }
-      if (id === renderId) await load(true);
-    };
-
     const change = async (eid, body) => {
       note = '';
       try {
@@ -693,10 +1117,6 @@
     await load(true);
     stopPolling();
     pollTimer = setInterval(() => load(false), VOICE_POLL_MS);
-    const tick = setInterval(() => { // the schedule's countdowns, until the page shows something else
-      if (id !== renderId) return clearInterval(tick);
-      for (const el of app.querySelectorAll('.sched-left')) el.textContent = leftText((Number(el.dataset.due) - Date.now()) / 1000);
-    }, 1000);
   }
 
   // ---- router --------------------------------------------------------------------------------------------
@@ -711,33 +1131,58 @@
     return { section: section || 'files', arg };
   }
 
-  async function route() {
-    const id = ++renderId;
-    stopPolling();
-    stopLive();
-    app.classList.remove('full');
-    const { section, arg } = parseHash();
-    // the phone's microphone (phone.js) is only there while an agent's conversation is open
-    const inSession = (section === 'agent' || section === 'house') && !!arg;
+  // the phone's microphone (phone.js) is only there while an agent's conversation is open, and the text box while the
+  // notes agent's is, or a worker's (then without the microphone: speech goes to the agent, never to a worker)
+  function sessionMode(inSession, canType, toWorker = false) {
+    document.body.classList.toggle('can-type', canType);
+    document.body.classList.toggle('to-worker', toWorker);
+    if (!canType) promptFor = null;
     if (document.body.classList.contains('in-session') !== inSession) {
       document.body.classList.toggle('in-session', inSession);
       window.dispatchEvent(new CustomEvent('dispatch:session', { detail: inSession }));
     }
+  }
+
+  async function route() {
+    const id = ++renderId;
+    stopPolling();
+    stopLive();
+    closeMenu();
+    app.classList.remove('full');
+    const { section } = parseHash();
+    let { arg } = parseHash();
+    rememberSection(section);
     try {
-      if (section === 'agent' || section === 'house') {
-        const source = section === 'house' ? 'house' : 'notes';
-        if (arg) await renderSession(arg, id, source);
-        else await renderSessions(id, source);
+      if (section === 'house' || section === 'workers' || (section === 'agent' && arg && !arg.startsWith('worker/'))) {
+        // an old link (a past session, the session list, the house agent's sessions, the workers' list): there is only
+        // the agent's current session now, and a worker opens from it
+        const wid = section === 'workers' && arg ? arg : null;
+        history.replaceState(null, '', wid ? `#/agent/worker/${enc(wid)}` : '#/agent');
+        return route();
+      }
+      if (section === 'agent' && arg) {
+        sessionMode(false, true, true);
+        await renderWorker(arg.slice('worker/'.length), id);
+      } else if (section === 'agent') {
+        sessionMode(true, true);
+        await renderAgent(id);
+      } else if (section === 'schedule') {
+        sessionMode(false, false);
+        await renderSchedule(id);
       } else if (section === 'voice') {
+        sessionMode(false, false);
         await renderVoice(id);
       } else if (section === 'view') {
+        sessionMode(false, false);
         await renderFile(arg, id);
       } else {
+        sessionMode(false, false);
         await renderFolder(arg, id);
       }
     } catch (e) {
       if (id === renderId) {
-        setChrome({ title: 'Dispatch', tab: section === 'agent' || section === 'house' ? 'agent' : section === 'voice' ? 'voice' : 'files' });
+        const tab = section === 'agent' ? 'agent' : ['voice', 'schedule'].includes(section) ? section : 'files';
+        setChrome({ title: 'Dispatch', tab, back: tab === 'agent' && arg ? '#/agent' : null });
         showError(e.message);
       }
     }
@@ -745,13 +1190,13 @@
 
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && /^#\/(agent|house)\//.test(location.hash)) {
+    if (!document.hidden && /^#\/agent(\/|$)/.test(location.hash)) {
       route();
     }
     if (!document.hidden && passRenew) passRenew();
   });
   if (!location.hash || location.hash === '#') {
-    history.replaceState(null, '', '#/files/');
+    history.replaceState(null, '', lastSection());
   }
   route();
 

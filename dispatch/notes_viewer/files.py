@@ -1,10 +1,12 @@
-"""Read-only access to the notes folder: path confinement, listings and file kinds.
+"""Read-only access to the notes folder: path confinement, listings, file kinds and markdown notes' titles.
 
 Every path from a request goes through `resolve()`. It must stay inside NOTES_ROOT after symlinks are followed,
 and no component may start with a dot (that hides .claude, .git and the like).
 """
 import mimetypes
 import os
+import re
+import threading
 from pathlib import Path
 
 NOTES_ROOT = Path(os.environ.get("NOTES_VIEWER_ROOT", "/Users/ian/notes")).resolve()
@@ -88,8 +90,62 @@ def content_type(path: Path, kind: str) -> str:
     return guessed or "application/octet-stream"
 
 
+TITLE_READ = 64 * 1024  # a title is looked for in the start of a note only
+_HEADING = re.compile(r"^#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+_FRONT_TITLE = re.compile(r"""^title:[ \t]*(?:"(.*)"|'(.*)'|(.*?))[ \t]*$""")
+_titles = {}  # path -> ((mtime_ns, size), title)
+_titles_lock = threading.Lock()
+
+
+def title_from(text: str):
+    """A markdown note's title: front matter's title: if it has one, else its first # heading (outside code blocks),
+    else None."""
+    lines = text.lstrip("\ufeff").splitlines()
+    if lines and lines[0].strip() == "---":
+        for i, line in enumerate(lines[1:], 1):
+            if line.strip() in ("---", "..."):
+                lines = lines[i + 1:]
+                break
+            m = _FRONT_TITLE.match(line)
+            if m:
+                title = next((g for g in m.groups() if g is not None), "").strip()
+                if title:
+                    return title
+    fence = None
+    for line in lines:
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            mark = stripped[:3]
+            fence = None if fence == mark else fence or mark
+            continue
+        if fence:
+            continue
+        m = _HEADING.match(line)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    return None
+
+
+def note_title(path: Path, st=None):
+    """The title of the markdown note at path (title_from), cached by its mtime and size; None when it has none."""
+    st = st or path.stat()
+    sig = (st.st_mtime_ns, st.st_size)
+    with _titles_lock:
+        hit = _titles.get(str(path))
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            title = title_from(f.read(TITLE_READ))
+    except OSError:
+        return None
+    with _titles_lock:
+        _titles[str(path)] = (sig, title)
+    return title
+
+
 def list_dir(rel: str) -> dict:
-    """Entries of one folder, newest first, hidden and unreadable entries left out."""
+    """Entries of one folder, newest first, hidden and unreadable entries left out. A markdown note has its title."""
     target = resolve(rel)
     if not target.is_dir():
         raise NotFound("not a folder")
@@ -110,11 +166,13 @@ def list_dir(rel: str) -> dict:
                 continue  # symlink pointing at a hidden entry such as .claude
             is_dir = real.is_dir()
             child_rel = "/".join(p for p in (current_rel, entry.name) if p)
+            kind = "folder" if is_dir else kind_of(real)
             entries.append({
                 "name": entry.name,
                 "path": child_rel,
+                "title": note_title(real, st) if kind == "markdown" else None,
                 "type": "dir" if is_dir else "file",
-                "kind": "folder" if is_dir else kind_of(real),
+                "kind": kind,
                 "size": None if is_dir else st.st_size,
                 "mtime": st.st_mtime,
             })

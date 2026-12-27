@@ -1,7 +1,7 @@
 """Mock screenshots of Dispatch's web UI and the notes app (phone).
 
 A mock voice service (fixtures from the real API's shapes, made-up content) serves ui.html on :8896 and answers the
-notes viewer's voice calls. The real notes viewer runs on :8897 against a mock notes folder and mock sessions.
+notes viewer's voice calls. The real notes viewer runs on :8897 against a mock notes folder and the mock agent's session.
 The fixtures in screenshots/fixtures/ are the shapes of /status, /v1/endpoints and /v1/status, scrubbed; everything
 else (notes, sessions, transcripts, agent messages, log) is made up below. Nothing touches the running services.
 
@@ -227,7 +227,10 @@ class Voice(BaseHTTPRequestHandler):
         elif path == "/v1/endpoints":
             self.send_json(ENDPOINTS)
         elif path == "/v1/agents":
-            self.send_json(AGENTS)
+            if self.headers.get("User-Agent", "").startswith("Python-urllib"):  # the notes viewer: its agent is the mock folder
+                self.send_json({"agents": [{**a, "directory": str(WORK / "notes")} for a in AGENTS["agents"]]})
+            else:
+                self.send_json(AGENTS)
         elif path == "/v1/subagents":
             self.send_json(SUBAGENTS)
         elif path == "/v1/voice/settings":
@@ -298,8 +301,8 @@ def write_session(folder, sid, title, turns, tools_per_reply=1):
 
 
 def build_notes():
-    root, projects, house = WORK / "notes", WORK / "projects", WORK / "house"
-    for d in (root, projects, house):
+    root, projects = WORK / "notes", WORK / "projects"
+    for d in (root, projects):
         d.mkdir(parents=True)
     for rel, text in NOTES.items():
         f = root / rel
@@ -320,14 +323,9 @@ def build_notes():
         ("user", "save a quick chili recipe for weeknights", 86400 * 14),
         ("assistant", "Saved `recipes/weeknight-chili.md`: turkey, two cans of beans, about 45 minutes.",
          86400 * 14 - 30)])
-    write_session(house, "0a1b2c3d-4e5f-4061-8728-394a5b6c7d8e", "Kitchen lights off", [
-        ("user", "turn off the kitchen lights", 410), ("assistant", "The kitchen lights are off.", 405)])
-    write_session(house, "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9", "Living room to 68", [
-        ("user", "set the living room to 68", 2900),
-        ("assistant", "The living room thermostat is set to 68 °F. It's 66 °F in there now.", 2895)])
     (WORK / "token").write_text("mock-token-for-screenshots")
     os.chmod(WORK / "token", 0o600)
-    return root, projects, house
+    return root, projects
 
 
 # ---- capture -------------------------------------------------------------------------------------------------------
@@ -345,12 +343,12 @@ def wait_port(port):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    root, projects, house = build_notes()
+    root, projects = build_notes()
     server = ThreadingHTTPServer(("127.0.0.1", VOICE_PORT), Voice)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(os.environ, NOTES_VIEWER_ROOT=str(root), NOTES_VIEWER_PROJECTS=str(projects),
-               NOTES_VIEWER_HOUSE_PROJECTS=str(house), NOTES_VIEWER_TOKEN_FILE=str(WORK / "token"),
+               NOTES_VIEWER_TOKEN_FILE=str(WORK / "token"),
                NOTES_VIEWER_VOICE_URL=f"http://127.0.0.1:{VOICE_PORT}")
     notes = subprocess.Popen([str(REPO / ".venv/bin/python"), "-m", "dispatch.notes_viewer",
                               "--host", "127.0.0.1", "--port", str(NOTES_PORT)], cwd=REPO, env=env)
@@ -394,10 +392,9 @@ def phone(browser):
         base = f"http://127.0.0.1:{NOTES_PORT}/?token=mock-token-for-screenshots"
         page.goto(base)
         page.wait_for_timeout(800)
-        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"),
-                 ("session", "#/agent/6b1c2d3e-4f50-4a61-9b72-8c93d4e5f601"), ("voice", "#/voice")]
+        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"), ("voice", "#/voice")]
         if scheme == "dark":
-            views = [("session", "#/agent/6b1c2d3e-4f50-4a61-9b72-8c93d4e5f601")]
+            views = [("agent", "#/agent")]
         for name, hash_ in views:
             page.goto(f"http://127.0.0.1:{NOTES_PORT}/{hash_}")
             page.wait_for_timeout(1500)

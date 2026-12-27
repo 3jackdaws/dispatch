@@ -1,5 +1,7 @@
 """Dispatch as the notes viewer sees it: its status, start/stop/restart (launchctl), each endpoint's mute and
-devices, and its schedule (listed, and an entry cancelled by id). The service on 127.0.0.1:8881 has no login of its own, so this module is the only way the notes viewer reaches
+devices, its schedule (listed, and an entry cancelled by id), which session the notes agent is in, a prompt typed on the phone (to the phone endpoint's
+agent, which must be the notes folder's), and the workers reporting to the notes agent (listed, read, and told a
+follow-up). The service on 127.0.0.1:8881 has no login of its own, so this module is the only way the notes viewer reaches
 it, and only through the calls below: no path is passed through from a request.
 
 When the service is not answering, the endpoints are read from its settings file so the page can still show them (all
@@ -10,10 +12,12 @@ import os
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from .. import config
+from . import files
 
 VOICE_URL = os.environ.get("NOTES_VIEWER_VOICE_URL", "http://127.0.0.1:8881")
 LABEL = "local.dispatch"
@@ -225,6 +229,67 @@ def web_control(eid, body):
         return 503, {"error": "Dispatch is not answering"}
 
 
+PHONE_ENDPOINT = os.environ.get("NOTES_VIEWER_PHONE_ENDPOINT", "phone")  # the endpoint the phone's page is (phone.js)
+PROMPT_MAX = 2000  # characters of a typed prompt (Dispatch's own limit, service.TYPED_MAX)
+
+
+def agent():
+    """(session id or None, busy, reason): the notes agent's current Claude Code session as Dispatch has it
+    (GET /v1/agents), the only session the Agent tab shows. reason says why there is none."""
+    try:
+        status, body = _call("GET", "/v1/agents")
+    except (OSError, ValueError):
+        return None, False, "Dispatch is not answering"
+    if status != 200:
+        return None, False, f"Dispatch: HTTP {status}"
+    for a in body.get("agents") or []:
+        d = a.get("directory")
+        if isinstance(d, str) and os.path.realpath(os.path.expanduser(d)) == str(files.NOTES_ROOT):
+            sid = a.get("session")
+            return (sid if isinstance(sid, str) else None), bool(a.get("busy")), None if sid else "no session yet"
+    return None, False, "no notes agent"
+
+
+def _prompt_path():
+    """Dispatch's route for the phone endpoint's text box, with the directory its agent must run in: the notes folder,
+    so typing reaches only the agent whose sessions this app shows, never one picked by the request."""
+    return f"/v1/web/{PHONE_ENDPOINT}/prompt", str(files.NOTES_ROOT)
+
+
+def prompt_info():
+    """(HTTP status, {allowed, reason, session}): whether the text box can send now, and the agent's session id (the
+    conversation a typed prompt goes to), or 503 when Dispatch doesn't answer."""
+    path, expect = _prompt_path()
+    try:
+        status, body = _call("GET", f"{path}?expect={urllib.parse.quote(expect)}")
+    except (OSError, ValueError):
+        return 503, {"allowed": False, "reason": "Dispatch is not answering", "session": None}
+    if status != 200:
+        return status, {"allowed": False, "reason": body.get("error") or f"HTTP {status}", "session": None}
+    return 200, {"allowed": bool(body.get("allowed")), "reason": body.get("reason"), "session": body.get("session")}
+
+
+def prompt_send(body):
+    """Send typed text to the notes agent as if said on the phone: {text} -> (HTTP status, {sent, session} or {error}).
+    Only the text is passed on: the endpoint and the agent are fixed here and checked by Dispatch (its permissions,
+    and that it isn't muted), which tags the prompt [from Phone] and records it as typed."""
+    if not isinstance(body, dict) or set(body) != {"text"} or not isinstance(body["text"], str):
+        return 400, {"error": "expected {text}"}
+    text = body["text"].strip()
+    if not text:
+        return 400, {"error": "nothing to send"}
+    if len(text) > PROMPT_MAX:
+        return 400, {"error": f"at most {PROMPT_MAX} characters"}
+    path, expect = _prompt_path()
+    try:
+        status, reply = _call("POST", path, {"text": text, "expect": expect}, timeout=10.0)
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status != 200:
+        return status, {"error": reply.get("error") or f"HTTP {status}"}
+    return 200, {"sent": True, "session": reply.get("session")}
+
+
 def transcripts():
     """Dispatch's transcription, as it changes: {"event": "transcript", "text", "partial"}, with what the dictation
     bubble needs to follow it: {"event": "voice", "state", "agent"} (an agent wake starts it, stopping drops it),
@@ -256,3 +321,100 @@ def transcripts():
     except (OSError, ValueError):
         pass
     yield {"event": "offline"}
+
+
+# The dispatch work workers reporting to the notes agent (the Agent tab's Workers list): listed, one read as a
+# conversation, and a follow-up typed to one. Only workers whose report goes to the notes folder, and only the fields
+# the page shows: no task text, folder, screen or session ids.
+WORKER_ID = re.compile(r"^\d{4}-\d{4}-[0-9a-f]{4,8}$")  # work.new_id(): MMDD-HHMM-<hex>
+WORKER_FIELDS = ("id", "title", "label", "status", "doing", "started", "ended", "error", "tells", "delivered")
+WORKER_ROLES = ("user", "assistant", "tool")  # a transcript's messages shown (not slash commands)
+WORKER_OPEN = ("running", "idle")  # a worker whose session takes a follow-up (work.tell refuses the rest)
+
+
+def _notes_worker(row):
+    """True for a worker whose report goes to the notes folder (the agent this app shows)."""
+    to = row.get("report_to") if isinstance(row, dict) else None
+    return isinstance(to, str) and os.path.realpath(os.path.expanduser(to)) == str(files.NOTES_ROOT)
+
+
+def _worker_row(row):
+    out = {k: row.get(k) for k in WORKER_FIELDS}
+    if isinstance(out["error"], str):
+        out["error"] = out["error"][:300]
+    return out
+
+
+def workers():
+    """(HTTP status, {"workers": [...]}): the workers reporting to the notes agent, newest first, or 503."""
+    try:
+        status, body = _call("GET", f"/v1/workers?directory={urllib.parse.quote(str(files.NOTES_ROOT))}")
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering", "workers": []}
+    if status != 200:
+        return status, {"error": body.get("error") or f"HTTP {status}", "workers": []}
+    return 200, {"workers": [_worker_row(w) for w in body.get("workers", []) if _notes_worker(w)]}
+
+
+def _worker(wid):
+    """(HTTP status, the service's worker with its transcript) for a notes worker; 404 for an id that isn't one."""
+    if not WORKER_ID.match(wid or ""):
+        return 404, {"error": "no such worker"}
+    try:
+        status, body = _call("GET", f"/v1/workers/{wid}")
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status != 200:
+        return status, {"error": body.get("error") or f"HTTP {status}"}
+    if body.get("id") != wid or not _notes_worker(body):  # the service also finds a label or a prefix: not here
+        return 404, {"error": "no such worker"}
+    return 200, body
+
+
+def worker(wid):
+    """(HTTP status, one worker's row with busy, its messages ({role, text, time}) and whether a follow-up can be typed
+    to it (can_tell, with the reason when not)."""
+    status, body = _worker(wid)
+    if status != 200:
+        return status, body
+    msgs = [{"role": m.get("role"), "text": str(m.get("text") or ""), "time": m.get("time")}
+            for m in body.get("messages") or [] if isinstance(m, dict) and m.get("role") in WORKER_ROLES]
+    out = {**_worker_row(body), "busy": bool(body.get("busy")), "messages": msgs}
+    out["can_tell"], out["reason"] = _can_tell(out["status"])
+    return 200, out
+
+
+def _can_tell(status):
+    """(bool, reason): a follow-up goes only to a worker whose session is up, and only while the phone can type to the
+    notes agent (the same permission as the text box: prompt_info)."""
+    if status not in WORKER_OPEN:
+        return False, f"it is {status}: it takes no follow-ups"
+    code, info = prompt_info()
+    if code != 200 or not info.get("allowed"):
+        return False, info.get("reason") or "the phone can't type to the agent"
+    return True, None
+
+
+def worker_tell(wid, body):
+    """A follow-up typed to a notes worker: {text} -> (HTTP status, {sent, status} or {error}). Only the text is passed
+    on, at most PROMPT_MAX characters, and only when _can_tell allows it."""
+    if not isinstance(body, dict) or set(body) != {"text"} or not isinstance(body["text"], str):
+        return 400, {"error": "expected {text}"}
+    text = body["text"].strip()
+    if not text:
+        return 400, {"error": "nothing to send"}
+    if len(text) > PROMPT_MAX:
+        return 400, {"error": f"at most {PROMPT_MAX} characters"}
+    status, found = _worker(wid)
+    if status != 200:
+        return status, found
+    ok, reason = _can_tell(found.get("status"))
+    if not ok:
+        return 409, {"error": f"Can't send: {reason}"}
+    try:
+        status, reply = _call("POST", f"/v1/workers/{wid}/tell", {"text": text}, timeout=10.0)
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status != 200:
+        return status, {"error": reply.get("error") or f"HTTP {status}"}
+    return 200, {"sent": True, "status": reply.get("status")}

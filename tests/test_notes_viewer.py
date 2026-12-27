@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -27,10 +28,6 @@ PROJECTS = TMP / "projects"
 SID = "aaaaaaaa-1111-2222-3333-444444444444"
 os.environ["NOTES_VIEWER_ROOT"] = str(NOTES)
 os.environ["NOTES_VIEWER_PROJECTS"] = str(PROJECTS)
-
-HOUSE = TMP / "house-projects"  # the house agent's transcripts (its own folder, so the Agent tab can list both)
-HSID = "cccccccc-1111-2222-3333-444444444444"
-os.environ["NOTES_VIEWER_HOUSE_PROJECTS"] = str(HOUSE)
 
 from dispatch.notes_viewer import agent_view, auth, files, passes, server, voice_control  # noqa: E402
 
@@ -62,13 +59,6 @@ def make_tree():
         {"type": "assistant", "isSidechain": True, "message": {"role": "assistant", "content": [{"type": "text", "text": "side"}]}},
     ]
     (PROJECTS / f"{SID}.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
-    HOUSE.mkdir(exist_ok=True)
-    house_lines = [
-        {"type": "user", "message": {"role": "user", "content": "turn the desk lamp off"}, "timestamp": "2026-12-23T10:00:00Z"},
-        {"type": "assistant", "message": {"role": "assistant", "content": [
-            {"type": "text", "text": "The desk lamp is off."}]}, "timestamp": "2026-12-23T10:00:03Z"},
-    ]
-    (HOUSE / f"{HSID}.jsonl").write_text("\n".join(json.dumps(x) for x in house_lines) + "\n")
 
 
 make_tree()
@@ -130,9 +120,39 @@ class Token(unittest.TestCase):
         self.assertFalse(auth.matches("", "abc"))
 
 
+class NoteTitles(unittest.TestCase):
+    """The Files list and a note's page show a markdown note's title, not its file name, when it has one."""
+
+    def test_front_matter_then_the_first_heading(self):
+        self.assertEqual(files.title_from("---\ntitle: 'Groceries'\ntags: [a]\n---\n# Other\n"), "Groceries")
+        self.assertEqual(files.title_from("---\ndate: 2026-12-26\n---\nintro\n## Sub\n# Main #\n"), "Main")
+        self.assertEqual(files.title_from("```\n# a comment in code\n```\n# After the code\n"), "After the code")
+        self.assertEqual(files.title_from("\ufeff# With a BOM"), "With a BOM")
+        for none in ("", "just text", "#hashtag", "---\ntitle:\n---\nno heading"):
+            with self.subTest(text=none):
+                self.assertIsNone(files.title_from(none))
+
+    def test_the_listing_has_each_notes_title(self):
+        entries = {e["name"]: e for e in files.list_dir("")["entries"]}
+        self.assertEqual(entries["doc.md"]["title"], "Hello")
+        self.assertIsNone(entries["blob.bin"]["title"])  # only markdown notes have one
+        self.assertIsNone(entries["sub"]["title"])
+
+    def test_a_changed_note_is_read_again(self):
+        note = NOTES / "titled.md"
+        note.write_text("# First\n")
+        try:
+            self.assertEqual(files.note_title(note), "First")
+            note.write_text("# Second title\n")
+            os.utime(note, (time.time() + 5, time.time() + 5))
+            self.assertEqual(files.note_title(note), "Second title")
+        finally:
+            note.unlink()
+
+
 class Transcripts(unittest.TestCase):
     def test_conversation_is_reduced_to_prompts_and_replies(self):
-        found = agent_view.session(SID)
+        found = agent_view.current(SID)
         self.assertIsNotNone(found)
         _, body = found
         self.assertEqual(body["title"], "Test session")
@@ -141,11 +161,57 @@ class Transcripts(unittest.TestCase):
         self.assertEqual(body["turns"][1]["text"], "Hello **world**")
         self.assertEqual(body["turns"][1]["tools"], 1)
 
-    def test_sessions_list_and_ids_are_checked(self):
-        listed = agent_view.list_sessions()["sessions"]
-        self.assertEqual([s["id"] for s in listed], [SID])
-        self.assertIsNone(agent_view.session("../../etc/passwd"))
-        self.assertIsNone(agent_view.session("00000000-0000-0000-0000-000000000000"))
+    def test_a_prompt_queued_while_claude_was_busy_is_shown(self):
+        # what is typed (or said) while Claude answers is written as a queued_command attachment, not a user line
+        sid = "33333333-3333-4333-8333-333333333333"
+        path = PROJECTS / f"{sid}.jsonl"
+        lines = [{"type": "user", "message": {"role": "user", "content": "first"}, "timestamp": "2026-12-22T10:00:00Z"},
+                 {"type": "attachment", "timestamp": "2026-12-22T10:00:02Z",
+                  "attachment": {"type": "queued_command", "prompt": "[from Phone] and then", "commandMode": "prompt"}},
+                 {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]},
+                  "timestamp": "2026-12-22T10:00:05Z"}]
+        path.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        try:
+            _, body = agent_view.current(sid)
+            self.assertEqual([(t["role"], t["text"]) for t in body["turns"]],
+                             [("user", "first"), ("user", "[from Phone] and then"), ("assistant", "Done.")])
+        finally:
+            path.unlink()
+
+    def test_a_workers_report_is_marked_for_its_card(self):
+        # the supervisor's report (work.report_text) is a prompt; its card opens the worker's own view, by id
+        sid = "44444444-4444-4444-8444-444444444444"
+        tail = " (Task: Count the errors. Full result: dispatch work show 1226-1219-7295)"
+        texts = ['[from Office] [worker 1226-1219-7295 "Count errors" done] There are 3.' + tail,
+                 '[worker 1226-1219-7295 "Count errors" done (follow-up)] Now 4.' + tail,
+                 "what did [worker 1 done] say"]
+        lines = [{"type": "user", "message": {"role": "user", "content": t}, "timestamp": "2026-12-22T10:00:00Z"}
+                 for t in texts]
+        (PROJECTS / f"{sid}.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        try:
+            _, body = agent_view.current(sid)
+            reports = [t.get("report") for t in body["turns"]]
+            self.assertEqual(reports[0], {"id": "1226-1219-7295", "title": "Count errors", "status": "done",
+                                          "result": "There are 3."})
+            self.assertEqual((reports[1]["status"], reports[1]["result"]), ("follow-up", "Now 4."))
+            self.assertIsNone(reports[2])
+            self.assertEqual(body["turns"][0]["text"], texts[0])  # the full text, for the card opened
+        finally:
+            (PROJECTS / f"{sid}.jsonl").unlink()
+
+    def test_only_the_session_dispatch_names_is_read(self):
+        self.assertEqual(agent_view.current(SID)[1]["session"], SID)
+        for bad in (None, "", "../../etc/passwd", "00000000-0000-0000-0000-000000000000", f"{SID}/../x"):
+            with self.subTest(sid=bad):
+                self.assertIsNone(agent_view.current(bad))
+
+    def test_a_workers_session_is_never_the_agents(self):
+        with mock.patch.object(agent_view.voice_runs, "worker_sessions", lambda: frozenset({SID})):
+            self.assertIsNone(agent_view.current(SID))
+
+    def test_there_is_no_list_of_sessions(self):
+        for name in ("list_sessions", "session", "session_path", "projects", "HOUSE_PROJECTS_DIR"):
+            self.assertFalse(hasattr(agent_view, name), name)
 
 
 class Http(unittest.TestCase):
@@ -177,7 +243,7 @@ class Http(unittest.TestCase):
         self.assertEqual(self.request("/healthz")[0], 200)
 
     def test_everything_else_needs_the_token(self):
-        for path in ("/", "/api/list?path=", "/api/raw?path=doc.md", "/api/sessions", f"/api/session/{SID}"):
+        for path in ("/", "/api/list?path=", "/api/raw?path=doc.md", "/api/agent"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path)[0], 401)
         self.assertEqual(self.request("/api/list?path=&token=wrong")[0], 401)
@@ -217,11 +283,41 @@ class Http(unittest.TestCase):
             with self.subTest(method=method):
                 self.assertEqual(self.request("/api/raw?path=doc.md", method=method, headers=self.cookie())[0], 405)
 
-    def test_session_etag(self):
-        status, headers, _ = self.request(f"/api/session/{SID}", headers=self.cookie())
-        self.assertEqual(status, 200)
-        status, _, _ = self.request(f"/api/session/{SID}", headers={**self.cookie(), "If-None-Match": headers["ETag"]})
-        self.assertEqual(status, 304)
+    def test_the_agent_page_serves_the_current_session_only(self):
+        with mock.patch.object(voice_control, "agent", lambda: (SID, False, None)):
+            status, headers, body = self.request("/api/agent", headers=self.cookie())
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["session"], SID)
+            status, _, _ = self.request("/api/agent", headers={**self.cookie(), "If-None-Match": headers["ETag"]})
+            self.assertEqual(status, 304)
+        with mock.patch.object(voice_control, "agent", lambda: (SID, True, None)):  # it started working: a new ETag
+            status, _, body = self.request("/api/agent", headers={**self.cookie(), "If-None-Match": headers["ETag"]})
+            self.assertEqual((status, json.loads(body)["busy"]), (200, True))
+        with mock.patch.object(voice_control, "agent", lambda: (None, False, "no session yet")):
+            status, _, body = self.request("/api/agent", headers=self.cookie())
+            self.assertEqual(json.loads(body), {"session": None, "busy": False, "reason": "no session yet",
+                                                "title": None, "turns": [], "subagents": []})
+
+    def test_no_route_serves_another_session(self):
+        # the session list, a session by id and the house agent's sessions are gone; the request names no session
+        for path in ("/api/sessions", f"/api/session/{SID}", "/api/sessions?source=house", f"/api/session/{SID}?source=house",
+                     f"/api/agent/{SID}"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path, headers=self.cookie())[0], 404)
+        with mock.patch.object(voice_control, "agent", lambda: (None, False, "no session yet")):
+            _, _, body = self.request(f"/api/agent?session={SID}&source=house", headers=self.cookie())
+            self.assertIsNone(json.loads(body)["session"])
+
+    def test_the_sections_are_in_a_menu_not_a_tab_bar(self):
+        _, _, body = self.request("/", headers=self.cookie())
+        page = body.decode()
+        self.assertNotIn('class="tabbar"', page)
+        self.assertIn('id="menu-btn"', page)
+        self.assertIn('aria-expanded="false" aria-controls="menu"', page)
+        for href in ("#/files/", "#/agent", "#/voice", "#/schedule"):
+            self.assertIn(f'href="{href}"', page)
+        self.assertIn('maxlength="2000"', page)  # the text box, as long as voice_control.PROMPT_MAX allows
+        self.assertEqual(voice_control.PROMPT_MAX, 2000)
 
     def test_static_files_stay_in_the_static_folder(self):
         self.assertEqual(self.request("/static/app.js", headers=self.cookie())[0], 200)
@@ -262,6 +358,20 @@ class FakeService(http.server.BaseHTTPRequestHandler):
                                             "prompt": None, "rule": None, "next_due": 1.0e9, "left": 300.0,
                                             "duration": 600, "created_at": 1.0e9, "last_result": "private"}],
                                "done": [{"id": "ffffff"}]})
+        if self.path == "/v1/agents":
+            return self._send({"agents": [
+                {"directory": "/elsewhere", "session": "99999999-1111-2222-3333-444444444444", "busy": True},
+                {"directory": str(files.NOTES_ROOT) + "/", "session": SID, "busy": True, "messages": []}]})
+        if self.path.startswith("/v1/web/phone/prompt?expect="):
+            expect = urllib.parse.unquote(self.path.split("=", 1)[1])
+            return self._send({"allowed": expect == str(files.NOTES_ROOT), "reason": None, "directory": expect,
+                               "session": "s-1"})
+        if self.path.startswith("/v1/workers?directory="):
+            return self._send({"workers": [{k: v for k, v in w.items() if k != "messages"} for w in WORKERS.values()]})
+        if self.path.startswith("/v1/workers/"):
+            ref = self.path[len("/v1/workers/"):]
+            w = WORKERS.get(ref) or next((w for w in WORKERS.values() if w["label"] == ref), None)
+            return self._send(w) if w else self._send({"error": f"no worker {ref!r}"}, 404)
         if self.path == "/v1/voice/events":  # a stream: transcripts mixed with other events, then the end
             events = [{"channel": "voice", "event": "settings", "config": {}},
                       {"channel": "voice", "event": "transcript", "text": "turn the", "partial": "lights off"},
@@ -284,11 +394,38 @@ class FakeService(http.server.BaseHTTPRequestHandler):
         FakeService.seen.append((self.path, body))
         if self.path.startswith("/v1/endpoints/office"):
             return self._send({"ok": True})
+        if self.path == "/v1/web/phone/prompt":
+            if body.get("text") == "muted":
+                return self._send({"error": "Phone is muted"}, 403)
+            return self._send({"sent": True, "allowed": True, "directory": body.get("expect"), "session": "s-1"})
+        if self.path.startswith("/v1/workers/") and self.path.endswith("/tell"):
+            return self._send({"sent": True, "id": self.path.split("/")[3], "status": "running"})
         self._send({"errors": ["no"]}, 404)
 
 
-class VoiceControl(unittest.TestCase):
-    """The Voice tab's routes: token, the header, the allowlist, and the calls to Dispatch (faked)."""
+def _worker(wid, status, report_to, label):
+    return {"id": wid, "title": f"Task {wid}", "label": label, "status": status, "prompt": "the secret task",
+            "dir": "/Users/x/project", "endpoint": "Kitchen", "report_to": report_to, "started": 1.0e9,
+            "ended": None, "delivered": True, "error": None, "session": "d0aba298-fd2d-459a-ae16-0d0def714dc1",
+            "screen": "dispatch-worker-x", "tells": 0, "reports": 0, "dismissed": None, "doing": "Bash Run the tests",
+            "busy": status == "running",
+            "messages": [{"role": "user", "text": "the task", "time": "2026-12-26T10:00:00Z"},
+                         {"role": "tool", "text": "Bash Run the tests", "time": "2026-12-26T10:00:01Z"},
+                         {"role": "command", "text": "/clear", "time": None},
+                         {"role": "assistant", "text": "Done.", "time": "2026-12-26T10:00:02Z", "extra": "x"}]}
+
+
+# the service's workers (FakeService): two report to the notes agent (one still taking follow-ups, one closed), and one
+# to another agent, which the phone must never reach
+WORKERS = {w["id"]: w for w in (
+    _worker("1226-1500-abcd", "idle", str(NOTES), "fix-x"),
+    _worker("1226-1400-beef", "closed", str(NOTES) + "/", "old"),
+    _worker("1226-1300-cafe", "running", "/Users/x/elsewhere", "other"),
+)}
+
+
+class _Relay(unittest.TestCase):
+    """The notes viewer in front of a fake Dispatch (FakeService), with a request helper."""
 
     @classmethod
     def setUpClass(cls):
@@ -321,6 +458,18 @@ class VoiceControl(unittest.TestCase):
 
     def ok_headers(self):
         return {"Cookie": f"nv_auth={self.token}", "X-Notes-Viewer": "1", "Content-Type": "application/json"}
+
+
+class VoiceControl(_Relay):
+    """The Voice tab's routes: token, the header, the allowlist, and the calls to Dispatch (faked)."""
+
+    def test_the_agent_is_the_notes_folders_as_dispatch_has_it(self):
+        self.assertEqual(voice_control.agent(), (SID, True, None))  # not the other folder's agent
+        status, body = self.call("/api/agent", method="GET", headers=self.ok_headers())
+        self.assertEqual((status, json.loads(body)["session"], json.loads(body)["busy"]), (200, SID, True))
+        self.assertEqual(self.call("/api/agent", method="GET")[0], 401)
+        with mock.patch.object(voice_control, "VOICE_URL", "http://127.0.0.1:9"):
+            self.assertEqual(voice_control.agent(), (None, False, "Dispatch is not answering"))
 
     def test_control_needs_the_token(self):
         status, _ = self.call("/api/voice/endpoints/office", headers={"X-Notes-Viewer": "1"}, body={"enabled": False})
@@ -372,6 +521,39 @@ class VoiceControl(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(FakeService.seen, [("DELETE /v1/schedule/a1b2c3", None)])
         self.assertEqual(self.call("/api/voice/schedule/cancel", headers=self.ok_headers(), body={"id": "abcdef"})[0], 404)
+
+    def test_a_typed_prompt_is_a_control_with_only_text(self):
+        FakeService.seen.clear()
+        self.assertEqual(self.call("/api/voice/prompt", headers={"X-Notes-Viewer": "1"}, body={"text": "hi"})[0], 401)
+        headers = {"Cookie": f"nv_auth={self.token}", "Content-Type": "application/x-www-form-urlencoded"}
+        self.assertEqual(self.call("/api/voice/prompt", headers=headers, body={"text": "hi"})[0], 403)
+        for body in ({}, {"text": ""}, {"text": "  "}, {"text": 5}, {"text": "x" * 2001}, [1],
+                     {"text": "hi", "endpoint": "office"}, {"text": "hi", "expect": "/"}):
+            with self.subTest(body=body):
+                self.assertEqual(self.call("/api/voice/prompt", headers=self.ok_headers(), body=body)[0], 400)
+        self.assertEqual(self.call("/api/voice/prompt", headers=self.ok_headers(), body={"text": "x" * 20000})[0], 413)
+        self.assertEqual(FakeService.seen, [])  # nothing refused reached the service
+        with self.assertLogs("notes_viewer", "INFO") as logs:
+            status, body = self.call("/api/voice/prompt", headers=self.ok_headers(), body={"text": " secret words "})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {"sent": True, "session": "s-1"})
+        # the endpoint and the folder are fixed here, not by the request
+        self.assertEqual(FakeService.seen, [("/v1/web/phone/prompt", {"text": "secret words", "expect": str(files.NOTES_ROOT)})])
+        self.assertTrue(any("typed prompt" in m and "14 characters" in m for m in logs.output), logs.output)
+        self.assertFalse(any("secret" in m for m in logs.output), "the text isn't logged")
+
+    def test_a_refused_prompt_says_why(self):
+        status, body = self.call("/api/voice/prompt", headers=self.ok_headers(), body={"text": "muted"})
+        self.assertEqual((status, json.loads(body)), (403, {"error": "Phone is muted"}))
+
+    def test_prompt_info_asks_for_the_notes_folders_agent(self):
+        status, body = self.call("/api/voice/prompt", method="GET", headers={"Cookie": f"nv_auth={self.token}"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"allowed": True, "reason": None, "session": "s-1"})  # no directory
+        self.assertEqual(self.call("/api/voice/prompt", method="GET")[0], 401)
+        with mock.patch.object(voice_control, "VOICE_URL", "http://127.0.0.1:9"):
+            self.assertEqual(voice_control.prompt_info()[0], 503)
+            self.assertEqual(voice_control.prompt_send({"text": "hi"})[0], 503)
 
     def test_mute_goes_to_the_endpoint_as_enabled_only(self):
         FakeService.seen.clear()
@@ -455,6 +637,76 @@ class VoiceControl(unittest.TestCase):
             status, body = self.call("/api/voice/service/restart", headers=self.ok_headers(), body={})
         self.assertEqual(status, 500)
         self.assertFalse(json.loads(body)["ok"])
+
+
+class Workers(_Relay):
+    """The workers in the Agent page's Sub-agents panel: the notes agent's workers only, a few fields, and a follow-up as a control."""
+
+    def get(self, path):
+        status, body = self.call(path, method="GET", headers={"Cookie": f"nv_auth={self.token}"})
+        return status, json.loads(body)
+
+    def test_only_the_notes_agents_workers_with_only_what_the_page_shows(self):
+        status, body = self.get("/api/voice/workers")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([w["id"] for w in body["workers"]], ["1226-1500-abcd", "1226-1400-beef"])
+        self.assertEqual(set(body["workers"][0]), set(voice_control.WORKER_FIELDS))  # no task, folder, screen, session
+        self.assertEqual(self.call("/api/voice/workers", method="GET")[0], 401)
+
+    def test_one_worker_as_a_conversation(self):
+        status, w = self.get("/api/voice/workers/1226-1500-abcd")
+        self.assertEqual(status, 200, w)
+        self.assertEqual((w["status"], w["busy"], w["can_tell"], w["reason"]), ("idle", False, True, None))
+        self.assertEqual([m["role"] for m in w["messages"]], ["user", "tool", "assistant"])  # no slash commands
+        self.assertEqual(set(w["messages"][2]), {"role", "text", "time"})
+        for key in ("prompt", "dir", "session", "screen", "endpoint", "report_to"):
+            self.assertNotIn(key, w)
+        self.assertEqual(self.call("/api/voice/workers/1226-1500-abcd", method="GET")[0], 401)
+        _, closed = self.get("/api/voice/workers/1226-1400-beef")
+        self.assertFalse(closed["can_tell"])
+        self.assertIn("closed", closed["reason"])
+
+    def test_another_agents_worker_a_label_or_a_bad_id_is_not_found(self):
+        for ref in ("1226-1300-cafe", "fix-x", "1226-1500", "..%2F..%2Fstatus", "1226-1500-abcd%2Ftell", "nope"):
+            with self.subTest(ref=ref):
+                self.assertEqual(self.get(f"/api/voice/workers/{ref}")[0], 404)
+
+    def test_a_follow_up_is_a_control_with_only_text(self):
+        url = "/api/voice/workers/1226-1500-abcd/tell"
+        FakeService.seen.clear()
+        self.assertEqual(self.call(url, headers={"X-Notes-Viewer": "1"}, body={"text": "hi"})[0], 401)
+        headers = {"Cookie": f"nv_auth={self.token}", "Content-Type": "application/x-www-form-urlencoded"}
+        self.assertEqual(self.call(url, headers=headers, body={"text": "hi"})[0], 403)
+        for body in ({}, {"text": ""}, {"text": 5}, {"text": "x" * 2001}, {"text": "hi", "id": "1226-1300-cafe"}, [1]):
+            with self.subTest(body=body):
+                self.assertEqual(self.call(url, headers=self.ok_headers(), body=body)[0], 400)
+        self.assertEqual(self.call(url, headers=self.ok_headers(), body={"text": "x" * 20000})[0], 413)
+        self.assertEqual(FakeService.seen, [])
+        with self.assertLogs("notes_viewer", "INFO") as logs:
+            status, body = self.call(url, headers=self.ok_headers(), body={"text": " secret words "})
+        self.assertEqual((status, json.loads(body)), (200, {"sent": True, "status": "running"}))
+        self.assertEqual(FakeService.seen, [("/v1/workers/1226-1500-abcd/tell", {"text": "secret words"})])
+        self.assertTrue(any("1226-1500-abcd" in m and "14 characters" in m for m in logs.output), logs.output)
+        self.assertFalse(any("secret" in m for m in logs.output), "the text isn't logged")
+
+    def test_a_follow_up_only_to_an_open_notes_worker_and_only_while_the_phone_may_type(self):
+        FakeService.seen.clear()
+        for wid, code in (("1226-1400-beef", 409), ("1226-1300-cafe", 404), ("fix-x", 404)):
+            with self.subTest(wid=wid):
+                status, _ = self.call(f"/api/voice/workers/{wid}/tell", headers=self.ok_headers(), body={"text": "hi"})
+                self.assertEqual(status, code)
+        with mock.patch.object(voice_control, "prompt_info", return_value=(200, {"allowed": False, "reason": "Phone is muted"})):
+            status, body = self.call("/api/voice/workers/1226-1500-abcd/tell", headers=self.ok_headers(), body={"text": "hi"})
+            self.assertEqual(status, 409)
+            self.assertIn("Phone is muted", json.loads(body)["error"])
+            self.assertFalse(self.get("/api/voice/workers/1226-1500-abcd")[1]["can_tell"])
+        self.assertFalse(any(p.endswith("/tell") for p, _ in FakeService.seen))
+
+    def test_dispatch_down(self):
+        with mock.patch.object(voice_control, "VOICE_URL", "http://127.0.0.1:9"):
+            self.assertEqual(voice_control.workers()[0], 503)
+            self.assertEqual(voice_control.worker("1226-1500-abcd")[0], 503)
+            self.assertEqual(voice_control.worker_tell("1226-1500-abcd", {"text": "hi"})[0], 503)
 
 
 class Passes(unittest.TestCase):
@@ -613,7 +865,7 @@ class NoteFrames(unittest.TestCase):
         self.assertEqual(self.request(f"/n/{root}/api/list?path=")[0], 404)
         self.assertEqual(self.request(f"/n/{root}/api/voice/events")[0], 404)
         for path in (f"/api/voice/status?token={root}", f"/api/list?path=&token={root}",
-                     f"/api/session/{SID}?token={root}", f"/api/raw?path=doc.md&token={root}",
+                     f"/api/agent?token={root}", f"/api/raw?path=doc.md&token={root}",
                      f"/api/voice/status?pass={root}"):
             with self.subTest(path=path[:40]):
                 self.assertEqual(self.request(path)[0], 401)
@@ -679,53 +931,6 @@ class NoteFrames(unittest.TestCase):
                          '"GET /api/list HTTP/1.1" 200 -')
         self.assertEqual(server.redact('"GET /n/abc.def/sub/x.png?t=1 HTTP/1.1" 200 -'),
                          '"GET /n/<pass>/sub/x.png HTTP/1.1" 200 -')
-
-
-class HouseSessions(unittest.TestCase):
-    """The Agent tab's House list: the house agent's transcripts, read-only, kept apart from the notes' sessions."""
-
-    request = Http.request
-
-    @classmethod
-    def setUpClass(cls):
-        cls.token = auth.load_or_create(TMP / "house-token")
-        cls.httpd = server.build("127.0.0.1", 0, cls.token)
-        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
-        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.httpd.shutdown()
-        cls.httpd.server_close()
-
-    def cookie(self):
-        return {"Cookie": f"nv_auth={self.token}"}
-
-    def ids(self, path):
-        status, _, body = self.request(path, headers=self.cookie())
-        self.assertEqual(status, 200, body)
-        return [s["id"] for s in json.loads(body)["sessions"]]
-
-    def test_the_house_list_is_its_own(self):
-        self.assertEqual(self.ids("/api/sessions?source=house"), [HSID])
-        notes = self.ids("/api/sessions")
-        self.assertIn(SID, notes)
-        self.assertNotIn(HSID, notes)
-        self.assertEqual(self.ids("/api/sessions?source=anything-else"), notes)  # anything but "house" is the notes
-
-    def test_a_house_session_reads_and_only_reads(self):
-        status, _, body = self.request(f"/api/session/{HSID}?source=house", headers=self.cookie())
-        self.assertEqual(status, 200)
-        turns = json.loads(body)["turns"]
-        self.assertEqual([t["text"] for t in turns], ["turn the desk lamp off", "The desk lamp is off."])
-        self.assertEqual(self.request(f"/api/session/{HSID}", headers=self.cookie())[0], 404)
-        self.assertEqual(self.request(f"/api/session/{SID}?source=house", headers=self.cookie())[0], 404)
-        self.assertEqual(self.request(f"/api/session/{HSID}?source=house", method="POST",
-                                      headers={**self.cookie(), "X-Notes-Viewer": "1"})[0], 405)
-
-    def test_the_house_list_needs_the_token(self):
-        self.assertEqual(self.request("/api/sessions?source=house")[0], 401)
-        self.assertEqual(self.request(f"/api/session/{HSID}?source=house")[0], 401)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

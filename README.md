@@ -131,7 +131,7 @@ endpoint's speaker, and a later request runs as if it was said there, with its r
   it turns "in half an hour" into `30m`.
 - **API**: `GET /v1/schedule` (entries, done, and the latest `events`), `POST /v1/schedule`
   (`{"in"|"at"|"every", "endpoint", "label", "prompt", "target"}`), `DELETE /v1/schedule/{id|label|all}`. The web UI's
-  Activity tab and the phone app's Voice tab list entries with cancel buttons.
+  Activity tab and the phone app's Schedule section list entries with cancel buttons.
 - **Cards**: whatever sets or cancels an entry (voice, CLI, house agent, API, phone), the service publishes a
   `schedule` event: `set`, `cancelled`, `rang` (a timer or alarm), `ran` (an action; with the agent's `directory`),
   `refused` or `missed`. The HUD and the Agent tab show each as a card among the messages (icon, kind, label, endpoint,
@@ -308,9 +308,38 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
 
 ## Phone app (notes viewer)
 
-A read-only web app for the phone: browse and read the notes folder (`~/notes`), follow the Claude Code sessions in it
-and the house agent's, start or stop the voice service, mute endpoints, see and cancel what is scheduled (Voice tab),
-  and talk to Dispatch.
+A web app for the phone: browse and read the notes folder (`~/notes`), follow the notes agent's current Claude Code
+session and its workers, start or stop the voice service, mute endpoints, see and cancel what is scheduled, and talk or type to
+Dispatch.
+
+- **Menu**: the button left of the title slides a menu over from the left with **Files**, **Agent**, **Voice** and
+  **Schedule**. A tap outside it, a swipe to the left or Escape closes it. The app opens on the section used last
+  (Agent the first time).
+- **Files**: the notes folder, newest first. A markdown note is listed by its title (its front matter's `title:`, else
+  its first `#` heading) with its file name under it, and its page has the title in the top bar and the file's path
+  above the note; a note without a title shows its file name.
+- **Agent** is the phone's version of the web UI's Agent tab: the notes agent's current session only, the one Dispatch
+  has it in now (`GET /api/agent`), with a pill in the top bar (`no session yet`, `working…` or `waiting`). There is no
+  list of past sessions and no way to open one: the server has no route for it. When the agent moves to a new session,
+  the page follows it. Under the conversation, docked above the text box, is the **Sub-agents** panel: its head says how
+  many run (`2 running`, `none running`), and a tap opens the cards, as the web UI's: the session's sub-agents, then the
+  `dispatch work` workers reporting to the notes agent (dashed border, `worker` tag), each with a dot for its state,
+  its title, age and what it is doing; finished ones are faded. A sub-agent's card opens its report in place; a
+  worker's opens its transcript in place of the conversation (`#/agent/worker/<id>`, live), headed `Worker: <title> ·
+  <status>`, with `← Conversation` to go back. Old links (`#/agent/<session>`, `#/agent/list`, `#/house`, `#/workers`)
+  go to the agent page.
+- **Text box**: under the agent's conversation, next to the mic button. Enter (or Send) sends what you typed to the
+  notes agent's current session as if it were said on the phone endpoint: Dispatch tags it `[from Phone]`, checks the
+  endpoint (not muted, allowed to use the agent), records it in the transcripts as typed, and the spoken reply plays
+  on the phone as for a voice prompt. It goes to the phone's hold-to-talk agent only, which must be the notes folder's
+  agent. At most 2000 characters. While a worker's transcript is open the box is labelled "To the worker:" and sends a
+  follow-up to it instead (no mic there); a worker whose session has ended (closed, failed) takes none.
+- **Schedule**: the timers, alarms and scheduled requests, counting down, each with a cancel button (asks first).
+- **Voice**: the service (start, stop, restart) and each endpoint's mute and devices.
+
+Dispatch's routes for the text box: `GET /v1/web/{id}/prompt?expect=<dir>` (`{allowed, reason, directory, session}`)
+and `POST /v1/web/{id}/prompt` (`{text, expect?}`; 404 for no such web endpoint, 403 if muted, not allowed or the
+agent isn't in `expect`, 400 for empty or too long text).
 
 ```sh
 make notes-install   # start it at login (port 8890)
@@ -324,8 +353,9 @@ Open the URL once on the phone; a cookie keeps you signed in. To add it to the h
 Also: `make notes-status`, `notes-restart`, `notes-logs`, `notes-uninstall`.
 
 **Security in short**: the token grants read access to the whole notes folder. Nothing can be changed except the voice
-controls (including cancelling a scheduled entry; nothing can be scheduled from the phone). HTML notes run in a sandbox and can't reach other notes or the controls. Don't forward port 8890 on the
-router. Details: [docs/notes-viewer-security.md](docs/notes-viewer-security.md).
+controls (including cancelling a scheduled entry; nothing can be scheduled from the phone) and the text box, which
+reaches only the phone endpoint's notes agent, under the endpoint's permissions. HTML notes run in a sandbox and can't
+reach other notes or the controls. Don't forward port 8890 on the router. Details: [docs/notes-viewer-security.md](docs/notes-viewer-security.md).
 
 ## Watchdog
 
@@ -428,10 +458,10 @@ Made with mock data.
 
 Phone app:
 
-| Files | Note | Sessions |
+| Files | Note | Voice |
 | --- | --- | --- |
-| <img src="docs/screenshots/phone-files.png" width="260" alt="Files"> | <img src="docs/screenshots/phone-note.png" width="260" alt="A markdown note"> | <img src="docs/screenshots/phone-agent.png" width="260" alt="Agent sessions"> |
+| <img src="docs/screenshots/phone-files.png" width="260" alt="Files"> | <img src="docs/screenshots/phone-note.png" width="260" alt="A markdown note"> | <img src="docs/screenshots/phone-voice.png" width="260" alt="Voice controls"> |
 
-| Conversation | Conversation (dark) | Voice |
-| --- | --- | --- |
-| <img src="docs/screenshots/phone-session.png" width="260" alt="A session"> | <img src="docs/screenshots/phone-session-dark.png" width="260" alt="A session, dark"> | <img src="docs/screenshots/phone-voice.png" width="260" alt="Voice controls"> |
+| Agent | Agent (dark) |
+| --- | --- |
+| <img src="docs/screenshots/phone-agent.png" width="260" alt="The agent's conversation"> | <img src="docs/screenshots/phone-agent-dark.png" width="260" alt="The agent's conversation, dark"> |

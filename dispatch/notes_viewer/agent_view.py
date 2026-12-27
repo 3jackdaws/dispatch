@@ -1,7 +1,8 @@
-"""Claude Code session transcripts for the notes folder, reduced to the conversation: prompts and assistant text.
+"""The notes agent's current Claude Code session, reduced to the conversation: prompts and assistant text.
 
-Transcripts are JSONL files in ~/.claude/projects/<mangled cwd>/<session id>.jsonl. Tool calls and results are
-counted, not shown. Parsed sessions are cached by (mtime, size), so polling is cheap. A session also lists its sub-agents
+Only the session Dispatch's notes agent has now is read (the server asks Dispatch which one it is); there is no list of
+sessions and no way to name another. Transcripts are JSONL files in ~/.claude/projects/<mangled cwd>/<session id>.jsonl.
+Tool calls and results are counted, not shown. Parsed sessions are cached by (mtime, size), so polling is cheap. A session also lists its sub-agents
 (the Agent tool's runs), read with Dispatch's parser (voice/agent.py) and cached by the same ETag.
 """
 import hashlib
@@ -12,15 +13,11 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import house  # where the house agent runs, and so where its transcripts are (stdlib only)
 from ..voice import agent as voice_runs  # the sub-agent reader (stdlib only)
 
 PROJECTS_DIR = Path(os.environ.get(
     "NOTES_VIEWER_PROJECTS", os.path.expanduser("~/.claude/projects/-Users-ian-notes")))
-# the house agent's sessions (the "House" switch in the Agent tab): read-only, like the notes' sessions
-HOUSE_PROJECTS_DIR = Path(os.environ.get("NOTES_VIEWER_HOUSE_PROJECTS") or house.projects_dir())
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-CURRENT_WINDOW = 60 * 60  # a session touched in the last hour counts as "current"
 
 _cache = {}
 _lock = threading.Lock()
@@ -53,14 +50,38 @@ def _human_text(content):
     return text
 
 
+# a worker's report as the supervisor pastes it into the session (work.report_text):
+# [from X] [worker <id> "<title>" done|failed[ (follow-up)]] <result> (Task: … Full result: dispatch work show <id>)
+_REPORT = re.compile(r'^(?:\[from [^\]]*\]\s*)?\[worker ([\w-]+?)(?: "(.*)")? (done|failed)( \(follow-up\))?\]\s*(.*)$',
+                     re.S)
+
+
+def worker_report(text):
+    """A user turn's text as a worker's report: {id, title, status ("done", "failed" or "follow-up"), result}; None for
+    any other prompt. The card opens the worker's own view (/api/voice/workers/<id>), not its session."""
+    m = _REPORT.match(text or "")
+    if not m:
+        return None
+    wid, title, status, follow_up, rest = m.groups()
+    tail = rest.rfind(" (Task: ")
+    return {"id": wid, "title": title or "",
+            "status": "failed" if status == "failed" else "follow-up" if follow_up else "done",
+            "result": (rest[:tail] if tail >= 0 else rest).strip()}
+
+
 def _parse(path):
-    turns, title, count = [], None, 0
+    turns, title, count, active = [], None, 0, None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
+            # a prompt sent while Claude was busy (typed, or said, during a reply) is written as a queued command
+            d = voice_runs.queued(d) or d
+            # when the session was last active: its last timestamped line (the file's mtime also moves when a session
+            # is only resumed or titled, and those lines have no timestamp)
+            active = _iso_to_epoch(d.get("timestamp")) or active
             kind = d.get("type")
             if kind == "ai-title" and d.get("aiTitle"):
                 title = d["aiTitle"]
@@ -100,7 +121,7 @@ def _parse(path):
     if not title:
         first = next((t["text"] for t in out if t["role"] == "user"), "Session")
         title = first.splitlines()[0][:80]
-    return {"title": title, "turns": out}
+    return {"title": title, "turns": out, "active": active}
 
 
 def _load(path):
@@ -121,52 +142,13 @@ def _iso(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z") if epoch else None
 
 
-def projects(source="notes"):
-    """The folder of transcripts for the notes folder ("notes", the default) or the house agent ("house")."""
-    return HOUSE_PROJECTS_DIR if source == "house" else PROJECTS_DIR
-
-
-def list_sessions(now=None, source="notes"):
-    now = now or datetime.now(timezone.utc).timestamp()
-    items = []
-    folder = projects(source)
-    if not folder.is_dir():
-        return {"sessions": []}
-    for path in folder.glob("*.jsonl"):
-        sid = path.stem
-        if not SESSION_ID.match(sid):
-            continue
-        try:
-            st = path.stat()
-            data = _load(path)
-        except OSError:
-            continue
-        items.append({
-            "id": sid,
-            "title": data["title"],
-            "updated": _iso(st.st_mtime),
-            "turns": len(data["turns"]),
-            "current": now - st.st_mtime < CURRENT_WINDOW,
-            "_mtime": st.st_mtime,
-        })
-    items.sort(key=lambda s: s["_mtime"], reverse=True)
-    for s in items:
-        del s["_mtime"]
-    return {"sessions": items}
-
-
-def session_path(sid, source="notes"):
-    """Path of a session's transcript, or None. The id must look like a UUID, so nothing else can be reached."""
-    if not SESSION_ID.match(sid or ""):
+def current(sid):
+    """(etag, body) for the agent's current session sid (Dispatch names it), or None when it has no transcript here or
+    is a worker's. The id must look like a UUID, so nothing else can be reached."""
+    if not SESSION_ID.match(sid or "") or sid in voice_runs.worker_sessions():
         return None
-    path = projects(source) / f"{sid}.jsonl"
-    return path if path.is_file() else None
-
-
-def session(sid, source="notes"):
-    """(etag, body) for one session, or None when it does not exist."""
-    path = session_path(sid, source)
-    if path is None:
+    path = PROJECTS_DIR / f"{sid}.jsonl"
+    if not path.is_file():
         return None
     st = path.stat()
     etag = _etag(path)
@@ -175,7 +157,11 @@ def session(sid, source="notes"):
         {"role": t["role"], "text": t["text"], "tools": t["tools"], "time": _iso(t["time"])}
         for t in data["turns"]
     ]
-    body = {"id": sid, "title": data["title"], "updated": _iso(st.st_mtime), "turns": turns,
+    for t in turns:  # a worker's report: drawn as its collapsed card
+        report = t["role"] == "user" and worker_report(t["text"])
+        if report:
+            t["report"] = report
+    body = {"session": sid, "title": data["title"], "updated": _iso(st.st_mtime), "turns": turns,
             "subagents": _subagents(path, etag)}
     return etag, body
 

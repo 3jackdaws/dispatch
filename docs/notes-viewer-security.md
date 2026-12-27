@@ -3,9 +3,10 @@
 - **Token**: `notes-viewer.token` (gitignored, created with mode 600 on first run; `NOTES_VIEWER_TOKEN_FILE` moves it).
   It is compared in constant time and accepted as `?token=` or as the cookie `nv_auth`. Anyone with it can read the
   notes folder.
-- **Read-only**: GET and HEAD only. The one exception is POST on `/api/voice/...`, the voice controls, which also
-  require the header `X-Notes-Viewer: 1`. A cross-site form cannot send that header, and a cross-site fetch would need
-  a CORS preflight this server never answers.
+- **Read-only, except the controls**: GET and HEAD only. The one exception is POST on `/api/voice/...`, the voice
+  controls and the text box, which also require the header `X-Notes-Viewer: 1`. A cross-site form cannot send that
+  header, and a cross-site fetch would need a CORS preflight this server never answers. The notes folder itself is
+  never written.
 - **Voice controls are an allowlist**: `service/start|stop|restart`, and `endpoints/<id>` with only `enabled`, `input`
   and `output` (the id must be a slug). The voice service's own paths are never passed through. The GETs are
   `/api/voice/status` and `/api/voice/events` (transcript events only).
@@ -13,6 +14,35 @@
   entries or their results). `POST /api/voice/schedule/cancel` with `{"id": ...}` cancels one entry; it is a control
   like the others (token and `X-Notes-Viewer: 1`), takes only an id (hex, so no label, `all` or path), and is logged.
   Nothing can be added from the phone.
+- **The agent's conversation**: `GET /api/agent` serves one session only, the one Dispatch's notes agent is in now
+  (`GET /v1/agents`, matched on the notes folder), and only when its transcript is in the notes folder's Claude Code
+  project and isn't a worker's. The request names no session: there is no list of sessions and no route that serves an
+  older session's or another agent's (the house agent's) transcript. It returns the prompts and replies (tool calls
+  counted, not shown), the session's sub-agents, and whether the agent is working.
+- **Typed prompts** (the text box under the agent's conversation): `POST /api/voice/prompt` with exactly
+  `{"text": ...}`, a control like the others (token and `X-Notes-Viewer: 1`). The text is at most 2000 characters
+  (checked here and again by Dispatch) and the body at most 16 KB. The request picks nothing else: the notes viewer
+  fixes the endpoint (`phone`, or `NOTES_VIEWER_PHONE_ENDPOINT`) and passes the notes folder as `expect`, and Dispatch
+  sends only to that endpoint's hold-to-talk agent action (`endpoints.talk_target`), only if the endpoint is a web
+  endpoint, isn't muted and has the agent permission, and only if that agent runs in the notes folder. So typing
+  reaches the same agent session that holding the phone's mic button reaches, never another session, folder, endpoint,
+  the terminal or the house agent; a phone whose endpoint can't use the agent by voice can't by typing either. The
+  prompt is tagged `[from Phone]`, the agent's reply is spoken on the phone as for a voice prompt, and Dispatch records
+  it in the phone's transcripts as typed (with its text). The notes viewer logs each one with the client address, its
+  length and the status, not the text. `GET /api/voice/prompt` returns only `{allowed, reason, session}` (whether the
+  box can send, and the agent's current session id). Why only the notes agent: the app shows the notes agent's
+  conversation, and an arbitrary target would let the token (anyone holding it) drive any agent Dispatch runs.
+- **Workers** (the cards in the Agent page's Sub-agents panel): only the `dispatch work` workers whose report goes to the notes
+  folder, the same agent the text box reaches. `GET /api/voice/workers` lists them and `GET /api/voice/workers/<id>`
+  reads one's transcript, each with only what the page shows (title, label, state, latest activity, times, error, and
+  the messages' role, text and time; not the task text, folder, endpoint, screen or session ids). The id must be a full
+  worker id (`MMDD-HHMM-<hex>`, never a label or prefix), and a worker reporting anywhere else is a 404, so the token
+  doesn't open another agent's workers. `POST /api/voice/workers/<id>/tell` with exactly `{"text": ...}` (at most 2000
+  characters, body at most 16 KB) is a control like the typed prompt (token and `X-Notes-Viewer: 1`): it is passed on
+  only while that worker's session is up (`running` or `idle`) and only while the text box itself may send
+  (`GET /api/voice/prompt` says allowed), so a phone that can't type to the notes agent can't reach its workers either.
+  Each follow-up is logged with the client address, the worker id, its length and the status, not the text. Dismissing
+  or cancelling a worker is not offered here.
 - **The phone endpoint** uses three more routes, all token-checked and relayed by `notes_viewer/voice_control.py`,
   which checks the endpoint id and the session id before any call: `GET /api/voice/web/<id>/events` (the session's
   stream), `POST /api/voice/web/<id>/audio?session=` (raw PCM, at most 16 KB, with the same header rule as the other

@@ -10,14 +10,19 @@ Routes:
   /api/raw?path=         one file, as stored (add &download=1 to force a download)
   /api/pass?path=        an HTML note's URL under /n/ and when its pass expires (passes.py)
   /n/<pass>/<path>       a file in the folder of an HTML note, for that note's relative links. GET and HEAD only
-  /api/sessions          Claude Code sessions for the notes folder, newest first (?source=house: the house agent's)
-  /api/session/<id>      one session's prompts and replies (ETag, so polling is cheap; ?source=house as above)
+  /api/agent             the notes agent's current session only (the one Dispatch has it in): its prompts, replies and
+                         sub-agents, and whether it's working (ETag, so polling is cheap). No other session is served
   /api/voice/status      Dispatch: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
   /api/voice/events      server-sent events: only Dispatch's transcription (what is being dictated), read-only
   POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.dispatch
   POST /api/voice/endpoints/<id>                 an endpoint's enabled (the mute), input and output, and nothing else
   /api/voice/schedule    Dispatch's active timers, alarms and scheduled requests (voice_control.py)
   POST /api/voice/schedule/cancel                {id}: cancel that one entry (no adding from here)
+  /api/voice/prompt      whether the Agent tab's text box can send, and the notes agent's session it goes to
+  POST /api/voice/prompt                         {text}: typed to the notes agent as if said on the phone endpoint
+  /api/voice/workers     the dispatch work workers reporting to the notes agent, newest first (voice_control.py)
+  /api/voice/workers/<id>                        one of them with its transcript, and whether it takes a follow-up
+  POST /api/voice/workers/<id>/tell              {text}: a follow-up to that worker
   /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from Dispatch (read-only)
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
@@ -51,6 +56,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 LOG_PATH = os.path.expanduser("~/Library/Logs/dispatch-notes.log")
 CONTROL_HEADER = "X-Notes-Viewer"  # a control POST must send this, with the value 1
 CONTROL_BODY_LIMIT = 4096  # bytes of JSON in a control request
+PROMPT_BODY_LIMIT = 16 * 1024  # bytes of JSON in a typed prompt (voice_control.PROMPT_MAX characters, escaped)
 WEB_AUDIO_LIMIT = 16 * 1024  # bytes of a phone's audio in one POST (browser.py's MAX_POST, 0.5 s)
 
 log = logging.getLogger("notes_viewer")
@@ -147,7 +153,6 @@ def make_handler(token: str):
             url = urlsplit(self.path)
             query = parse_qs(url.query, keep_blank_values=True)
             path = url.path
-            source = "house" if query.get("source", [""])[0] == "house" else "notes"  # the Agent tab's two lists
 
             if path == "/healthz":
                 return self._send(200, "ok", head=head)
@@ -188,15 +193,22 @@ def make_handler(token: str):
                                      head, extra)
                 if path == "/api/pass":
                     return self._pass_url(query.get("path", [""])[0], head, extra)
-                if path == "/api/sessions":
-                    return self._json(200, agent_view.list_sessions(source=source), head, extra)
-                if path.startswith("/api/session/"):
-                    return self._session(path[len("/api/session/"):], source, head, extra)
+                if path == "/api/agent":
+                    return self._agent(head, extra)
                 if path == "/api/voice/status":
                     return self._json(200, voice_control.status(), head, extra)
                 if path == "/api/voice/schedule":
                     status, result = voice_control.schedule()
                     return self._json(status, result, head, extra)
+                if path == "/api/voice/prompt":
+                    status, result = voice_control.prompt_info()
+                    return self._json(status, result, head, extra)
+                if path == "/api/voice/workers":
+                    status, result = voice_control.workers()
+                    return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
+                if path.startswith("/api/voice/workers/"):
+                    status, result = voice_control.worker(path[len("/api/voice/workers/"):])
+                    return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
             except files.Forbidden as e:
                 return self._json(403, {"error": str(e)}, head=head)
             except files.NotFound:
@@ -228,7 +240,7 @@ def make_handler(token: str):
             manifest = {
                 "name": "Dispatch",
                 "short_name": "Dispatch",
-                "description": "Dispatch: the notes folder and Claude Code output, read-only.",
+                "description": "Dispatch: the notes folder, Claude Code sessions, and the voice controls.",
                 "id": "/",
                 "start_url": f"/?token={quote(token)}",
                 "scope": "/",
@@ -381,11 +393,17 @@ def make_handler(token: str):
                 return self._json(404, {"error": "not found"}, headers=cookies)
             return self._json(status, result, headers=cookies)
 
-        def _session(self, sid, source, head, extra):
-            found = agent_view.session(sid, source)
+        def _agent(self, head, extra):
+            """The notes agent's current session, as the desktop's Agent tab has it: Dispatch says which session that
+            is and whether it's busy; its transcript is read here. Nothing in the request picks a session."""
+            sid, busy, reason = voice_control.agent()
+            found = agent_view.current(sid) if sid else None
             if found is None:
-                return self._json(404, {"error": "not found"}, head=head)
+                body = {"session": None, "busy": False, "reason": reason, "title": None, "turns": [], "subagents": []}
+                return self._json(200, body, head, {**extra, "Cache-Control": "no-cache"})
             etag, body = found
+            etag = etag[:-1] + ("-busy" if busy else "") + '"'
+            body["busy"] = busy
             headers = {**extra, "ETag": etag, "Cache-Control": "no-cache"}
             if self.headers.get("If-None-Match") == etag:
                 return self._send(304, b"", headers=headers, head=head)
@@ -419,7 +437,10 @@ def make_handler(token: str):
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return self._json(400, {"error": "bad Content-Length"})
-            if length > (WEB_AUDIO_LIMIT if rest.endswith("/audio") and web else CONTROL_BODY_LIMIT):
+            tell = rest.startswith("workers/") and rest.endswith("/tell")  # a follow-up: as long as a typed prompt
+            limit = WEB_AUDIO_LIMIT if rest.endswith("/audio") and web else \
+                PROMPT_BODY_LIMIT if rest == "prompt" or tell else CONTROL_BODY_LIMIT
+            if length > limit:
                 self.close_connection = True
                 return self._json(413, {"error": "too large"})
             raw = self.rfile.read(length) if length > 0 else b""
@@ -444,6 +465,19 @@ def make_handler(token: str):
                 result = voice_control.service_action(action)
                 log.info("Dispatch: %s %s (%s)", action, "done" if result["ok"] else "failed", result["output"])
                 return self._json(200 if result["ok"] else 500, result, headers=cookies)
+            if rest == "prompt":
+                status, result = voice_control.prompt_send(body)
+                text = body.get("text") if isinstance(body, dict) else None
+                log.info("typed prompt from %s: %s characters -> %s", self.client_address[0],
+                         len(text) if isinstance(text, str) else "?", status)
+                return self._json(status, result, headers=cookies)
+            if tell:
+                wid = rest[len("workers/"):-len("/tell")]
+                status, result = voice_control.worker_tell(wid, body)
+                text = body.get("text") if isinstance(body, dict) else None
+                log.info("worker follow-up from %s to %s: %s characters -> %s", self.client_address[0], wid[:40],
+                         len(text) if isinstance(text, str) else "?", status)
+                return self._json(status, result, headers=cookies)
             if rest == "schedule/cancel":
                 status, result = voice_control.schedule_cancel(body)
                 log.info("schedule cancel %s -> %s", json.dumps(body)[:80], status)
