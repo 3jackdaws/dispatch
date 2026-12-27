@@ -56,6 +56,14 @@ A prompt to a Claude Code session (`claude:`, `agent:`) starts with the endpoint
 Dictation is sent when you say the submit word (`submit`), or by itself after a pause (`auto_submit`: `smart`, a
 number of seconds, or `off`).
 
+**Two rooms, one wake.** When the same wake phrase is heard on two or more room microphones within 1.5 s (`WAKE_RACE_SEC`
+in `dispatch/voice/pipeline.py`), only the loudest one answers. Loudness is the loudest 160 ms of the phrase at each
+microphone. The other endpoint's session stops quietly: it chimes nothing, types nothing and sends nothing. The log has
+one `wake race` line for each decision, with the levels and the winner. The first room to hear a phrase starts at once
+(its chime isn't held back), so a quieter room that hears it first still chimes before a louder room takes over. Until
+the 1.5 s are up, the answering room's typing waits (it catches up after), and a submit said within them waits too. A
+phone's wake or talk button is never part of this.
+
 While you talk to an agent, the **HUD** at the top right shows the conversation as the web UI's Agent tab does (the
 same messages, tool calls, Markdown and running sub-agents, drawn by the same `static/chat.js`), plus schedule cards.
 It shows "working…" until Claude's turn ends in the session's transcript, including prompts Claude Code queued while

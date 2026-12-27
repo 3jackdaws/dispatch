@@ -27,6 +27,7 @@ from .log import get
 from . import house, schedule, transcripts
 from .home import ask
 from .tts import TTS, Job
+from .voice.pipeline import WakeRace
 from .voice.targets import AgentRegistry, HomeTarget, Targets, origin_tag
 
 log = get("service")
@@ -86,6 +87,7 @@ class Service:
         self.ep_voice = {}  # endpoint id -> the voice state its pipeline last reported
         self.voice_state = {"state": "loading", "reason": "starting"}  # what the pages show: one state for all endpoints
         self.agent_targets = AgentRegistry()  # the agent sessions, shared by every endpoint
+        self.race = WakeRace()  # the room endpoints' wakes of one phrase, at about the same time: the loudest keeps it
         self.history = transcripts.History()  # what each endpoint heard, and what became of it (the Transcripts tab)
         self.audio = AudioEngine(self.config, self._emit_audio, input_file=os.environ.get("DISPATCH_INPUT_FILE"))
         self.tts = TTS(self.config, self.audio, mute=os.environ.get("KOKORO_MUTE") == "1")
@@ -307,7 +309,7 @@ class Service:
         target = Targets(emit, v.get("terminal") or None, float(v["agent_window"]) * 60, registry=self.agent_targets,
                          home=HomeTarget(emit, say, home_ask), origin=origin)
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
-                                   permit=permit, keep=keep)
+                                   permit=permit, keep=keep, race=None if endpoints.is_web(ep) else self.race)
         pipe.muted = bool(self.config.get()["muted"])
         if endpoints.is_web(ep):
             pipe.wake_on = False  # continuous listening starts off: the page turns it on (browser.py)

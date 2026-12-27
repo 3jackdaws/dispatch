@@ -28,6 +28,7 @@ WAKE_WINDOW_SEC = 3.0  # while idle, the wake phrase is checked in the most rece
 WAKE_OVERLAP_SEC = 0.5  # more than that, so a wake phrase on the edge of the window isn't cut in half
 WAKE_WINDOW_BLOCKS = math.ceil((WAKE_WINDOW_SEC + WAKE_OVERLAP_SEC) / BLOCK_SEC)
 RELEASE_TAIL_SEC = 0.3  # keep hearing this long after the talk button is let go: the last word trails off
+WAKE_RACE_SEC = 1.5  # the same wake phrase heard on two room mics this close together is one race (WakeRace)
 CHECK_WAIT_SEC = 1.0  # a prompt to Claude waits this long at most for Parakeet's checks of its phrases (59 ms typical)
 IN_PROMPT = {"dictated", "woke", "empty", "held"}  # outcomes of phrases that are part of the prompt being dictated
 FOREIGN_PREROLL_BLOCKS = 6  # between phrases, in a voice that isn't enrolled: kept, as the speaker may have started in it
@@ -58,6 +59,62 @@ def mic_allowed():
     status = msg(objc.objc_getClass(b"AVCaptureDevice"), objc.sel_registerName(b"authorizationStatusForMediaType:"),
                  C.c_void_p.in_dll(av, "AVMediaTypeAudio").value)
     return status == 3  # AVAuthorizationStatusAuthorized
+
+
+class Claim:
+    """One endpoint's wake in a WakeRace: its pipeline, its level, when it was heard. lost: a louder endpoint heard the
+    same wake phrase in the race, so this one stands down."""
+
+    def __init__(self, pipe, level, at):
+        self.pipe, self.level, self.at, self.lost = pipe, level, at, False
+
+
+class WakeRace:
+    """The wakes that room microphones hear at about the same time. The same wake phrase heard on several endpoints
+    within `window` seconds is one race, and the loudest endpoint keeps it. A wake is claimed when it is heard, so a
+    session starts at once (no delay before the first room's chime); a louder claim that comes later stands the quieter
+    sessions down (their pipelines get "race-lost"). A winner's sending waits out the window (settle), so a louder room
+    that wakes late can still take the wake before anything is sent or typed. Phones are not in the race (service.py)."""
+
+    def __init__(self, window=WAKE_RACE_SEC, now=time.monotonic, sleep=time.sleep):
+        self.window, self.now, self.sleep = window, now, sleep
+        self.lock = threading.Lock()
+        self.live = []  # the claims that haven't lost and are still within the window
+
+    def claim(self, pipe, level, said):
+        """pipe heard the wake phrase `said` at `level` (see VoiceInput.stats). Returns pipe's Claim, lost if a louder
+        claim is live (a tie goes to the one already heard). A louder claim stands the live quieter ones down. One INFO
+        line for each endpoint that loses."""
+        t = self.now()
+        with self.lock:
+            self.live = [c for c in self.live if t - c.at < self.window and c.pipe is not pipe]
+            mine = Claim(pipe, level, t)
+            louder = max(self.live, key=lambda c: c.level, default=None)
+            if louder is not None and louder.level >= level:
+                mine.lost = True
+                log.info("wake race for %r: kept %s (level %.4f) over %s (level %.4f)", said, louder.pipe.name,
+                         louder.level, pipe.name, level)
+                return mine
+            for c in self.live:
+                c.lost = True
+                c.pipe.cmds.put({"cmd": "race-lost"})
+                log.info("wake race for %r: kept %s (level %.4f) over %s (level %.4f)", said, pipe.name, level,
+                         c.pipe.name, c.level)
+            self.live = [mine]
+            return mine
+
+    def settle(self, claim):
+        """Whether claim still stands once its window has passed: waits out the rest of the window first."""
+        if claim.lost:
+            return False
+        left = claim.at + self.window - self.now()
+        if left > 0:
+            self.sleep(left)
+        return not claim.lost
+
+    def settling(self, claim):
+        """Whether claim is still in its window, or has lost: typing waits until the race is over."""
+        return claim.lost or self.now() - claim.at < self.window
 
 
 class Models:
@@ -118,21 +175,25 @@ class VoiceInput:
     talk_action = None  # a web endpoint's hold-to-talk target (endpoints.talk_target); None: the dial's (the app in front)
     hold_active = False  # a hold from the page is under way: released, what is dictated is sent (hold_up)
     hold_started = False  # the hold itself started listening (it wasn't already): a tap of it is dropped (hold_cancel)
+    race = None  # the WakeRace this room endpoint's wakes are settled in (None: not in one, as a phone's)
+    claim = None  # the Claim of the wake phrase being listened for (None: none, or the dial's or talk button's)
     checks = ()  # the Parakeet checks (check.Pending) of the phrases in the prompt being dictated, for its agreement
     gate = None  # whose voice it is (speaker.Gate): speech in a voice not enrolled doesn't keep a prompt open
     speaker_wake = False  # a wake phrase must be in an enrolled voice too (the speaker_wake setting)
     enrolling = None  # an enrollment under way (see enroll)
 
-    def __init__(self, args, emit, mic, models, target=None, play=None, say=None, permit=None, keep=None):
+    def __init__(self, args, emit, mic, models, target=None, play=None, say=None, permit=None, keep=None, race=None):
         """One endpoint's voice input. args: its voice settings (see Service.voice_for); mic: the endpoint's microphone
         (audio.Mic); models: the shared Models; play(sound) plays a system sound on the endpoint's speaker (None: silent);
         say(text) speaks a reply there; permit(action) -> (allowed, capability) for what the endpoint may start; keep(record)
-        saves each finished phrase (see record). Nothing is allowed unless permit says so."""
+        saves each finished phrase (see record); race: the WakeRace the endpoint's wakes are settled in (None: none).
+        Nothing is allowed unless permit says so."""
         self.np, self.torch = models.np, models.torch
         self.args, self.emit, self.mic = args, emit, mic
         self.name = args.name
         self.say = say or (lambda text: None)
         self.keep = keep
+        self.race = race
         self.checker = getattr(models, "checker", None)  # Parakeet's check of each phrase (parakeet.py), if it loaded
         self.permit = permit or (lambda action: (False, endpoints.capability(action)))
         self.sounds = dict(SOUNDS)
@@ -164,11 +225,11 @@ class VoiceInput:
     def set_state(self, state, reason="", **more):
         self.emit({"event": "voice", "state": state, "reason": reason, **more})
 
-    def wake(self, how, action=None):
-        """Start listening, typing where action says (see AppTarget.aim)."""
+    def wake(self, how, action=None, claim=None):
+        """Start listening, typing where action says (see AppTarget.aim). claim: the wake's Claim in its race, if any."""
         if not self.permit(action)[0]:  # every caller checks first (for_prompt, allowed_dial); this is the last check
             return
-        self.action = action
+        self.action, self.claim = action, claim
         if self.target.aim(action):
             self.dictation.forget()
         self.listening = True
@@ -223,6 +284,8 @@ class VoiceInput:
         self.listen_from = 0
 
     def show(self, partial=""):
+        if self.race is not None and self.claim is not None and self.race.settling(self.claim):
+            return  # a wake still in its race types nothing; catch_up types it once the race is over
         self.dictation.render(partial)
         self.emit({"event": "transcript", "text": self.dictation.committed(), "partial": punctuate(partial)})
 
@@ -245,9 +308,17 @@ class VoiceInput:
         return self.gate is not None and self.gate.on()
 
     def stats(self):
-        """Seconds of speech in the utterance, its level (RMS) and the VAD's peak, for the wake log."""
+        """Seconds of speech in the utterance, its level (RMS) and the VAD's peak, for the wake log, and the loudest
+        block's level (the RMS of one 160 ms block), which a WakeRace compares. The loudest block is this microphone's
+        loudest speech: unlike the RMS of the whole utterance, it doesn't change with the silence around the phrase or
+        with how much of the utterance a partial has heard."""
         level = float(self.np.sqrt(self.np.mean(self.np.square(self.np.concatenate(self.phrase))))) if self.phrase else 0.0
-        return self.total / SAMPLE_RATE, level, self.vad_peak
+        loudest = max((float(self.np.sqrt(self.np.mean(self.np.square(b)))) for b in self.phrase), default=0.0)
+        return self.total / SAMPLE_RATE, level, self.vad_peak, loudest
+
+    def race_lost(self):
+        """A louder room heard the wake phrase this endpoint is listening for (WakeRace): it stands down for it."""
+        return self.claim is not None and self.claim.lost
 
     def for_prompt(self, text, final=False, stats=None, audio=None):
         """The part of a transcript that belongs in the prompt, or None; wakes up on the wake phrase. stats, audio: the
@@ -266,14 +337,19 @@ class VoiceInput:
                 return None
             self.wake_said, self.action = said, action
             if not self.has_wake:  # once per phrase: partials that repeat it don't run the hook again
-                secs, level, peak = stats or self.stats()
+                secs, level, peak, loudest = stats or self.stats()
                 log.info("wake on %s: %r as %r, phrase ends at character %d of %d, %.1f s of speech, "
                          "level %.4f, vad peak %.2f, transcript %r", "the final" if final else "a partial", said,
                          action, len(text) - len(rest), len(text), secs, level, peak, text[:300])
+                self.has_wake = True  # (set first: a partial that repeats the wake phrase doesn't claim it again)
+                self.claim = self.race.claim(self, loudest, said) if self.race is not None else None
+                if self.race_lost():  # a louder room heard it first: nothing runs here (no hook, no chime, no session)
+                    return None
                 self.heard_wake()
+            if self.race_lost():
+                return None
             if not self.listening:  # (said again while listening, it's just left out)
-                self.wake("heard the wake phrase", action)
-            self.has_wake = True
+                self.wake("heard the wake phrase", action, self.claim)
             return rest
         if self.has_wake:
             return None  # a partial that lost the wake phrase; wait for a better one
@@ -393,6 +469,9 @@ class VoiceInput:
             said, action, cap = refusal
             self.record("refused", {**info, "wake": said, "action": action}, reason=cap)
             return
+        if has_wake and self.race_lost():  # a louder room heard this wake phrase (WakeRace): the phrase is theirs
+            self.record("ignored", info, reason="a louder room heard the wake phrase")
+            return
         if text is None:
             if wake_voice is not None and not wake_voice[0] and self.speaker_wake:
                 _, who, score, by = wake_voice
@@ -485,6 +564,8 @@ class VoiceInput:
     def submit(self, info=None, how=""):
         """Send what's dictated. info: the finished phrase that asked for it (the submit word), kept with what was sent;
         how: what else asked, e.g. the auto-submit."""
+        if not self.race_settled():  # a wake in a race: nothing is sent from an endpoint that lost it (WakeRace)
+            return
         if self.in_speech:  # e.g. the dial's submit while still talking: keep what was said
             text = self.for_prompt(self.transcribe()) if self.listening else None
             self.new_phrase()
@@ -522,6 +603,18 @@ class VoiceInput:
             return "", None
         hid = secrets.token_hex(3)
         return f" [heard {hid}: {round(score * 100)}% agree]", hid
+
+    def race_settled(self):
+        """Whether this endpoint's wake still stands once its race is over (WakeRace). Waits out an open window."""
+        if self.race is None or self.claim is None:
+            return True
+        return self.race.settle(self.claim)
+
+    def stand_down(self):
+        """A louder room heard the wake phrase this endpoint is listening for (WakeRace): it stops, without a sound. It
+        typed nothing (show waits out the race) and sends nothing (submit)."""
+        if self.race_lost() and self.listening:
+            self.sleep("a louder room heard it", chime=False)
 
     def cancel(self):
         self.new_phrase()
@@ -814,6 +907,8 @@ class VoiceInput:
         elif kind == "enroll-cancel":
             if self.enrolling is not None:
                 self.end_enroll("cancelled")
+        elif kind == "race-lost":  # a louder room heard this endpoint's wake phrase (WakeRace)
+            self.stand_down()
         elif kind == "stop-input":  # the page is gone, or its listening was switched off: finish what's heard, then stop
             self.stop(str(cmd.get("reason") or "stopped"))
         elif kind == "wake":
