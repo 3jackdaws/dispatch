@@ -314,7 +314,7 @@ body.in-session .app, body.to-worker .app { padding-bottom: calc(var(--tab-h) + 
 .md li::marker { color: var(--ink-3); }
 .md input[type="checkbox"] { margin-right: 0.4em; accent-color: var(--teal); }
 .md li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1.2em; }
-.md blockquote { color: var(--ink-2); border-left: 3px solid var(--teal-soft); padding: 0 1em; margin-left: 0; }
+.md blockquote { color: var(--ink-2); background: var(--well-2); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 12px; padding: 2px 16px; margin-left: 0; margin-right: 0; }
 .md code { font-family: var(--mono); font-size: 0.86em; background: var(--code); color: var(--code-ink); padding: 0.15em 0.4em; border-radius: 6px; }
 .md pre { background: var(--code); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 12px; padding: 12px 14px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .md pre code { background: none; padding: 0; font-size: 13px; }
