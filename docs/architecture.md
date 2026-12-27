@@ -60,6 +60,35 @@ transcript. If Parakeet fails to load, Canary runs alone and the log says so. It
 load downloads about 1.2 GB into the Hugging Face cache. Code: `dispatch/check.py` (alignment and agreement),
 `dispatch/voice/parakeet.py` (model and checker).
 
+## Speaker check
+
+`dispatch/voice/speaker.py`. Each endpoint's `VoiceInput` has a `Gate`; the `Embedder` (NeMo ECAPA-TDNN, 192-dim
+embeddings, CPU, one call at a time) and the `Voices` store are loaded once in `Models` and shared. The gate is on only
+with the check enabled, the model loaded and at least one voice enrolled; otherwise the pipeline runs as without it.
+
+- The gate sees every block and keeps the current run of speech (a pause of 3 blocks ends it). Only while a prompt is
+  open does it judge: from 5 voiced blocks on, every 2 blocks, over the last 10 (1.6 s), against each voice's
+  closest enrollment (cosine with each recording's mean sample; recordings are kept apart because the mic shifts the
+  embedding). verdict True/False/None; None (not judged, or the model failed) counts as the speaker.
+- A block judged another voice is silence for `end_silence` and for `last_speech`, so the phrase ends on its usual
+  pause. When the verdict turns, `Gate.foreign_tail` judges 5-block windows backwards to find where the other voice
+  began, and that stretch goes into the phrase's `cuts`; `kept()` is the phrase without them. A phrase whose speech is
+  all another voice is recorded as `other-voice` and not sent.
+- While the verdict is another voice, the idle preroll is kept short (6 blocks), so a following wake starts clean.
+- Each wake phrase is judged once (`Gate.judge_wake`), whatever `speaker_wake` says, and kept as `speaker.wake`
+  `{voice, score, enrolled, by}`. With wake-word samples (`kind: "wake"` enrollments, one embedding per saying) the
+  current run of speech, or the run a pause just ended (a lone wake word is heard after its pause), is matched
+  against the closest sample with `speaker_wake_threshold` (`by: "wake"`); without, the utterance is judged as speech
+  (`Gate.judge`, `by: "speech"`). With `speaker_wake` on, a wake judged another voice is recorded `ignored`.
+- Enrolling goes through the endpoint's pipeline (the `enroll` command), so the mic isn't opened twice: it stops
+  listening, chimes, keeps the VAD's speech blocks until it has the asked seconds (or 60 s pass), cuts them into 3 s
+  samples, transcribes them (Canary, for the record shown with it), adds them to the store as a new recording with its
+  endpoint and mic, and chimes again. A test (`"test": true`, `POST /v1/voices/test`) records the same way and judges
+  the speech instead of storing it. A wake-word enrollment (`kind: "wake"`) keeps each run of speech a pause ends
+  (2 to 19 blocks; longer or shorter is left out) as one saying until it has `count`. `Service.enroll`, `/v1/voices*`, `dispatch voices`
+  (`dispatch/voices.py`).
+- Each phrase's record gets `speaker`: `{voice, score, enrolled, cut, wake}`.
+
 ## House agent
 
 `dispatch/house.py` runs `claude -p` in `~/.dispatch/house` (not the notes folder, so no notes CLAUDE.md applies),
@@ -101,6 +130,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/web.py` | the HTTP API and server-sent events |
 | `dispatch/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
 | `dispatch/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the alignment and agreement, and the background checker |
+| `dispatch/voices.py` | `dispatch voices`: list, enroll and remove voices |
 | `dispatch/heard.py` | `dispatch heard`: a spoken prompt's two transcriptions side by side, and marking one ignored |
 | `dispatch/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
 | `dispatch/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
@@ -109,7 +139,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/browser.py` | a phone as an endpoint: its page's session, the talk button, its audio both ways (`WebSink`) |
 | `dispatch/status.py` | the Status tab's checks and their cache (`GET /v1/status`) |
 | `dispatch/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
-| `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
+| `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
 | `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button) |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |

@@ -28,6 +28,11 @@ DEFAULTS = {
         # home_mode: what a home wake phrase asks. "agent": the house agent (house.py), which falls back to "assist"
         # (Home Assistant's Assist) when it can't answer. "assist": Assist only.
         "home_mode": "agent",
+        # Speaker recognition (voice/speaker.py): once a prompt has started, speech in a voice that isn't enrolled counts
+        # as silence. Nothing changes until a voice is enrolled. speaker_threshold: the lowest similarity that counts as
+        # an enrolled voice. speaker_wake: a wake phrase must be in an enrolled voice too. speaker_wake_threshold: the
+        # same for a wake phrase judged against wake-word samples (their own scale, higher).
+        "speaker_check": True, "speaker_threshold": 0.30, "speaker_wake": False, "speaker_wake_threshold": 0.60,
     },
     # The HUD (the menu bar app's panel at the top right of the screen) while dictating to an agent.
     # height: the tallest it grows, in % of the screen, before the oldest messages go off the top.

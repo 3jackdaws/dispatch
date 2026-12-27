@@ -13,6 +13,7 @@ from .. import check as compare
 from .. import endpoints
 from ..log import get
 from .dictation import AutoSubmit, Commands, Dictation, TalkButton, punctuate, wake_phrase
+from .speaker import THRESHOLD, WAKE_THRESHOLD, Gate
 from .targets import Targets
 
 log = get("pipeline")
@@ -29,6 +30,9 @@ WAKE_WINDOW_BLOCKS = math.ceil((WAKE_WINDOW_SEC + WAKE_OVERLAP_SEC) / BLOCK_SEC)
 RELEASE_TAIL_SEC = 0.3  # keep hearing this long after the talk button is let go: the last word trails off
 CHECK_WAIT_SEC = 1.0  # a prompt to Claude waits this long at most for Parakeet's checks of its phrases (59 ms typical)
 IN_PROMPT = {"dictated", "woke", "empty", "held"}  # outcomes of phrases that are part of the prompt being dictated
+FOREIGN_PREROLL_BLOCKS = 6  # between phrases, in a voice that isn't enrolled: kept, as the speaker may have started in it
+RESUME_BLOCKS = 5  # an enrolled voice judged again after a cut: its speech began about this long before (half the window)
+ENROLL_LIMIT_SEC = 60  # an enrollment that hasn't heard enough speech by then gives up
 
 SOUNDS = {"wake": "Tink", "submit": "Glass", "sleep": "Bottle", "hold": "Pop"}  # the settings change the submit sound
 
@@ -83,6 +87,15 @@ class Models:
             log.info("Parakeet loaded: a second opinion on each phrase")
         except Exception:  # noqa: BLE001 -- dictation must not depend on it
             log.exception("Parakeet did not load: dictation goes on with Canary-Qwen alone")
+        # The speaker model (speaker.py): if it fails to load, prompts end on silence alone, as without it
+        from .speaker import Embedder, Voices
+        self.voices, self.speaker = Voices(), None
+        progress.stage("speaker")
+        try:
+            self.speaker = Embedder()
+            log.info("speaker model loaded: %d enrolled voice(s)", len(self.voices))
+        except Exception:  # noqa: BLE001 -- dictation must not depend on it
+            log.exception("the speaker model did not load: prompts end on silence alone")
         progress.stage("warmup")
         self.transcribe(np.random.randn(SAMPLE_RATE).astype(np.float32) * 0.01)  # warm up kernels
         progress.done()
@@ -106,6 +119,9 @@ class VoiceInput:
     hold_active = False  # a hold from the page is under way: released, what is dictated is sent (hold_up)
     hold_started = False  # the hold itself started listening (it wasn't already): a tap of it is dropped (hold_cancel)
     checks = ()  # the Parakeet checks (check.Pending) of the phrases in the prompt being dictated, for its agreement
+    gate = None  # whose voice it is (speaker.Gate): speech in a voice not enrolled doesn't keep a prompt open
+    speaker_wake = False  # a wake phrase must be in an enrolled voice too (the speaker_wake setting)
+    enrolling = None  # an enrollment under way (see enroll)
 
     def __init__(self, args, emit, mic, models, target=None, play=None, say=None, permit=None, keep=None):
         """One endpoint's voice input. args: its voice settings (see Service.voice_for); mic: the endpoint's microphone
@@ -130,6 +146,7 @@ class VoiceInput:
         self.cmds = queue.Queue()
         self.enabled, self.muted = True, False  # voice input on (the web UI's setting), and the mic muted from the menu
         self.vad = models.vad()
+        self.gate = Gate(getattr(models, "speaker", None), getattr(models, "voices", None))
         self.preroll = []
         self.new_phrase()
         self.listening = False
@@ -155,6 +172,9 @@ class VoiceInput:
         if self.target.aim(action):
             self.dictation.forget()
         self.listening = True
+        self.listen_from = len(self.phrase) if self.in_speech else 0  # a cut never takes the words that woke it
+        if self.gate is not None:
+            self.gate.verdict = None  # judged afresh, on the speech that woke it
         self.held = False
         self.last_speech = time.monotonic()
         self.ignored = False  # a phrase already under way counts now
@@ -195,6 +215,12 @@ class VoiceInput:
         self.refusal = None  # that wake phrase, as (said, action, capability), for the record (see finish_phrase)
         self.ignored = False  # wake is off: don't transcribe the utterance
         self.vad_peak = 0.0  # the highest VAD probability heard in this utterance (for the wake log)
+        self.cuts = []  # [start, end) blocks of the phrase in a voice that isn't enrolled (end None: still going on)
+        self.voiced = []  # the phrase's blocks that count as speech (an enrolled voice, or not judged yet), by index
+        self.judged = False  # the speaker gate judged some of this phrase
+        self.match = None  # (voice, similarity, enrolled) of the phrase's best judgement as an enrolled voice, or its last
+        self.wake_voice = None  # (voice, similarity) of a wake phrase refused as not an enrolled voice (speaker_wake)
+        self.listen_from = 0
 
     def show(self, partial=""):
         self.dictation.render(partial)
@@ -203,16 +229,29 @@ class VoiceInput:
     # -- speech
 
     def transcribe(self):
-        return self.asr.transcribe(self.np.concatenate(self.phrase))
+        audio = self.kept()
+        return self.asr.transcribe(audio) if len(audio) >= SAMPLE_RATE // 4 else ""
+
+    def kept(self):
+        """The phrase's audio without its cuts (the parts in a voice that isn't enrolled)."""
+        keep, at = [], 0
+        for start, end in self.cuts:
+            keep += self.phrase[at:start]
+            at = len(self.phrase) if end is None else end
+        keep += self.phrase[at:]
+        return self.np.concatenate(keep) if keep else self.np.zeros(0, self.np.float32)
+
+    def gate_on(self):
+        return self.gate is not None and self.gate.on()
 
     def stats(self):
         """Seconds of speech in the utterance, its level (RMS) and the VAD's peak, for the wake log."""
         level = float(self.np.sqrt(self.np.mean(self.np.square(self.np.concatenate(self.phrase))))) if self.phrase else 0.0
         return self.total / SAMPLE_RATE, level, self.vad_peak
 
-    def for_prompt(self, text, final=False, stats=None):
-        """The part of a transcript that belongs in the prompt, or None; wakes up on the wake phrase. stats: the
-        utterance's (see stats) when it has already been taken, e.g. after the phrase was cleared."""
+    def for_prompt(self, text, final=False, stats=None, audio=None):
+        """The part of a transcript that belongs in the prompt, or None; wakes up on the wake phrase. stats, audio: the
+        utterance's (see stats, kept) when they have already been taken, e.g. after the phrase was cleared."""
         found = self.commands.match(text, anywhere=self.has_wake or not self.listening)
         if found is not None:
             action, said, rest = found
@@ -222,6 +261,8 @@ class VoiceInput:
                 if not self.refused:
                     self.refused = True
                     self.refuse(said, action, cap)
+                return None
+            if not self.has_wake and not self.listening and not self.wake_voice_ok(audio):
                 return None
             self.wake_said, self.action = said, action
             if not self.has_wake:  # once per phrase: partials that repeat it don't run the hook again
@@ -237,6 +278,28 @@ class VoiceInput:
         if self.has_wake:
             return None  # a partial that lost the wake phrase; wait for a better one
         return text if self.listening else None
+
+    def wake_voice_ok(self, audio=None):
+        """Whether a wake phrase being heard may wake: with speaker_wake on, it must be in an enrolled voice. Judged once
+        per phrase (Gate.judge_wake: against the wake-word samples if there are any, else the utterance heard so far as
+        speech), with speaker_wake off too, for the record (about 10 ms a wake). Too little audio, or a failed
+        judgement, counts as enrolled."""
+        if not self.gate_on():
+            return True
+        if self.wake_voice is None:
+            ok, who, score, by = self.gate.judge_wake(audio if audio is not None else self.kept())
+            self.wake_voice = (ok is not False, who, score, by)
+            if ok is False and self.speaker_wake:
+                log.info("not a wake on %s: the wake phrase isn't in an enrolled voice (closest %s, %.2f by its %s "
+                         "samples)", self.name, who, score, by)
+        return self.wake_voice[0] or not self.speaker_wake
+
+    def wake_info(self):
+        """The wake phrase's own judgement for the record: {voice, score, enrolled, by}, or None if it had none."""
+        if self.wake_voice is None or self.wake_voice[2] is None:
+            return None
+        ok, who, score, by = self.wake_voice
+        return {"voice": who, "score": round(score, 2), "enrolled": bool(ok), "by": by}
 
     def refuse(self, said, action, cap):
         """A wake phrase this endpoint may not use: the refusal is said here and logged, and nothing else happens."""
@@ -293,21 +356,37 @@ class VoiceInput:
 
     def finish_phrase(self):
         ignored, has_wake, refused, refusal = self.ignored, self.has_wake, self.refused, self.refusal
+        foreign = not ignored and bool(self.phrase) and self.foreign()
+        wake_voice, voice = self.wake_voice, self.voice_info()
         t_end = time.monotonic()
-        text = None if ignored or not self.phrase else self.transcribe()
+        if foreign:  # all of it in a voice that isn't enrolled: transcribed only for the record
+            text = self.asr.transcribe(self.np.concatenate(self.phrase))
+        else:
+            text = None if ignored or not self.phrase else self.transcribe()
         t_text = time.monotonic()
         stats = self.stats() if text is not None else None
-        clip = self.np.concatenate(self.phrase) if text is not None and self.checker is not None else None  # for Parakeet
+        audio = self.kept() if text is not None else None
+        clip = audio if self.checker is not None and not foreign else None  # for Parakeet
         self.new_phrase()
         self.vad.reset_states()
         if text is None:
             return
-        self.has_wake, self.refused, self.refusal = has_wake, refused, refusal
+        if foreign:
+            log.info("on %s: a phrase in a voice that isn't enrolled (closest %s), dropped: %r", self.name,
+                     voice and voice["voice"], text[:300])
+            self.record("other-voice", {"text": text, "wake": "", "action": self.action, "seconds": round(stats[0], 2),
+                                        "speaker": voice}, reason="not an enrolled voice")
+            return
+        self.has_wake, self.refused, self.refusal, self.wake_voice = has_wake, refused, refusal, wake_voice
         heard = text
-        text = self.for_prompt(heard, final=True, stats=stats)
+        text = self.for_prompt(heard, final=True, stats=stats, audio=audio)
         # what the record of this phrase says (see record): read before has_wake is cleared
+        wake = self.wake_info() if self.has_wake else None
+        if wake is not None:  # the phrase's voice, and its wake phrase's own judgement
+            voice = {**(voice or {k: wake[k] for k in ("voice", "score", "enrolled")}), "wake": wake}
         info = {"text": heard, "wake": self.wake_said if self.has_wake else "", "action": self.action,
-                "seconds": round(stats[0], 2), "clip": clip}
+                "seconds": round(stats[0], 2), "clip": clip, **({"speaker": voice} if voice else {})}
+        wake_voice, self.wake_voice = self.wake_voice, None
         refusal, self.refusal = self.refusal or refusal, None  # (a partial may have seen the refused phrase)
         self.has_wake = self.refused = False
         if refusal is not None:
@@ -315,6 +394,13 @@ class VoiceInput:
             self.record("refused", {**info, "wake": said, "action": action}, reason=cap)
             return
         if text is None:
+            if wake_voice is not None and not wake_voice[0] and self.speaker_wake:
+                _, who, score, by = wake_voice
+                wake = {"voice": who, "score": round(score, 2), "enrolled": False, "by": by}
+                self.record("ignored", {**info, "speaker": {**{k: wake[k] for k in ("voice", "score", "enrolled")},
+                                                            "wake": wake}},
+                            reason="the wake phrase isn't in an enrolled voice")
+                return
             # only speech that might have held a wake phrase is kept, to debug missed wakes; the rest isn't for us
             if not self.listening and (near := self.commands.near_wake(heard)):
                 log.info("not a wake: heard %s near a wake phrase, transcript %r", sorted(set(near)), heard[:300])
@@ -497,8 +583,67 @@ class VoiceInput:
         self.vad_peak = max(self.vad_peak, p)
         return p > self.args.vad_threshold
 
+    def judge(self, block, speech):
+        """Whose voice a block is in (speaker.Gate), once a prompt has started -> whether it counts as speech. Speech in
+        a voice that isn't enrolled counts as silence, so the phrase ends on the usual silence, and it is cut out of what
+        is transcribed: from where the other voice began (Gate.foreign_tail), until an enrolled voice is judged again, or a
+        new run starts after a pause."""
+        own = self.gate.step(block, speech, judge=self.listening)
+        if not speech or not self.listening:
+            return speech
+        if own is not None and self.gate.since_judged == 0:  # judged on this block
+            self.judged = True
+            self.note(self.gate.who, self.gate.score, own)
+        open_cut = bool(self.cuts) and self.cuts[-1][1] is None
+        if own is False:
+            if self.in_speech and not open_cut:
+                start = max(self.listen_from, len(self.phrase) - (self.gate.foreign_tail() - 1))
+                self.cuts.append([start, None])
+                self.voiced = [i for i in self.voiced if i < start]
+            return False
+        if open_cut:
+            self.cuts[-1][1] = max(self.cuts[-1][0], len(self.phrase) - (RESUME_BLOCKS if own else 0))
+        return True
+
+    def note(self, who, score, own):
+        """Keep a judgement of the phrase's voice: its best as an enrolled voice, or else its latest."""
+        m = self.match
+        if own and (m is None or not m[2] or score > m[1]) or not own and (m is None or not m[2]):
+            self.match = (who, score, bool(own))
+
+    def voice_info(self):
+        """The phrase's voice for its record: {voice, score, enrolled}, and the seconds cut; None if it wasn't judged."""
+        if self.match is None:
+            return None
+        who, score, own = self.match
+        out = {"voice": who, "score": round(score, 2), "enrolled": own}
+        cut = sum((len(self.phrase) if end is None else end) - start for start, end in self.cuts)
+        if cut:
+            out["cut"] = round(cut * BLOCK_SEC, 1)
+        return out
+
+    def foreign(self):
+        """Whether the phrase being finished is in no enrolled voice, and is dropped: the gate is on, a prompt has
+        started, it didn't wake it, and all its speech was cut (or, too short to be judged as it went, it's judged now)."""
+        if not self.listening or self.has_wake or not self.gate_on():
+            return False
+        if not self.voiced:
+            return bool(self.cuts)
+        if not self.judged:
+            ok, who, score = self.gate.judge(self.np.concatenate([self.phrase[i] for i in self.voiced]))
+            if ok is not None:
+                self.judged = True
+                self.note(who, score, ok)
+                return not ok
+        return False
+
     def process(self, block):
-        if self.is_speech(block):
+        speech = self.is_speech(block)
+        if self.enrolling is not None:
+            return self.enroll_block(block, speech)
+        if self.gate_on():
+            speech = self.judge(block, speech)
+        if speech:
             if not self.in_speech:
                 self.in_speech = True
                 self.ignored = not self.listening and self.wake_on is False
@@ -506,6 +651,8 @@ class VoiceInput:
                 self.total = sum(len(b) for b in self.phrase)
                 self.last_partial_len = 0
             self.hear(block)
+            if self.listening:
+                self.voiced.append(len(self.phrase) - 1)
             self.silence = 0.0
             self.last_speech = time.monotonic()  # even an "um" puts off auto-submit
             self.stop_countdown()
@@ -518,12 +665,119 @@ class VoiceInput:
             if self.silence >= self.args.end_silence:
                 self.finish_phrase()
         else:
-            self.preroll = (self.preroll + [block])[-PREROLL_BLOCKS:]
+            other = self.listening and self.gate_on() and self.gate.verdict is False  # (an enrolled voice may be starting)
+            self.preroll = (self.preroll + [block])[-(FOREIGN_PREROLL_BLOCKS if other else PREROLL_BLOCKS):]
             self.maybe_auto_submit()
             if self.listening and time.monotonic() - self.last_activity > self.args.idle_timeout:
                 self.sleep("timed out; the text stays in the prompt")
         if self.in_speech and self.total > MAX_PHRASE_SEC * SAMPLE_RATE:
             self.finish_phrase()
+
+    # -- enrolling a voice
+
+    def start_enroll(self, cmd):
+        """Record a voice to enroll (speaker.py): the next `seconds` of speech on this endpoint's microphone, what the
+        voice detector calls speech only. Listening stops first, and nothing wakes meanwhile. cmd: {name, seconds, done,
+        test}; done(result) gets {ok, name, seconds, samples, text} or {ok: False, error}, from this pipeline's thread.
+        test: nothing is enrolled; the speech is judged against the enrolled voices instead, and done gets {ok, test,
+        seconds, text, voice, score, enrolled, threshold}. kind "wake": the wake word, said count times (a test: once),
+        each saying a sample, judged against the wake-word samples; progress(n) is called as each is heard."""
+        done = cmd.get("done") or (lambda result: None)
+        if self.gate is None or self.gate.embedder is None or self.gate.voices is None:
+            return done({"ok": False, "error": "the speaker model isn't loaded"})
+        if self.enrolling is not None:
+            return done({"ok": False, "error": "an enrollment is already under way"})
+        if self.listening or self.in_speech:
+            self.stop("enrolling a voice")
+        seconds = float(cmd.get("seconds") or 12)
+        wake = cmd.get("kind") == "wake"
+        self.enrolling = {"name": str(cmd.get("name") or ""), "seconds": seconds, "test": bool(cmd.get("test")),
+                          "need": math.ceil(seconds / BLOCK_SEC), "got": [], "until": time.monotonic() + ENROLL_LIMIT_SEC,
+                          "done": done, "wake": wake, "count": int(cmd.get("count") or (1 if cmd.get("test") else 5)),
+                          "clips": [], "clip": [], "quiet": 0, "progress": cmd.get("progress") or (lambda n: None)}
+        log.info("%s on %s: %s", "trying a voice" if cmd.get("test") else f"enrolling {cmd['name']!r}", self.name,
+                 f"the wake word {self.enrolling['count']} time(s)" if wake else f"{seconds:.0f} s of speech")
+        self.chime("wake")
+
+    def enroll_block(self, block, speech):
+        e = self.enrolling
+        if e["wake"]:
+            return self.enroll_wake_block(block, speech)
+        if speech:
+            e["got"].append(block)
+        if len(e["got"]) >= e["need"]:
+            self.end_enroll()
+        elif time.monotonic() > e["until"]:
+            self.end_enroll(f"heard only {len(e['got']) * BLOCK_SEC:.0f} s of speech in {ENROLL_LIMIT_SEC} s")
+
+    def enroll_wake_block(self, block, speech):
+        """Wake-word enrollment: each saying is a run of speech ended by a pause (GAP_BLOCKS), kept as one clip of its
+        voiced blocks, as Gate.judge_wake judges a wake phrase. A run longer than WAKE_MAX_BLOCKS isn't a wake word."""
+        from .speaker import GAP_BLOCKS, WAKE_MAX_BLOCKS, WAKE_MIN_BLOCKS
+        e = self.enrolling
+        if speech:
+            e["clip"].append(block)
+            e["quiet"] = 0
+        elif e["clip"]:
+            e["quiet"] += 1
+            if e["quiet"] >= GAP_BLOCKS:
+                clip, e["clip"] = e["clip"], []
+                if WAKE_MIN_BLOCKS <= len(clip) <= WAKE_MAX_BLOCKS:
+                    e["clips"].append(self.np.concatenate(clip))
+                    e["progress"](len(e["clips"]))
+                else:
+                    log.info("enrolling a wake word on %s: a %.1f s run of speech left out", self.name,
+                             len(clip) * BLOCK_SEC)
+        if len(e["clips"]) >= e["count"]:
+            self.end_enroll()
+        elif time.monotonic() > e["until"]:
+            self.end_enroll(f"heard the wake word {len(e['clips'])} of {e['count']} times in {ENROLL_LIMIT_SEC} s")
+
+    def end_enroll(self, error=None):
+        """Finish an enrollment: its samples are added to the voice (or, a test, the speech is judged), or error says
+        why not. What was said is transcribed and kept with it, to show what was recorded."""
+        from .speaker import samples
+        e, self.enrolling = self.enrolling, None
+        self.new_phrase()
+        self.vad.reset_states()
+        what = "trying a voice" if e["test"] else f"enrolling {e['name']!r}"
+        if error is None:
+            try:
+                clips = e["clips"] if e["wake"] else [self.np.concatenate(e["got"])]
+                audio = self.np.concatenate(clips)
+                seconds = round(len(audio) / SAMPLE_RATE, 1)
+                try:
+                    text = " · ".join(self.asr.transcribe(c).strip() for c in clips)
+                except Exception:  # noqa: BLE001 -- the text is only shown; the voice is what counts
+                    log.exception("transcribing the speech for %s", what)
+                    text = None
+                kind = "wake" if e["wake"] else "speech"
+                if e["test"]:
+                    wake = e["wake"] and self.gate.voices.has_wake()
+                    who, score = self.gate.match(audio, wake=wake)
+                    if score is None:
+                        raise RuntimeError("the speaker model failed")
+                    threshold = self.gate.wake_threshold if wake else self.gate.threshold
+                    result = {"ok": True, "test": True, "kind": "wake" if wake else "speech", "seconds": seconds,
+                              "text": text, "voice": who, "score": round(score, 2), "enrolled": score >= threshold,
+                              "threshold": threshold}
+                else:
+                    embed = self.gate.embedder.embed
+                    embs = [embed(c) for c in clips] if e["wake"] else samples(self.gate.embedder, audio)
+                    mic = getattr(getattr(self, "mic", None), "device", None)
+                    self.gate.voices.add(e["name"], embs, seconds, endpoint=self.name, mic=mic, text=text, kind=kind)
+                    result = {"ok": True, "name": e["name"], "kind": kind, "seconds": seconds, "samples": len(embs),
+                              "text": text}
+            except Exception as ex:  # noqa: BLE001 -- the enrollment fails, listening goes on
+                log.exception(what)
+                error = str(ex)
+        if error is not None:
+            log.warning("%s on %s failed: %s", what, self.name, error)
+            self.chime("sleep")
+            return e["done"]({"ok": False, "error": error})
+        log.info("%s on %s: %s", what, self.name, {k: v for k, v in result.items() if k != "ok"})
+        self.chime("submit")
+        e["done"](result)
 
     # -- commands
 
@@ -555,6 +809,11 @@ class VoiceInput:
             self.hold_up()
         elif kind == "hold-cancel":
             self.hold_cancel()
+        elif kind == "enroll":
+            self.start_enroll(cmd)
+        elif kind == "enroll-cancel":
+            if self.enrolling is not None:
+                self.end_enroll("cancelled")
         elif kind == "stop-input":  # the page is gone, or its listening was switched off: finish what's heard, then stop
             self.stop(str(cmd.get("reason") or "stopped"))
         elif kind == "wake":
@@ -593,6 +852,11 @@ class VoiceInput:
         self.sounds["submit"] = sound if sound.replace(" ", "").isalpha() else SOUNDS["submit"]
         if "wake" in v:
             self.wake_on = bool(v["wake"])
+        self.speaker_wake = bool(v.get("speaker_wake", False))
+        if self.gate is not None:
+            self.gate.enabled = bool(v.get("speaker_check", True))
+            self.gate.threshold = float(v.get("speaker_threshold", THRESHOLD))
+            self.gate.wake_threshold = float(v.get("speaker_wake_threshold", WAKE_THRESHOLD))
         if "enabled" in v:
             was = self.enabled
             self.enabled = bool(v["enabled"])
@@ -621,6 +885,8 @@ class VoiceInput:
             live = self.enabled and not self.muted
             self.mic.set_want_input(live)
             if not live:
+                if self.enrolling is not None:
+                    self.end_enroll("the microphone is muted or voice input is off")
                 if self.listening or self.in_speech:
                     self.stop("muted" if self.muted else "voice input off")
                 while self.mic.read(timeout=0) is not None:  # nothing stale when it comes back on

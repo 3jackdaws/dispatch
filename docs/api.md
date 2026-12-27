@@ -52,6 +52,22 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
   404 when there's none. `dispatch heard` prints it.
 - `POST /v1/transcripts/heard/<id>/ignore` `{reason?}`: the agent dropped that prompt as not really said; its record
   gets `ignored` and a `history` event goes out. 404 for no such id. `dispatch heard ignore <id> [reason]`.
+- `GET /v1/voices`: the enrolled voices (`name`, `samples`, `seconds`, `added`, and `enrollments`: each recording's
+  `id`, `kind` (`speech` or `wake`: the wake word, a sample per saying), `added`, `endpoint`, `mic`, `seconds`, `samples`, `text` (what Canary heard in it; None from before it was kept)
+  and `fit` (similarity with the voice's closest other recording, None for its only one)), `loaded` (the speaker
+  model), `ready`, `latency` (`{n, median_ms, p95_ms}` or None), `enrollment` (the latest recording: `{name, endpoint,
+  state, seconds, heard, samples, text, error, test, kind, count, clips}`, state `recording`, `done` or `failed`;
+  `clips`: the wake word's sayings heard so far; a test adds `voice`, `score`, `enrolled`, `threshold`), and the
+  settings `check`, `threshold`, `wake`, `wake_threshold`.
+- `POST /v1/voices/enroll` `{name, endpoint?, seconds?, kind?, count?}`: record `seconds` (5 to 30, default 12) of
+  speech on an endpoint's mic (default: the first) and add it to the voice `name` (1 to 40 characters) as a new
+  recording. `kind: "wake"`: the wake word instead, said `count` times (3 to 10, default 5) with a pause after each. It
+  returns at once; poll `GET /v1/voices` for `enrollment`. 400 for a bad name or length, 404 for no such endpoint, 409
+  when the model isn't loaded or a recording is already running. `POST /v1/voices/enroll/cancel` stops it.
+- `POST /v1/voices/test` `{endpoint?, seconds?, kind?}`: record `seconds` (2 to 30, default 4) and judge it against the
+  enrolled voices, enrolling nothing (`kind: "wake"`: one saying of the wake word, against the wake-word samples); the result is `enrollment` as above. 409 also when no voice is enrolled.
+- `DELETE /v1/voices/<name>`: forget a voice; `DELETE /v1/voices/<name>/enrollments/<id>`: one recording of it (the
+  voice goes with its last). 404 for no such voice or recording.
 - `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `blocked`,
   `error`, `refused`, `home`, `agent-transcript`, `subagents`, `settings`, `history`). `GET /v1/events` adds the
   `audio` events.

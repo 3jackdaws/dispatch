@@ -100,6 +100,15 @@ def check_voice(voice):
         if mode not in ("agent", "assist"):
             errors.append("home control is the Claude agent or Home Assistant Assist")
         out["home_mode"] = mode
+    for key in ("speaker_check", "speaker_wake"):
+        if key in voice:
+            out[key] = bool(voice[key])
+    for key, top, what in (("speaker_threshold", 0.9, "voice match"), ("speaker_wake_threshold", 0.95, "wake word match")):
+        if key in voice:
+            try:
+                out[key] = round(min(top, max(0.0, float(voice[key]))), 2)
+            except (TypeError, ValueError):
+                errors.append(f"the {what} threshold is a number from 0 to {top}")
     if "terminal" in voice:
         terminal = voice["terminal"] or None
         if terminal is not None and terminal not in launch_terminals():
@@ -447,6 +456,61 @@ def create_app(svc):
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
         return {"ok": True, "voice": svc.voice_settings(voice)}
+
+    # -- enrolled voices (voice/speaker.py)
+
+    @app.get("/v1/voices")
+    def voices():
+        """The enrolled voices, the speaker check's settings, the model's latency and the latest enrollment."""
+        return svc.voices()
+
+    async def start_enroll(request, test):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "expected {name, endpoint?, seconds?}"}, status_code=400)
+        try:
+            return {"ok": True, "enrollment": svc.enroll(body.get("name"), body.get("endpoint"),
+                                                         body.get("seconds") or (4 if test else 12), test=test,
+                                                         kind=body.get("kind") or "speech", count=body.get("count") or 5)}
+        except (ValueError, TypeError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except RuntimeError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+
+    @app.post("/v1/voices/enroll")
+    async def enroll(request: Request):
+        """Start recording a voice: {name, endpoint?, seconds?}, or its wake word: {name, kind: "wake", count?, endpoint?}.
+        Answers at once; GET /v1/voices has the result."""
+        return await start_enroll(request, False)
+
+    @app.post("/v1/voices/test")
+    async def try_voice(request: Request):
+        """Record {seconds?: 4} of speech (or, {kind: "wake"}, one saying of the wake word) on {endpoint?} and judge it
+        against the enrolled voices (the wake word against the wake-word samples), enrolling nothing.
+        Answers at once; GET /v1/voices has the result (enrollment, with test, voice, score, enrolled, text)."""
+        return await start_enroll(request, True)
+
+    @app.post("/v1/voices/enroll/cancel")
+    def cancel_enroll():
+        svc.cancel_enroll()
+        return {"ok": True}
+
+    @app.delete("/v1/voices/{name}")
+    def forget_voice(name: str):
+        if not svc.forget_voice(name):
+            return JSONResponse({"error": f"no voice {name!r}"}, status_code=404)
+        return {"ok": True}
+
+    @app.delete("/v1/voices/{name}/enrollments/{eid}")
+    def forget_enrollment(name: str, eid: str):
+        if not svc.forget_voice(name, eid):
+            return JSONResponse({"error": f"no enrollment {eid!r} of {name!r}"}, status_code=404)
+        return {"ok": True}
 
     @app.post("/v1/voice/command")
     async def voice_command(request: Request):

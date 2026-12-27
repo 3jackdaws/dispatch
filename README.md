@@ -163,6 +163,58 @@ transcript record (`ignored`). API: `GET /v1/transcripts/heard`, `POST /v1/trans
 ([docs/api.md](docs/api.md)). The CLI runs from the repo (`bin/dispatch` → `dispatch/heard.py`), and the tail and the
 routes come with the service.
 
+## Voices (speaker recognition)
+
+A prompt ends after a pause (0.8 s) in the speaker's speech. A TV, a game or someone else talking in the room could keep
+it open, with their words added to it. Once you enroll your voice, speech in any other voice counts as silence while a
+prompt is open: the prompt ends on the usual pause, and the other voice's words are cut out of what is transcribed. A
+phrase that is all another voice is dropped (`other voice` in the Transcripts tab).
+
+Enroll from the Voice input tab (Voices: a name, the mic, **Record**), or from the command line:
+
+```sh
+dispatch voices enroll Ian -e Kitchen    # talk normally between the chimes (12 s; -s 5..30); Ctrl-C cancels
+dispatch voices                          # the voices and each recording: mic, when, fit, what was said (--json)
+dispatch voices enroll Ian -e Kitchen --wake   # say the wake word 5 times (-n 3..10), a pause after each
+dispatch voices test -e Office           # say something: whose voice it matches and the score (enrolls nothing)
+dispatch voices test -e Office --wake    # say the wake word once: its score against the recorded wake words
+dispatch voices remove Ian 2             # forget one recording (or, without the id, the whole voice)
+```
+
+Enroll each person who gives prompts, **on each mic they use**: a voice recorded on one mic matches less on another
+(Ian's Kitchen and Office recordings score 0.57 against each other, two Office ones 0.74). Each recording is kept
+apart, and speech is scored against the closest one, so recordings on different mics don't blur each other. **+ More**
+adds a recording. Each recording shows its mic, when, *matches the others* (its similarity with the voice's closest
+other recording: a low one sounds unlike the rest, so another mic, or someone else) and what Canary heard in it, so you
+can check it's you. **Try my voice** listens for 4 s and shows the closest voice and the score. Only embeddings (192
+numbers per 3 s of speech) and the text are kept, in `~/.config/dispatch/voices.json`, no audio.
+
+**The wake word** is too short to judge against speech recordings: Ian's real lone "Computer" scored 0.09 to 0.32
+against his speech recordings (longer wake phrases 0.35 to 0.58), so a threshold that lets it through lets other
+voices through too. **Record wake word** (or `--wake`) records the wake word itself, said 5 times with a pause after
+each, as one sample per saying; a wake phrase is then judged against the closest of those samples, with its own
+*Wake-word threshold* (`speaker_wake_threshold`, 0.60). With synthetic voices the same voice scored 0.83 to 0.96 and
+other voices up to 0.51 that way; check yours with **Try wake word** and the scores in the Transcripts tab before
+turning *Wake phrase must be an enrolled voice* on. Record it on each mic, as with speech.
+
+- **Settings** (Voice input → Voices): *Leave out other voices* (`speaker_check`, on), *Threshold* (`speaker_threshold`,
+  0.30: the lowest similarity that counts as an enrolled voice; raise it if other voices get in, lower it if your own
+  is cut), *Wake phrase must be an enrolled voice* (`speaker_wake`, off: a wake phrase in another voice is ignored),
+  and *Wake-word threshold* (`speaker_wake_threshold`, 0.60, used once the wake word is recorded).
+- **Pass-through**: with nobody enrolled, the check off, or the model failing to load or to run, nothing changes. Until
+  the first judgement (0.8 s of speech) speech counts as the speaker's, so nothing is lost at the start.
+- **Model**: NeMo's ECAPA-TDNN (`ecapa_tdnn`, 24 M parameters) on the CPU. The first load downloads about 100 MB.
+- **Latency**: a judgement every 320 ms of speech, only while a prompt is open: about 14 ms each (median; the table
+  shows the live median and 95th percentile), so about 7 ms per 160 ms block. When the voice changes, up to 5 more
+  find where it changed (about 70 ms, once). Idle listening costs nothing; each wake phrase is judged once (about
+  14 ms), with `speaker_wake` off too, for the record.
+- **Transcripts**: each phrase shows the closest enrolled voice and its score, and what was cut from it; a wake's own
+  judgement (by the wake-word recordings, or as speech without them) is in the voice's hover text and the record's
+  `speaker.wake`. `dispatch heard` lists them as `voices:`.
+- **Short phrases pass**: a phrase under 0.8 s of speech (a "Thank you" after the wake) is never judged, so it counts
+  as the speaker's. Once a wake said in the kitchen was refused by the Kitchen mic but passed on the Office mic, which
+  heard it faintly, and the short "Thank you" after it went through there unjudged.
+
 ## Phone app (notes viewer)
 
 A read-only web app for the phone: browse and read the notes folder (`~/notes`), follow the Claude Code sessions in it
@@ -206,7 +258,9 @@ only while the service is stopped.
             "wake_phrases": [{"phrase": "Input", "action": "type"},
                              {"phrase": "Computer", "action": "agent:~/notes"}],
             "submit_word": "submit", "auto_submit": "smart", "home_mode": "agent",
-            "on_wake": "speak --stop", "terminal": null},
+            "on_wake": "speak --stop", "terminal": null,
+            "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,
+            "speaker_wake_threshold": 0.60},
   "hud": {"enabled": true, "height": 50}
 }
 ```
@@ -217,6 +271,7 @@ only while the service is stopped.
   `~/.config/ha/token.txt`).
 - `terminal`: `com.apple.Terminal`, `com.googlecode.iterm2`, or null for the default.
 - `on_wake`: a command run on each wake phrase. The default stops speech.
+- `speaker_check`, `speaker_threshold`, `speaker_wake`, `speaker_wake_threshold`: see [Voices](#voices-speaker-recognition).
 
 ## Troubleshooting
 

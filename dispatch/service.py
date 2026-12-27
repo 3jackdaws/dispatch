@@ -97,6 +97,7 @@ class Service:
         self.tts.start()
         self.no_voice = os.environ.get("DISPATCH_NO_VOICE") == "1"
         self.pending = []  # voice commands that arrived before the models were loaded
+        self.enrollment = None  # the latest voice enrollment: {state (recording, done, failed), name, endpoint, ...}
         self.transcripts = {}  # agent directory -> agent.Transcript
         self.agents = {}  # agent directory -> its last agent-transcript event, with all the messages kept
         self.subagents = {}  # agent directory -> agent.Subagents, following its session
@@ -383,6 +384,81 @@ class Service:
         if pipe is None:
             return False
         pipe.cmds.put(cmd)
+        return True
+
+    # -- enrolled voices (voice/speaker.py): speech in another voice doesn't keep a prompt open
+
+    def voices(self):
+        """The enrolled voices, whether the speaker model is loaded, its latency, and the latest enrollment."""
+        m = self.models
+        speaker = getattr(m, "speaker", None)
+        v = self.config.get()["voice"]
+        return {"voices": m.voices.list() if m is not None else [], "loaded": speaker is not None,
+                "ready": m is not None, "latency": speaker.latency() if speaker is not None else None,
+                "enrollment": self.enrollment, "check": v["speaker_check"], "threshold": v["speaker_threshold"],
+                "wake": v["speaker_wake"], "wake_threshold": v["speaker_wake_threshold"]}
+
+    def enroll(self, name, endpoint=None, seconds=12, test=False, kind="speech", count=5):
+        """Start recording a voice to enroll on an endpoint's microphone (the first endpoint by default). The result
+        comes in self.enrollment (GET /v1/voices). kind "wake": the wake word said `count` times (3 to 10), each a
+        sample, instead of `seconds` of speech. test: record and judge it against the enrolled voices instead, enrolling
+        nothing (no name; a wake-word test is one saying). Raises LookupError (no such endpoint or it isn't listening),
+        ValueError (bad name, length or kind) or RuntimeError (not loaded, or one is already under way)."""
+        name = " ".join(str(name or "").split())
+        if not test and (not name or len(name) > 40):
+            raise ValueError("a voice needs a name of 1 to 40 characters")
+        if kind not in ("speech", "wake"):
+            raise ValueError("kind is speech or wake")
+        wake = kind == "wake"
+        count = 1 if test else int(count)
+        if wake and not 1 <= count <= 10 or wake and not test and count < 3:
+            raise ValueError("say the wake word 3 to 10 times")
+        low = 2 if test else 5
+        if not wake and not low <= float(seconds) <= 30:
+            raise ValueError(f"record {low} to 30 seconds of speech")
+        if self.models is None or getattr(self.models, "speaker", None) is None:
+            raise RuntimeError("the speaker model isn't loaded")
+        if test and not len(self.models.voices):
+            raise RuntimeError("no voice is enrolled to try it against")
+        if self.enrollment and self.enrollment["state"] == "recording":
+            raise RuntimeError("an enrollment is already under way")
+        try:
+            ep = self._endpoint_named(endpoint) if endpoint else self.primary()
+        except ValueError as e:
+            raise LookupError(str(e)) from None
+        if ep is None or ep["id"] not in self.pipes:
+            raise LookupError(f"no endpoint {endpoint!r} with voice input on" if endpoint else "no endpoint is listening")
+        started = time.time()
+        self.enrollment = {"state": "recording", "test": bool(test), "kind": kind, "name": name, "endpoint": ep["name"],
+                           "seconds": float(seconds), "count": count if wake else None, "clips": 0,
+                           "started": round(started, 1)}
+
+        def progress(n):
+            self.enrollment = {**self.enrollment, "clips": n}
+
+        def done(result):
+            self.enrollment = {**self.enrollment, "state": "done" if result.get("ok") else "failed",
+                               "error": result.get("error"), "samples": result.get("samples"),
+                               "heard": result.get("seconds"), "text": result.get("text"),
+                               **{k: result.get(k) for k in ("voice", "score", "enrolled", "threshold") if test},
+                               **({"kind": result["kind"]} if result.get("kind") else {}),
+                               "took": round(time.time() - started, 1)}
+            self.settings_changed()
+
+        self.pipes[ep["id"]].cmds.put({"cmd": "enroll", "name": name, "seconds": float(seconds), "test": bool(test),
+                                       "kind": kind, "count": count, "progress": progress, "done": done})
+        return self.enrollment
+
+    def cancel_enroll(self):
+        for pipe in self.pipes.values():
+            pipe.cmds.put({"cmd": "enroll-cancel"})
+
+    def forget_voice(self, name, enrollment=None):
+        """Remove an enrolled voice, or one of its enrollments. -> whether there was one."""
+        if self.models is None or not self.models.voices.remove(name, enrollment):
+            return False
+        log.info("forgot %s", f"enrollment {enrollment} of {name!r}" if enrollment else f"the voice {name!r}")
+        self.settings_changed()
         return True
 
     def ignore_heard(self, hid, reason=""):
