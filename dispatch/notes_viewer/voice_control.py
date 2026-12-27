@@ -272,8 +272,9 @@ def agent(directory=None):
 
 
 def agents(local):
-    """(HTTP status, {"agents": [{directory, name, notes}], "local"}): the agents the Agent page can show. From the
-    Mac itself (local), every agent: those Dispatch has a conversation for and those an agent: wake phrase sends to;
+    """(HTTP status, {"agents": [{directory, name, notes, wake?}], "local"}): the agents the Agent page can show. From the
+    Mac itself (local), every agent: those Dispatch has a conversation for and those an agent: wake phrase sends to
+    (wake, the first such phrase);
     from anywhere else, only the notes agent. name is its screen session (`screen -r <name>`), only for the Mac."""
     notes = {"directory": str(files.NOTES_ROOT), "name": None, "notes": True}
     if not local:
@@ -292,7 +293,9 @@ def agents(local):
             if isinstance(action, str) and action.lower().startswith("agent:"):
                 d = _real(action.split(":", 1)[1])
                 if d:
-                    found.setdefault(d, {"directory": d, "name": None, "notes": False})
+                    a = found.setdefault(d, {"directory": d, "name": None, "notes": False})
+                    if isinstance(w.get("phrase"), str) and not a.get("wake"):
+                        a["wake"] = w["phrase"]  # the message box's "say “hey notes”, or type"
     except (OSError, ValueError, AttributeError):
         pass  # the notes agent is always there
     return 200, {"agents": list(found.values()), "local": True}

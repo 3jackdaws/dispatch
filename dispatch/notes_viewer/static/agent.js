@@ -208,6 +208,20 @@
     return box;
   }
 
+  // The steps of a reply still being written, for the message box's status row: the step it is on, the ones before it
+  // folded into stacked tiles and a count ("4 earlier"), as the HUD folds a run (dispatch/static/chat.js hudSteps)
+  function stepLine(calls) {
+    if (!calls || !calls.length) return null;
+    const now = calls[calls.length - 1];
+    const before = calls.slice(0, -1);
+    const busy = 'output' in now && now.output == null;
+    return h('span', { class: 'step-line' },
+      before.length ? h('span', { class: 'fold-mini', title: before.map((t) => clip(t.text, 40)).join('\n') },
+        h('span', { class: 'tiles' }, before.slice(-3).map((t) => tile(TOOL_ICON[toolParts(t.text).tool]))),
+        `${before.length} earlier`) : null,
+      tile(TOOL_ICON[toolParts(now.text).tool] || 'tool', busy), what(now));
+  }
+
   // A worker's report to the agent: one line until tapped, then all of it; its title opens the worker's transcript
   // (workerLink(id) gives the link, or nothing where it can't open)
   function reportNode(t, when, workerLink) {
@@ -278,6 +292,6 @@
 
   Object.assign(exports, {
     h, sameDir, elapsed, clip, subagentFacts, workerFacts, entries, runningCount, grouped, workerReport,
-    toolCall, toolRun, reportNode, turnNode, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
+    toolCall, toolRun, stepLine, reportNode, turnNode, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
   });
 })(typeof module !== 'undefined' ? module.exports : (window.agentView = {}));

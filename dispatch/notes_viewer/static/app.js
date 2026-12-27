@@ -235,8 +235,50 @@
     passRenew = null;
   }
 
-  // what's being said to the notes agent, as a speech bubble after its conversation (as the web UI shows it): an agent
-  // wake starts it, stopping without sending drops it; once sent, it becomes a pending message in the conversation
+  // ---- the message box as a HUD: a status row over the text well (ready, listening or working, with the step it is
+  // on and the earlier ones folded), and the words being said to the agent in the well itself, as they are heard
+  const hudBar = document.getElementById('hud-bar');
+  const promptLive = document.getElementById('prompt-live');
+  let hud = { said: null, listen: null, work: null, ready: null, names: {} };
+  let hudTimer = null; // ticks the working time
+
+  function drawHud() {
+    let parts = null;
+    if (hud.listen) {
+      const where = hud.names[hud.listen] || hud.listen;
+      parts = [levelWave(hud.listen), h('b', null, 'Listening'), where ? h('span', { class: 'sep' }) : null,
+        where ? h('span', null, `${where} mic`) : null];
+    } else if (hud.work) {
+      const w = hud.work;
+      parts = [h('span', { class: 'spin' }), h('b', null, `${w.name} is working`),
+        w.since ? h('span', { class: 'muted' }, AV.elapsed(Date.now() - w.since)) : null];
+      const line = AV.stepLine(w.calls);
+      if (line) parts.push(h('span', { class: 'sep' }), line);
+    } else if (hud.ready) {
+      parts = [h('span', { class: 'dot ok' }), h('span', null, hud.ready)];
+    }
+    hudBar.hidden = !parts;
+    if (parts) hudBar.replaceChildren(...parts);
+    document.body.classList.toggle('hud-on', !!parts);
+    const said = hud.said && (hud.said.text || hud.said.partial) ? hud.said : null;
+    promptLive.hidden = !said;
+    promptForm.classList.toggle('dictating', !!said);
+    if (said) {
+      promptLive.replaceChildren(said.text, said.text && said.partial ? ' ' : '',
+        h('span', { class: 'partial' }, said.partial), h('span', { class: 'caret' }));
+    }
+    clearInterval(hudTimer);
+    hudTimer = hud.work && hud.work.since ? setInterval(drawHud, 1000) : null;
+  }
+
+  function resetHud() {
+    hud = { said: null, listen: null, work: null, ready: null, names: hud.names };
+    drawHud();
+  }
+
+  // what's being said to the agent shown: in the message box's well where there is a text box, else as a speech
+  // bubble after its conversation (as the web UI shows it). An agent wake starts it, stopping without sending drops
+  // it; once sent, it becomes a pending message in the conversation
   let liveSrc = null;
 
   function stopLive() {
@@ -247,14 +289,18 @@
   function startLive(turn, isMine, hooks) {
     stopLive();
     const bubble = turn.querySelector('.bubble');
-    let d = null; // {text, partial}: what is being said now
+    let d = null; // {text, partial, endpoint}: what is being said now, and on which endpoint
     const render = () => {
       const show = !!(d && (d.text || d.partial));
-      if (show) {
+      const inBox = document.body.classList.contains('can-type');
+      hud.said = inBox && show ? d : null;
+      hud.listen = d ? d.endpoint || null : null;
+      drawHud();
+      if (show && !inBox) {
         bubble.replaceChildren(d.text + (d.text && d.partial ? ' ' : ''), h('span', { class: 'partial' }, d.partial));
       }
       const nearBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
-      turn.hidden = !show;
+      turn.hidden = !show || inBox;
       if (show && nearBottom) app.scrollTop = app.scrollHeight;
     };
     liveSrc = new EventSource('/api/voice/events');
@@ -263,7 +309,7 @@
       try { ev = JSON.parse(m.data); } catch (_) { return; }
       if (ev.event === 'voice') {
         if (ev.state === 'listening' && ev.agent && isMine(ev.agent)) {
-          if (!d) d = { text: '', partial: '' };
+          if (!d) d = { text: '', partial: '', endpoint: ev.endpoint || '' };
         } else d = null;
       } else if (ev.event === 'transcript') {
         if (!d) return;
@@ -597,6 +643,14 @@
     const picker = () => agentPicker(agents, () => route());
     const where = agentDir || (agents.find((a) => a.notes) || {}).directory || '';
     const named = agents.find((a) => a.directory === where);
+    const who = where ? where.replace(/\/+$/, '').split('/').pop() : 'notes';
+    if (onMac) {
+      hud.ready = named && named.wake ? `Ready · say “${named.wake}”, or type` : 'Ready · type, or say its wake phrase';
+      drawHud();
+    }
+    api('/api/voice/status', { cache: 'no-store' }).then((r) => r.json()).then((s) => {
+      hud.names = Object.fromEntries((s.endpoints || []).map((e) => [e.id, e.name]));
+    }).catch(() => { /* the endpoint's id stands for its name */ });
     const box = h('div', { class: 'chat' });
     const live = liveTurn();
     const panel = agentPanel(id);
@@ -667,6 +721,14 @@
       for (const t of turns.slice(start)) nodes.push(AV.turnNode(t, turnOpts(opened)));
       for (const p of waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
       if (data.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), 'Working…'));
+      // the message box's status row: how long since the last prompt, and the steps since
+      const lastUser = turns.map((t) => t.role === 'user' && !t.report).lastIndexOf(true);
+      hud.work = data.busy ? {
+        name: who,
+        since: lastUser >= 0 && turns[lastUser].time ? Date.parse(turns[lastUser].time) : null,
+        calls: turns.slice(lastUser + 1).flatMap((t) => (t.role === 'assistant' && t.calls) || []),
+      } : null;
+      drawHud();
       if (!turns.length && !waiting.length) {
         nodes.push(h('p', { class: 'muted empty' }, 'Nothing yet: say the agent\'s wake phrase, a request, then the submit word, or type below.'));
       }
@@ -700,6 +762,7 @@
       refresh(false);
       panel.workers();
     }, POLL_MS);
+    levelTimer = followLevels(id); // the status row's level bars, while it listens
     setupPrompt(id, where, quickPoll, (text) => {
       // shown as it is sent; the returned function takes it back if the send fails
       const p = addPending(text);
@@ -1232,7 +1295,7 @@
     const hist = {}; // endpoint id -> its last five levels, 0..1
     let busy = false;
     const tick = async () => {
-      const waves = app.querySelectorAll('.wave.lv');
+      const waves = document.querySelectorAll('.wave.lv');
       if (busy || document.hidden || !waves.length) return;
       busy = true;
       try {
@@ -1245,7 +1308,7 @@
         }
       } catch (_) { /* the bars stay as they are */ }
       busy = false;
-      for (const w of app.querySelectorAll('.wave.lv')) {
+      for (const w of document.querySelectorAll('.wave.lv')) {
         const levels = hist[w.dataset.ep] || [0, 0, 0, 0, 0];
         [...w.children].forEach((bar, i) => { bar.style.height = `${4 + Math.round(levels[i] * 14)}px`; });
       }
@@ -1363,6 +1426,7 @@
     const id = ++renderId;
     stopPolling();
     stopLive();
+    resetHud();
     window.deskView.stop();
     searchShow = null;
     closeMenu();

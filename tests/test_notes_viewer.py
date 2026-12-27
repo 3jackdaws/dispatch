@@ -1145,6 +1145,7 @@ class FromTheMac(_Relay):
         dirs = [a["directory"] for a in body["agents"]]
         self.assertEqual(dirs[0], str(files.NOTES_ROOT))  # the notes agent first, once
         self.assertEqual(sorted(dirs[1:]), ["/Users/x/elsewhere", "/elsewhere"])
+        self.assertEqual([a.get("wake") for a in body["agents"]][0], "hey notes")  # the message box's "say “hey notes”"
         for headers in self.REMOTE:
             with self.subTest(headers=headers):
                 status, body = self.get("/api/agents", headers)

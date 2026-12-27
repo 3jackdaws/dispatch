@@ -40,10 +40,14 @@
 </main>
 <div class="micbar">
   <p id="prompt-note" class="prompt-note" aria-live="polite" hidden></p>
+  <!-- the status row over the text box: ready, listening (who and on which mic) or working (how long, and the step it
+       is on, the earlier ones folded); on a phone, the microphone's own line shows while nothing else is (app.js hud) -->
+  <div id="hud-bar" class="hud-bar" aria-live="polite" hidden></div>
   <p id="phone-status" class="phone-status" aria-live="polite">Connecting…</p>
   <!-- in a notes agent's session the form is a pill: the text box, then one round button, which is the microphone
        until there is text and the send arrow after (app.js, syncPrompt) -->
   <form id="prompt" class="prompt" autocomplete="off">
+    <div id="prompt-live" class="prompt-live" hidden></div>
     <textarea id="prompt-text" rows="1" maxlength="2000" enterkeyhint="send" placeholder="Type to the agent"
               aria-label="Type a message to the agent, as if said on the phone"></textarea>
     <button id="prompt-send" class="prompt-send" type="submit" aria-label="Send" disabled>
