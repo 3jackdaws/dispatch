@@ -136,6 +136,7 @@
     mic: '<path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     tool: '<circle cx="12" cy="12" r="3"/>',
     check: '<path d="m5 12 5 5 9-10"/>',
+    alert: '<path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.5"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     right: '<path d="m9 6 6 6-6 6"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -150,6 +151,9 @@
     stop: '<path d="M9 6v12M15 6v12"/>',
     restart: '<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v4h4"/>',
     play: '<path d="M7 5v14l12-7z"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    alarm: '<circle cx="12" cy="13" r="7"/><path d="M12 10v3l2 1M5 4 3 6M19 4l2 2"/>',
+    bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   };
   const TOOL_ICON = { Bash: 'bash', Read: 'read', Grep: 'search', Glob: 'search', ToolSearch: 'search', Edit: 'edit',
     Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Agent: 'agent', Task: 'agent', WebFetch: 'web', WebSearch: 'web' };
@@ -209,7 +213,8 @@
   }
 
   // The steps of a reply still being written, for the message box's status row: the step it is on, the ones before it
-  // folded into stacked tiles and a count ("4 earlier"), as the HUD folds a run (dispatch/static/chat.js hudSteps)
+  // folded into stacked tiles and a count ("4 earlier", on a phone a small "+4"), as the HUD folds a run
+  // (dispatch/static/chat.js hudSteps)
   function stepLine(calls) {
     if (!calls || !calls.length) return null;
     const now = calls[calls.length - 1];
@@ -218,7 +223,7 @@
     return h('span', { class: 'step-line' },
       before.length ? h('span', { class: 'fold-mini', title: before.map((t) => clip(t.text, 40)).join('\n') },
         h('span', { class: 'tiles' }, before.slice(-3).map((t) => tile(TOOL_ICON[toolParts(t.text).tool]))),
-        `${before.length} earlier`) : null,
+        h('span', { class: 'long' }, `${before.length} earlier`), h('span', { class: 'short' }, `+${before.length}`)) : null,
       tile(TOOL_ICON[toolParts(now.text).tool] || 'tool', busy), what(now));
   }
 

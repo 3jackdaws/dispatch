@@ -661,7 +661,13 @@
     const screen = onMac && named && named.name
       ? h('div', { class: 'agent-where' }, h('code', { title: 'Run this in a terminal to watch or take over; ctrl-a d leaves it running' }, `screen -r ${named.name}`))
       : null;
-    app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, screen, box, live), panel.node));
+    // on a wide screen, a bar over the conversation: whose it is, its state, its folder and screen, and the picker
+    const ctx = h('div', { class: 'agent-ctx' });
+    const drawCtx = (data) => ctx.replaceChildren(...[h('b', {}, who), agentPill(data), h('span', { class: 'grow' }),
+      where ? h('code', {}, where.replace(/^\/Users\/[^/]+/, '~')) : null,
+      named && named.name ? h('span', { title: 'Run screen -r with this in a terminal to watch or take over' }, `screen ${named.name}`) : null,
+      picker()].filter(Boolean));
+    app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, ctx, screen, box, live), panel.node));
     let etag = null;
     let showing = SHOW_LAST;
     let first = true;
@@ -711,7 +717,8 @@
     startLive(live, (dir) => (where ? AV.sameDir(dir, where) : /(^|\/)notes\/?$/.test(dir)), { submitted: onSubmitted });
 
     const draw = (data) => {
-      setChrome({ title: 'Agent', tab: 'agent', actions: [picker(), agentPill(data)] });
+      if (wide.matches) drawCtx(data);
+      setChrome({ title: 'Agent', tab: 'agent', actions: wide.matches ? [] : [picker(), agentPill(data)] });
       const turns = data.turns;
       const users = turns.filter((t) => t.role === 'user');
       waiting = waiting.filter((p) => Date.now() - p.at < PENDING_MS
@@ -1157,29 +1164,39 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
-  // a timer, alarm or scheduled request: what and where on the left, the time left large on the right
+  // a timer, alarm or scheduled request: its kind and when it is due on top, what and where under it, the time left
+  // large on the right; one due within a few minutes is tinted (SCHED_SOON), as the countdown ticks too
+  const SCHED_KIND = { timer: ['Timer', 'clock'], alarm: ['Alarm', 'alarm'], action: ['Scheduled request', 'bolt'] };
+  const SCHED_SOON = 180; // s
+  function dueText(due, now = Date.now()) {
+    const d = new Date(due), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return d.toDateString() === new Date(now).toDateString() ? time
+      : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+  }
   function scheduleRow(e, on, cancel) {
     const what = e.label || (e.kind === 'action' ? e.prompt : e.kind) || e.kind;
-    const at = new Date(e.due).toLocaleTimeString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    const [kind, ico] = SCHED_KIND[e.kind] || [e.kind, 'clock'];
+    const left = (e.due - Date.now()) / 1000;
     const facts = [e.endpoint_name || e.endpoint, e.action === 'prompt' ? `to ${e.target}` : null,
-      e.every ? `repeats ${e.every}` : null, at].filter(Boolean).join(' · ');
-    return h('div', { class: `sitem ${e.kind}` },
-      h('div', { class: 'sk' }, e.kind),
+      e.every ? `repeats ${e.every}` : null].filter(Boolean).join(' · ');
+    return h('div', { class: `sitem ${e.kind}${left < SCHED_SOON ? ' soon' : ''}` },
+      h('div', { class: 's-top' }, h('span', { class: 'tile' }, AV.icon(ico)),
+        h('span', { class: 'sk' }, kind), h('span', { class: 's-due' }, dueText(e.due))),
       h('div', { class: 'stitle' }, what),
       e.label && e.kind === 'action' && e.prompt ? h('div', { class: 'meta' }, e.prompt) : null,
-      h('div', { class: 'meta' }, facts),
-      h('div', { class: 'sright' },
-        h('span', { class: 'sched-left', 'data-due': String(e.due) }, leftText((e.due - Date.now()) / 1000)),
+      h('div', { class: 's-foot' }, h('span', { class: 'meta' }, facts),
         h('button', {
-          class: 'btn danger',
+          class: 'btn danger ghost',
           disabled: !on || null,
           onclick: () => cancel(e.id, what),
-        }, 'Cancel')));
+        }, 'Cancel')),
+      h('div', { class: 'sright' },
+        h('span', { class: 'sched-left', 'data-due': String(e.due) }, leftText(left))));
   }
-
   function scheduleView(sched, note, cancel) {
     const on = !sched.error;
     return h('div', { class: 'column' },
+      h('p', { class: 'lede' }, 'Timers, alarms and scheduled requests, set by voice. They ring on the endpoint that set them.'),
       note ? h('p', { class: 'note small' }, note) : null,
       sched.entries.length
         ? h('div', { class: 'list' }, sched.entries.map((e) => scheduleRow(e, on, cancel)))
@@ -1231,7 +1248,11 @@
     pollTimer = setInterval(() => load(false), VOICE_POLL_MS);
     const tick = setInterval(() => { // the countdowns, until the page shows something else
       if (id !== renderId) return clearInterval(tick);
-      for (const el of app.querySelectorAll('.sched-left')) el.textContent = leftText((Number(el.dataset.due) - Date.now()) / 1000);
+      for (const el of app.querySelectorAll('.sched-left')) {
+        const left = (Number(el.dataset.due) - Date.now()) / 1000;
+        el.textContent = leftText(left);
+        el.closest('.sitem').classList.toggle('soon', left < SCHED_SOON);
+      }
     }, 1000);
   }
 

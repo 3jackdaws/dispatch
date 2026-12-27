@@ -514,21 +514,29 @@ details.step[open] > summary > .ico:last-child { transform: rotate(180deg); }
 }
 .pill.muted-pill { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); box-shadow: none; }
 
-/* schedule: one well, what and where on the left, the time left large on the right */
+/* schedule: one well, a row each: its kind and due time on top, what and where under it, the time left large on the
+   right; one due soon tinted */
 .sitem {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: start;
-  padding: 14px 16px; border-top: 1px solid var(--rim);
+  padding: 14px 18px; border-top: 1px solid var(--rim);
 }
 .sitem:first-child { border-top: 0; }
 .sitem > :not(.sright) { grid-column: 1; }
-.sitem .sk { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--teal); }
-.sitem.alarm .sk { color: var(--warn); }
-.sitem.action .sk { color: #6b5bd2; }
-.sitem .stitle { margin-top: 2px; font-weight: 550; font-size: 15.5px; overflow-wrap: anywhere; }
-.sitem .meta { margin-top: 2px; font-size: 12.5px; color: var(--ink-3); }
+.sitem.soon { background: var(--teal-soft); }
+.s-top { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
+.s-top .tile { color: var(--teal); }
+.s-top .sk { flex: 1; min-width: 0; font-weight: 600; letter-spacing: 0.03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-due { font-variant-numeric: tabular-nums; }
+.sitem .stitle { margin-top: 6px; font-weight: 500; font-size: 15px; overflow-wrap: anywhere; }
+.sitem .meta { margin-top: 2px; font-size: 12.5px; color: var(--ink-2); }
+.s-foot { display: flex; align-items: center; gap: 14px; margin-top: 4px; min-width: 0; }
+.s-foot .meta { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.ghost { background: transparent; box-shadow: none; }
+.s-foot .btn { height: 26px; padding: 0 8px; margin-left: -8px; font-size: 12.5px; }
 .sright { grid-column: 2; grid-row: 1 / span 4; align-self: center; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.sright .btn { padding: 4px 10px; font-size: 12.5px; }
-.sched-left { font: 600 24px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
+.sched-left { font: 600 32px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.sitem.soon .sched-left { color: var(--teal); }
+@media (max-width: 599px) { .sched-left { font-size: 22px; } .sitem .stitle { font-size: 14px; } }
 
 /* ---- the composer (phone.js, app.js syncPrompt): a glass slab floating over the bottom of the conversation, above
    the tab bar, with a status row over the text well; the button in the well is the microphone until there is text,
@@ -564,7 +572,13 @@ body.hud-on .phone-status { display: none; }
 .fold-mini .tiles { display: flex; }
 .fold-mini .tiles .tile + .tile { margin-left: -9px; }
 .fold-mini .tiles .tile { background: var(--well); box-shadow: 0 0 0 2px var(--well-2), inset 0 0 0 1px var(--rim); }
-@media (max-width: 599px) { .fold-mini { display: none; } } /* a phone: the step it is on, and how long */
+.fold-mini .short { display: none; }
+/* a phone: the step it is on, and how long, with the earlier ones as a small "+N" */
+@media (max-width: 599px) {
+  .fold-mini .tiles, .fold-mini .long { display: none; }
+  .fold-mini .short { display: inline; font-size: 11.5px; font-weight: 600; padding: 3px 7px; border-radius: 999px;
+    background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); }
+}
 /* the words being said, in the well where the text goes, with a caret after them */
 .prompt-live { flex: 1 1 0; min-width: 0; padding: 9px 0; font-size: 17px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
 .prompt-live[hidden], .prompt.dictating > textarea { display: none; }
@@ -686,6 +700,7 @@ li.subagent:not(.clickable) { cursor: default; }
 .agent-pick { width: auto; max-width: 32vw; padding: 4px 8px; font-size: 13px; }
 .agent-where { padding: 6px 16px 0; font-size: 12px; color: var(--ink-3); }
 .agent-where code { font: 12px var(--mono); color: var(--ink-2); background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); padding: 3px 8px; border-radius: 7px; }
+.agent-ctx { display: none; }
 
 /* on the Mac itself (server.py adds on-mac): no phone microphone, typing goes to the agent as Dispatch's page sent it */
 body.on-mac .phone-mic, body.on-mac .phone-status { display: none; }
@@ -719,7 +734,14 @@ body.on-mac.can-type .prompt:not(.has-text) .prompt-send { display: grid; }
   .agent-log { min-width: 0; }
   .agent-log .chat, .agent-where { max-width: 828px; margin: 0 auto; }
   .agent-log .chat { padding: 8px 24px 24px; }
-  .agent-where { padding: 16px 24px 0; }
+  .agent-where { display: none; }
+  .agent-ctx { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 24px;
+    background: var(--bg); border-bottom: 1px solid var(--rim); font-size: 12.5px; color: var(--ink-2); }
+  .agent-ctx:empty { display: none; }
+  .agent-ctx b { font-size: 15px; font-weight: 650; color: var(--ink); }
+  .agent-ctx .pill { margin: 0; }
+  .agent-ctx .grow { flex: 1; }
+  .agent-ctx code { font: 12px var(--mono); padding: 3px 7px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--rim-2); }
   .live-turn { max-width: 828px; margin: 0 auto 14px; padding: 0 24px; }
   body.in-session .app, body.to-worker .app { padding-bottom: 0; }
   .agent-log { padding-bottom: calc(var(--dock-h) + 28px); }
@@ -759,5 +781,4 @@ body.on-mac.can-type .prompt:not(.has-text) .prompt-send { display: grid; }
   .with-outline .outline { background: var(--well-2); box-shadow: inset 1px 0 0 var(--rim); height: 100%; max-height: none; }
   .top-search { display: flex; width: 240px; height: 34px; margin: 0 0 0 8px; }
   .top-search input { font-size: 14px; }
-  .sched-left { font-size: 32px; }
 }

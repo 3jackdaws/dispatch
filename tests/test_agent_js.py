@@ -44,7 +44,9 @@ const turn = av.turnNode({ role: 'assistant', text: 'Hi', time: 't2', calls: [{ 
   { markdown: t => ({ tag: 'md', className: 'md', attrs: {}, kids: [t] }), clock: t => 'at ' + t, opened })
 const five = ['Read a', 'Grep b', 'Glob c', 'Read d', 'Edit e'].map(text => ({ text, time: 't0' }))
 const long = av.toolRun(five, new Set()), longOpen = av.toolRun(five, new Set(['run|t0|Read a']))
-console.log(JSON.stringify({ facts, grouped, report, running, turn: shape(turn), long: shape(long), longOpen: shape(longOpen) }))
+const steps = av.stepLine(five)
+console.log(JSON.stringify({ facts, grouped, report, running, turn: shape(turn), long: shape(long), longOpen: shape(longOpen),
+  steps: shape(steps) }))
 """
 
 
@@ -100,6 +102,19 @@ class AgentView(unittest.TestCase):
         self.assertEqual([k["class"] for k in folded["kids"]], ["step fold", "step", "step"])
         self.assertEqual(folded["kids"][0]["kids"][1]["kids"][0], "3 more steps")
         self.assertEqual(len(opened["kids"]), 5)
+
+    def test_the_step_line_folds_the_earlier_steps_into_a_count_and_a_short_one_for_a_phone(self):
+        line = self.out["steps"]
+        self.assertEqual(line["class"], "step-line")
+        fold = line["kids"][0]
+        self.assertEqual(fold["class"], "fold-mini")
+        tiles, long, short = fold["kids"]
+        self.assertEqual(len(tiles["kids"]), 3)  # the last three of the four before it
+        self.assertEqual((long["class"], long["kids"]), ("long", ["4 earlier"]))
+        self.assertEqual((short["class"], short["kids"]), ("short", ["+4"]))
+        css = open(os.path.join(ROOT, "dispatch", "notes_viewer", "static", "app.css")).read()
+        phone = css[css.index("@media (max-width: 599px) {\n  .fold-mini"):]
+        self.assertIn(".fold-mini .short { display: inline;", phone)  # shown small on a phone, not hidden
 
 if __name__ == "__main__":
     unittest.main()
