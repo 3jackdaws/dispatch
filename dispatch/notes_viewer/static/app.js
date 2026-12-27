@@ -492,14 +492,49 @@
     if (id !== renderId) return;
     if (entry.kind === 'markdown') {
       // the title is in the top bar; where it is and when it changed, here
-      show(h('div', { class: 'column reader' },
+      const body = renderMarkdown(text, parent);
+      const note = h('div', { class: 'column reader' },
         h('div', { class: 'file-path' }, h('span', null, path),
           h('span', null, [`Edited ${fmtWhen(entry.mtime)}`, entry.size != null ? fmtSize(entry.size) : null].filter(Boolean).join(' · '))),
-        renderMarkdown(text, parent)));
+        body);
+      show(wide.matches ? h('div', { class: 'with-outline' }, note, noteSide(body, path, id)) : note);
     } else {
       show(h('pre', { class: 'text-view' }, text));
     }
     app.scrollTop = 0;
+  }
+
+  // Beside a note on a wide screen: its headings, the one being read marked, and the notes that link to it
+  function noteSide(body, path, id) {
+    const heads = [...body.querySelectorAll('h1, h2, h3')];
+    const links = heads.map((el, i) => {
+      if (!el.id) el.id = `h-${i}`;
+      return h('a', {
+        href: '#', class: `lv${el.tagName[1]}`,
+        onclick: (ev) => { ev.preventDefault(); el.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+      }, el.textContent);
+    });
+    const linked = h('div', { class: 'linked' });
+    const side = h('aside', { class: 'outline' },
+      links.length > 1 ? [h('p', { class: 'ohead' }, 'On this page'), h('nav', null, links)] : null,
+      linked);
+    if (links.length > 1) {
+      const seen = new Set();
+      const spy = new IntersectionObserver((list) => {
+        for (const e of list) (e.isIntersecting ? seen.add(e.target) : seen.delete(e.target));
+        const first = heads.find((el) => seen.has(el));
+        if (first) links.forEach((a, i) => a.classList.toggle('on', heads[i] === first));
+      }, { root: side.closest('.preview') || null, rootMargin: '0px 0px -70% 0px' });
+      heads.forEach((el) => spy.observe(el));
+      requestAnimationFrame(() => links[0].classList.add('on'));
+    }
+    api(`/api/backlinks?path=${enc(path)}`).then((r) => r.json()).then((data) => {
+      if (id !== renderId || !data.notes || !data.notes.length) return;
+      linked.replaceChildren(h('p', { class: 'ohead' }, 'Linked from'),
+        ...data.notes.map((n) => h('a', { class: 'blink', href: `#/view/${enc(n.path)}` },
+          h('b', null, n.title || n.name), h('span', null, n.match))));
+    }).catch(() => { /* no backlinks shown */ });
+    return side;
   }
 
   // ---- agent: one agent's conversation (agent.js draws it) ---------------------------------------------------

@@ -283,6 +283,17 @@ body.in-session .app, body.to-worker .app { padding-bottom: calc(var(--tab-h) + 
 .top-search { display: none; }
 .row .found { font-size: 13px; color: var(--ink-2); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* beside a note (a wide screen): its headings, and the notes that link to it */
+.outline { padding: 28px 18px; font-size: 13px; position: sticky; top: 0; align-self: start; max-height: 100%; overflow: auto; }
+.outline .ohead { margin: 0 0 6px; padding: 0 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); }
+.outline nav { display: flex; flex-direction: column; gap: 1px; margin-bottom: 22px; }
+.outline nav a { padding: 4px 8px; border-radius: 7px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline nav a.lv3 { padding-left: 20px; }
+.outline nav a:hover { color: var(--ink); }
+.outline nav a.on { color: var(--teal); background: var(--teal-soft); font-weight: 600; }
+.outline .blink { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); color: var(--ink); }
+.outline .blink span { color: var(--ink-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
 /* rendered markdown */
 .md { overflow-wrap: anywhere; line-height: 1.6; }
 .md > :first-child { margin-top: 0; }
@@ -695,6 +706,8 @@ body.on-mac.can-type .prompt:not(.has-text) .prompt-send { display: grid; }
   .preview { overflow: auto; min-width: 0; }
   .preview .column { max-width: 840px; padding: 32px 40px 60px; }
   .preview .text-view { margin: 0; min-height: 100%; }
+  .with-outline { display: grid; grid-template-columns: minmax(0, 1fr) 240px; min-height: 100%; }
+  .with-outline .outline { background: var(--well-2); box-shadow: inset 1px 0 0 var(--rim); height: 100%; max-height: none; }
   .top-search { display: flex; width: 240px; height: 34px; margin: 0 0 0 8px; }
   .top-search input { font-size: 14px; }
   .sched-left { font-size: 32px; }
