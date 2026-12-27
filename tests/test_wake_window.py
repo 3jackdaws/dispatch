@@ -174,6 +174,20 @@ class PromptTag(unittest.TestCase):
         self.assertEqual(sent, ["[from Kitchen] turn on the lights"])
 
 
+class PromptEcho(unittest.TestCase):
+    """Canary-Qwen says "Transcript" for a click or a breath (its prompt is "Transcribe the following"): not a word."""
+
+    def test_a_lone_transcript_is_not_dictated(self):
+        vi = make_vi()
+        hear(vi, Speech.blocks("Computer turn on the lights") + Speech.silence() + Speech.blocks("Transcript")
+             + Speech.silence())
+        self.assertEqual(vi.target.text, "turn on the lights")
+
+    def test_the_word_in_a_sentence_is_kept(self):
+        self.assertEqual(pipeline.not_an_echo("Transcript."), "")
+        self.assertEqual(pipeline.not_an_echo("save the transcript"), "save the transcript")
+
+
 class WakeInSpeech(unittest.TestCase):
     def test_wake_phrase_at_the_start_still_works(self):
         vi = make_vi()

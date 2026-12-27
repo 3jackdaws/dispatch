@@ -4,6 +4,7 @@ The microphone blocks come from the audio engine (opened and watched by name), a
 """
 import math
 import queue
+import re
 import secrets
 import subprocess
 import threading
@@ -36,6 +37,16 @@ RESUME_BLOCKS = 5  # an enrolled voice judged again after a cut: its speech bega
 ENROLL_LIMIT_SEC = 60  # an enrollment that hasn't heard enough speech by then gives up
 
 SOUNDS = {"wake": "Tink", "submit": "Glass", "sleep": "Bottle", "hold": "Pop"}  # the settings change the submit sound
+
+
+# What Canary-Qwen answers its prompt ("Transcribe the following: <audio>") with when the audio is a click or a breath:
+# the word on its own, never a phrase of the speaker's (Parakeet heard nothing, or a filler, in every one kept).
+PROMPT_ECHO = re.compile(r"\s*transcript(ion)?\s*[.:!]?\s*", re.I)
+
+
+def not_an_echo(text):
+    """A transcription without Canary's echo of its own prompt: "" when that's all it is."""
+    return "" if PROMPT_ECHO.fullmatch(text) else text
 
 
 def run_hook(command, emit):
@@ -293,7 +304,7 @@ class VoiceInput:
 
     def transcribe(self):
         audio = self.kept()
-        return self.asr.transcribe(audio) if len(audio) >= SAMPLE_RATE // 4 else ""
+        return not_an_echo(self.asr.transcribe(audio)) if len(audio) >= SAMPLE_RATE // 4 else ""
 
     def kept(self):
         """The phrase's audio without its cuts (the parts in a voice that isn't enrolled)."""
