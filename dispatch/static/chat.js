@@ -308,6 +308,40 @@
   const item = m => el('li', { className: m.role, title: m.time ? new Date(m.time).toLocaleString() : '' },
     ...(m.role === 'tool' ? [`⚙ ${m.text}`] : m.role === 'assistant' ? markdown(m.text).map(mdNode) : [m.text]))
 
+  // A Bash call (agent.messages gives it an output: null until its result is in) as a line that opens to its command
+  // and what it printed; any other tool call as item() has it. opened: the keys of the open ones, kept across redraws.
+  function toolCall (m, opened) {
+    if (!('output' in m)) return item(m)
+    const key = m.id || `${m.time}|${m.text}`
+    const out = m.output == null ? el('div', { className: 'tool-pending' }, 'No output yet.')
+      : el('pre', { className: 'tool-output' + (m.error ? ' bad' : '') }, m.output || '(no output)')
+    const details = el('details', { className: 'tool-call', open: opened.has(key) }, el('summary', {}, `⚙ ${m.text}`),
+      el('div', { className: 'tool-box' }, ...(m.command ? [el('pre', { className: 'tool-command' }, `$ ${m.command}`)] : []), out))
+    details.ontoggle = () => { if (details.open) opened.add(key); else opened.delete(key) }
+    return el('li', { className: 'tool', title: m.time ? new Date(m.time).toLocaleString() : '' }, details)
+  }
+
+  // Tool calls in a row, folded into one line ("3 tool calls · the last one") that opens to the list of them
+  function toolRun (run, opened) {
+    const key = `run|${run[0].time}|${run[0].text}`, n = run.length
+    const details = el('details', { className: 'tool-run', open: opened.has(key) },
+      el('summary', {}, `⚙ ${n} tool call${n === 1 ? '' : 's'}`, el('span', { className: 'clip' }, ` · ${run[n - 1].text}`)),
+      el('ol', { className: 'tool-list' }, ...run.map(m => toolCall(m, opened))))
+    details.ontoggle = () => { if (details.open) opened.add(key); else opened.delete(key) }
+    return el('li', { className: 'tool-run' }, details)
+  }
+
+  // A transcript event's outputs ({id, output, error}: Bash calls sent before, whose result has come since) filled
+  // into its messages; the messages unchanged when there are none
+  function withOutputs (messages, outputs) {
+    if (!outputs || !outputs.length) return messages
+    const got = new Map(outputs.map(o => [o.id, o]))
+    return messages.map(m => m.id && got.has(m.id) ? { ...m, output: got.get(m.id).output, error: got.get(m.id).error } : m)
+  }
+
+  // What of a conversation is drawn: its length and how many Bash calls have their output (they fill in later)
+  const drawnKey = messages => `${messages.length}:${messages.filter(m => m.output != null).length}`
+
   // A worker's report as the supervisor pastes it into the agent's session (work.report_text):
   // [from X] [worker <id> "<title>" done|failed[ (follow-up)]] <result> (Task: … Full result: dispatch work show <id>)
   // -> {id, title, status: 'done' | 'failed' | 'follow-up', failed, from, result, text}, or null for any other prompt
@@ -366,13 +400,25 @@
   }
 
   // The conversation as list items, the same in the Agent tab and on the HUD: a prompt Dispatch sent has a caption
-  // under its bubble saying where it came from (fromCaption). opts go to scheduleCard and message.
-  const conversation = (messages, cards = [], opts = {}) =>
-    merge(withFrom(messages), cards).flatMap(x => {
-      if (x.card) return [scheduleCard(x.card, opts)]
+  // under its bubble saying where it came from (fromCaption). opts go to scheduleCard and message; with opts.opened (a
+  // Set: the Agent tab, not the HUD), tool calls in a row fold into one toolRun, and that Set keeps what's open.
+  function conversation (messages, cards = [], opts = {}) {
+    const xs = merge(withFrom(messages), cards), out = []
+    for (let i = 0; i < xs.length; i++) {
+      const x = xs[i]
+      if (x.card) { out.push(scheduleCard(x.card, opts)); continue }
+      if (x.role === 'tool' && opts.opened) {
+        const run = [x]
+        while (i + 1 < xs.length && !xs[i + 1].card && xs[i + 1].role === 'tool') run.push(xs[++i])
+        out.push(toolRun(run, opts.opened))
+        continue
+      }
       const caption = x.role === 'user' && !workerReport(x.text) && fromCaption(x.from) // a report's card has none
-      return caption ? [message(x, opts), el('li', { className: 'from' }, caption)] : [message(x, opts)]
-    })
+      out.push(message(x, opts))
+      if (caption) out.push(el('li', { className: 'from' }, caption))
+    }
+    return out
+  }
 
   // -- the schedule as cards: an entry (schedule.py's fields) and what happened to it
 
@@ -554,6 +600,7 @@
   function agentViewer (get, changed) {
     const self = {
       view: null, // the transcript shown: entryView's, with data (the last answer) and status as it is now
+      opened: new Set(), // its tool runs and Bash calls that are open (conversation's opts.opened)
       open (v) {
         self.view = { ...v, data: null }
         changed()
@@ -582,13 +629,13 @@
       },
       key () { // what's drawn: unchanged, nothing need be
         const v = self.view, d = (v && v.data) || {}
-        return v && `view:${v.kind}:${v.id}:${(d.messages || []).length}:${v.status || ''}:${v.data ? '' : 'loading'}:${d.error || ''}`
+        return v && `view:${v.kind}:${v.id}:${drawnKey(d.messages || [])}:${v.status || ''}:${v.data ? '' : 'loading'}:${d.error || ''}`
       },
       items () { // the head line and the messages as list items (conversation's)
         const v = self.view, d = v.data || {}, msgs = d.messages || []
         const body = !v.data ? [el('li', { className: 'empty' }, 'Loading…')]
           : d.error ? [el('li', { className: 'empty' }, d.error)]
-            : msgs.length ? conversation(msgs) : [el('li', { className: 'empty' }, 'Nothing yet.')]
+            : msgs.length ? conversation(msgs, [], { opened: self.opened }) : [el('li', { className: 'empty' }, 'Nothing yet.')]
         return [el('li', { className: 'viewhead' }, `${v.kind === 'worker' ? 'Worker' : 'Sub-agent'}: ${v.label}${v.status ? ' · ' + v.status : ''}`), ...body]
       }
     }
@@ -596,7 +643,7 @@
   }
 
   Object.assign(exports, {
-    markdown, hudUpdate, hudThinking, hudLinger, item, workerReport, reportCard, message, thinking, merge, conversation,
+    markdown, hudUpdate, hudThinking, hudLinger, item, toolCall, toolRun, withOutputs, drawnKey, workerReport, reportCard, message, thinking, merge, conversation,
     promptFrom, promptTags, withFrom, fromCaption,
     scheduleCard, tick, subagent, worker, subagentFacts, workerFacts, sayTarget, entryView, agentEntries, hudEntries,
     entryItems, viewPath, dismissPath, agentViewer,

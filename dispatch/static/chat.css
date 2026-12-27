@@ -27,6 +27,21 @@
 .conversation li.from { align-self: flex-end; margin: -6px 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.2; }
 .conversation li.tool { align-self: flex-start; color: var(--muted); font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
 .conversation li.command { align-self: center; color: var(--muted); font-size: 11px; }
+/* tool calls in a row folded into one line (chat.js toolRun, the Agent tab) that opens to them; a Bash call opens to
+   its command and output (toolCall) */
+.conversation li.tool-run { align-self: stretch; max-width: none; white-space: normal; color: var(--muted);
+  font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
+.conversation li.tool-run summary, .conversation li.tool .tool-call summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
+.conversation li.tool-run > details > summary { white-space: nowrap; }
+.conversation .tool-list { list-style: none; margin: 4px 0 2px; padding: 0 0 0 14px; display: flex; flex-direction: column; gap: 3px; }
+.conversation .tool-list li { max-width: none; white-space: normal; }
+.conversation li.tool .tool-call summary:hover { color: var(--ink, inherit); }
+.conversation .tool-box { margin: 4px 0 6px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); }
+.conversation .tool-box pre { margin: 0; padding: 6px 8px; max-height: 280px; overflow: auto; color: var(--ink, inherit);
+  font: 11.5px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conversation .tool-box .tool-command { font-weight: 600; border-bottom: 1px solid var(--line); }
+.conversation .tool-box .tool-output.bad { color: var(--bad, #b42318); }
+.conversation .tool-box .tool-pending { padding: 6px 8px; font-style: italic; }
 .conversation li.empty { align-self: center; color: var(--muted); }
 /* the agent is working: three dots in a reply bubble */
 .conversation li.thinking { display: flex; gap: 4px; padding: 10px 12px; }

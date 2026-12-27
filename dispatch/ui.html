@@ -931,12 +931,12 @@ function renderAgent() {
   $("agentStatus").className = "pill" + (working ? " bad" : t && t.session ? " ok" : "");
   const log = $("agentLog");
   const cards = scheduleEvents.filter(e => !e.directory || sameDir(e.directory, agentDir));
-  const key = `${agentDir}:${t && t.session}:${msgs.length}:${cards.length}:${scheduled.map(e => e.id)}`;
+  const key = `${agentDir}:${t && t.session}:${window.chat.drawnKey(msgs)}:${cards.length}:${scheduled.map(e => e.id)}`;
   if (log.dataset.key === key) return renderLive();
   log.dataset.key = key;
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   const active = new Set(scheduled.map(e => e.id));
-  log.replaceChildren(...(msgs.length || cards.length ? window.chat.conversation(msgs, cards, { active, onCancel: cancelSchedule, openWorker })
+  log.replaceChildren(...(msgs.length || cards.length ? window.chat.conversation(msgs, cards, { active, onCancel: cancelSchedule, openWorker, opened: openTools })
     : [el("li", { className: "empty" }, "Nothing yet: say the agent’s wake phrase, a request, then the submit word.")]));
   if (atBottom || log.dataset.session !== String(t && t.session)) log.scrollTop = log.scrollHeight;
   log.dataset.session = String(t && t.session);
@@ -978,8 +978,11 @@ function onDictation(e) {
   renderLive();
 }
 $("agentPick").onchange = e => { agentDir = e.target.value; viewer.view = null; renderAgent(); refreshWorkers(); };
+// the tool runs and Bash calls open in the agents' conversations, kept open as they are drawn again
+const openTools = new Set();
 function onAgentTranscript(ev) {
-  const before = !ev.reset && agents[ev.directory] ? agents[ev.directory].messages : [];
+  // outputs: Bash calls sent in an earlier event whose output has come since
+  const before = !ev.reset && agents[ev.directory] ? window.chat.withOutputs(agents[ev.directory].messages, ev.outputs) : [];
   agents[ev.directory] = { ...ev, messages: [...before, ...ev.messages].slice(-300) };
   if (dictating && dictating.sent && sameDir(dictating.dir, ev.directory) && ev.messages.some(m => m.role === "user")) dictating = null;
   renderAgent();
