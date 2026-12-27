@@ -419,6 +419,12 @@ li.subagent .tag {
   border-radius: 4px; padding: 0 4px;
 }
 li.subagent .meta { color: var(--muted); font-size: 12px; }
+li.subagent .dismiss { /* the Mac's: a worker that is no longer working */
+  flex: none; width: 28px; height: 28px; margin: -6px -6px -6px 0; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: var(--muted); font: 400 18px/1 system-ui, sans-serif; cursor: pointer; opacity: 0.55;
+}
+li.subagent .title + .dismiss { margin-left: auto; }
+li.subagent .dismiss:hover, li.subagent .dismiss:focus-visible { opacity: 1; color: #cf222e; background: rgba(207, 34, 46, 0.12); outline: none; }
 li.subagent .doing {
   margin-top: 4px; font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;

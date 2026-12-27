@@ -1,4 +1,5 @@
-"""The HTTP API and web UI on 127.0.0.1:8881. The speech routes are what `speak` uses."""
+"""The HTTP API on 127.0.0.1:8881, and the HUD's page. The speech routes are what `speak` uses. The app's own pages are
+the notes viewer's (notes_viewer/, port 8890): "/" sends this Mac's browser there."""
 import asyncio
 import json
 import os
@@ -6,10 +7,11 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import numpy as np
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from . import endpoints, log as logmod, schedule, status as status_checks, watchdog as wdog
 from .service import VOICE_EVENTS
@@ -18,7 +20,6 @@ from .audio import OutputUnavailable
 from .service import SYSTEM_SOUNDS, launch_terminals
 from .voice.launch import in_home
 
-UI = Path(__file__).with_name("ui.html")
 STATIC = Path(__file__).with_name("static")
 VOICE_CHANNEL_EVENTS = VOICE_EVENTS | {"voice", "transcript"}
 # the voice events a phone's page shows (its own state and web events come on the "web" channel, see browser.py)
@@ -40,6 +41,7 @@ PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessi
 NOTES_SITE = os.environ.get("NOTES_VIEWER_PUBLIC", "https://notes.isogen.net")  # what the phone opens (the app's setup QR)
 # The notes viewer's token (notes_viewer/auth.py), named here: Dispatch.app's copy of the code has no notes_viewer
 NOTES_TOKEN = Path(os.environ.get("NOTES_VIEWER_TOKEN_FILE", os.path.expanduser("~/ai/dispatch/notes-viewer.token")))
+NOTES_LOCAL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the notes viewer on this Mac: the app's pages
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
 
@@ -207,10 +209,19 @@ def create_app(svc):
 
     # -- UI and status
 
-    @app.get("/", response_class=HTMLResponse)
-    @app.get("/ui", response_class=HTMLResponse)
-    def ui():
-        return HTMLResponse(UI.read_text(encoding="utf-8"))
+    @app.get("/")
+    @app.get("/ui")
+    def ui(request: Request):
+        """The app's pages are the notes viewer's: this Mac's browser goes there, with the token so it is let in (the
+        token stays on this Mac, as /v1/phone-setup's link does); anything else without it."""
+        token = ""
+        if local_page(request):
+            try:
+                token = NOTES_TOKEN.read_text().strip()
+            except OSError:
+                pass
+        url = NOTES_LOCAL.rstrip("/") + "/" + (f"?token={quote(token)}" if token else "")
+        return RedirectResponse(url, status_code=307, headers={"Cache-Control": "no-store"})
 
     @app.get("/hud", response_class=HTMLResponse)
     def hud():
@@ -226,7 +237,8 @@ def create_app(svc):
     @app.get("/v1/phone-setup")
     def phone_setup(request: Request):
         """The notes site's link with its token, for the Status tab's QR code that the Android app scans to set itself
-        up. Only for a page on this Mac (local_page): the notes viewer never serves it."""
+        up. Only for a page on this Mac (local_page): the notes viewer relays it to a request from the Mac itself only
+        (notes_viewer/desk.py), never through the tunnel."""
         if not local_page(request):
             return JSONResponse({"error": "only from this Mac"}, status_code=403)
         try:

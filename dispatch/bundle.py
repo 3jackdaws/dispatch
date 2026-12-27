@@ -1,7 +1,8 @@
 """Dispatch.app: one executable, two processes (launchd/local.dispatch-ui.plist and local.dispatch.plist).
 
-  "Dispatch"            the UI: the menu bar item (menubar.py, with the HUD) and the web UI window. It loads no speech
-                           models and only reads the service's HTTP API, so the service's load can't stall it.
+  "Dispatch"            the UI: the menu bar item (menubar.py, with the HUD) and the window, which shows the notes
+                           viewer (notes_viewer/, 127.0.0.1:8890: the app's pages, with the Mac's tabs). It loads no
+                           speech models and only reads the service's HTTP API, so the service's load can't stall it.
   "Dispatch" --service  the service: speech models, TTS, voice input and the HTTP API on 127.0.0.1:8881 (app.py).
 
 Both run from this executable, so Activity Monitor and the privacy prompts show "Dispatch", and the microphone and
@@ -15,6 +16,7 @@ import os
 import signal
 import subprocess
 import sys
+from urllib.parse import quote
 
 import objc
 import rumps
@@ -30,13 +32,32 @@ from menubar import BASE, Menu
 
 SERVICE_LABEL = "local.dispatch"
 UI_LABEL = "local.dispatch-ui"
-WINDOW_SIZE = (1100, 760)
+WINDOW_SIZE = (1200, 800)  # wide enough for the notes viewer's desktop layout (a sidebar, the Sub-agents panel)
+NOTES_URL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the window's page
+# The notes viewer's token (notes_viewer/auth.py), as web.py names it: the app's copy of the code has no notes_viewer
+NOTES_TOKEN = os.environ.get("NOTES_VIEWER_TOKEN_FILE") or os.path.expanduser("~/ai/dispatch/notes-viewer.token")
 UI_LOG = os.environ.get("DISPATCH_UI_LOG") or os.path.expanduser("~/Library/Logs/dispatch-ui.log")
 UI_LOCK = os.environ.get("DISPATCH_UI_LOCK") or os.path.expanduser("~/Library/Caches/com.ian.dispatch/ui.lock")
 
 
+def _shown(url):
+    """A URL for the log: without its query, where the token goes."""
+    return url.split("?", 1)[0]
+
+
+def notes_url():
+    """The window's first page: the notes viewer, with its token (so it sets its cookie for the window). Without a
+    token file it opens anyway, at the notes viewer's own "not authorised" page."""
+    try:
+        with open(NOTES_TOKEN) as f:
+            token = f.read().strip()
+    except OSError:
+        token = ""
+    return NOTES_URL.rstrip("/") + "/" + (f"?token={quote(token)}" if token else "")
+
+
 class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate")]):
-    """Logs whether the web UI loaded, so the log shows it."""
+    """Logs whether the window's page loaded, so the log shows it."""
 
     def initWithLog_(self, log):
         self = objc.super(_Navigation, self).init()
@@ -44,13 +65,13 @@ class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate"
         return self
 
     def webView_didFinishNavigation_(self, web, navigation):
-        self.log.info("web UI window loaded %s", web.URL().absoluteString())
+        self.log.info("window loaded %s", _shown(web.URL().absoluteString()))
 
     def webView_didFailNavigation_withError_(self, web, navigation, error):
-        self.log.warning("web UI window failed: %s", error.localizedDescription())
+        self.log.warning("window failed: %s", error.localizedDescription())
 
     def webView_didFailProvisionalNavigation_withError_(self, web, navigation, error):
-        self.log.warning("web UI window could not load: %s", error.localizedDescription())
+        self.log.warning("window could not load: %s", error.localizedDescription())
 
 
 class _WebView(WKWebView):
@@ -68,10 +89,10 @@ class _WindowDelegate(NSObject, protocols=[objc.protocolNamed("NSWindowDelegate"
 
 
 class AppWindow:
-    """The web UI in a native window. Made on first show; closing it hides it (the UI keeps running)."""
+    """The notes viewer in a native window. Made on first show; closing it hides it (the UI keeps running)."""
 
-    def __init__(self, base, log):
-        self.base, self.log = base, log
+    def __init__(self, log):
+        self.log = log
         self.win = None
         self.web = None
         self.nav = None
@@ -94,7 +115,10 @@ class AppWindow:
             win.setContentView_(web)
             win.center()
             self.win, self.web = win, web
-            web.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(self.base + "/")))
+            url = notes_url()
+            if "?token=" not in url:
+                self.log.warning("no notes viewer token at %s: the window opens on its not-authorised page", NOTES_TOKEN)
+            web.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(url)))
         # while the window is open, Dispatch is in the Dock and the app switcher with its icon
         NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyRegular)
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
@@ -167,9 +191,9 @@ def ui_main():
         log.info("the UI is already running (pid %s); this copy exits", pid)
         return
 
-    log.info("dispatch UI %s starting (pid %d, launched by %s), service at %s", __version__, os.getpid(),
-             "launchd" if launched_by_launchd else "the user", BASE)
-    _window = AppWindow(BASE, log)
+    log.info("dispatch UI %s starting (pid %d, launched by %s), service at %s, window on %s", __version__, os.getpid(),
+             "launchd" if launched_by_launchd else "the user", BASE, NOTES_URL)
+    _window = AppWindow(log)
     # The running UI's window, on a second launch. Python runs the handler between the run loop's timer ticks.
     signal.signal(signal.SIGUSR1, lambda *_: AppHelper.callAfter(_window.show))
     AppMenu().run()  # the AppKit run loop: the menu bar item and the window, until Quit

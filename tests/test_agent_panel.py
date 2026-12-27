@@ -1,4 +1,4 @@
-"""The Agent panel of the Dispatch page (dispatch/ui.html): the text box under the conversation (POST /v1/agents/prompt,
+"""The service's routes behind the Agent page on the Mac (relayed by the notes viewer): the text box under the conversation (POST /v1/agents/prompt,
 Service.desk_prompt: tagged with the Mac's first endpoint, only where that endpoint may use an agent), the workers
 dispatch work started for an agent (GET /v1/workers, /v1/workers/{id}: their sessions' transcripts as messages; POST
 /v1/workers/{id}/tell, a follow-up; POST /v1/workers/{id}/dismiss; the workers event, Service.check_workers), a sub-agent's own transcript (GET /v1/subagents/{id}/messages), and what a new event

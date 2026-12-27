@@ -7,9 +7,9 @@ prompts name the app rather than `python`:
 
 | Process | LaunchAgent | What it does |
 | --- | --- | --- |
-| Service (`Dispatch --service`) | `local.dispatch` | Speech models, TTS, voice input, the HTTP API and the web UI on 127.0.0.1:8881 |
-| UI (`Dispatch`) | `local.dispatch-ui` | Menu bar item, HUD and the web UI window. Loads no models; it only polls the service |
-| Notes viewer (`python -m dispatch.notes_viewer`) | `local.dispatch-notes` | Phone web app on port 8890. Its own process, run from `.venv`, not in the bundle |
+| Service (`Dispatch --service`) | `local.dispatch` | Speech models, TTS, voice input and the HTTP API on 127.0.0.1:8881 (and the HUD's page) |
+| UI (`Dispatch`) | `local.dispatch-ui` | Menu bar item, HUD and the window, which shows the notes viewer. Loads no models; it only polls the service |
+| Notes viewer (`python -m dispatch.notes_viewer`) | `local.dispatch-notes` | The app's pages, for the phone and for the Mac's window, on port 8890. Its own process, run from `.venv`, not in the bundle |
 | Watchdog (`python -m dispatch.watchdog`) | `local.dispatch-watchdog` | Keeps the three jobs above running and answering, and restarts one that hangs. Its own process, so it works while the service is hung. See the README |
 
 - **Restarts**: both app jobs start at login and restart after a crash (`KeepAlive` with `SuccessfulExit=false`). The
@@ -17,7 +17,8 @@ prompts name the app rather than `python`:
   stay quit until the next login.
 - **Why two processes**: speech recognition held the GIL and froze the menu bar and HUD. The UI polls `/status`
   once a second from a worker thread, and counts the service as down only after 3 failed polls in a row.
-- **Windows**: the web UI is a WKWebView window opened from the menu bar. A second launch (from Finder, say) shows the
+- **Windows**: a WKWebView window opened from the menu bar, on the notes viewer (`http://127.0.0.1:8890/?token=`, the token read
+  from `notes-viewer.token`; the log leaves it out), which shows the Mac's tabs to a request from the Mac itself. A second launch (from Finder, say) shows the
   running window instead (single-instance lock `~/Library/Caches/com.ian.dispatch/ui.lock`, then SIGUSR1). The app
   has no Dock icon (`LSUIElement`).
 - **Build**: `app/build.sh` assembles `app/build/Dispatch.app`. A small C host (`app/launcher.c`) loads
@@ -140,7 +141,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the alignment and agreement, and the background checker |
 | `dispatch/voices.py` | `dispatch voices`: list, enroll and remove voices |
 | `dispatch/heard.py` | `dispatch heard`: a spoken prompt's two transcriptions side by side, and marking one ignored |
-| `dispatch/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
+| `dispatch/static/` | the HUD: `hud.html`/`hud.js`/`hud.css`, and `chat.js`/`chat.css` for its conversation (the app's pages are the notes viewer's) |
 | `dispatch/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
 | `dispatch/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
 | `dispatch/log.py` | the service log (rotated) and the recent lines for the UI |

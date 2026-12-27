@@ -1,7 +1,7 @@
-"""The HUD's state (dispatch/static/chat.js hudUpdate, hudThinking, hudLinger; following the session the Agent tab
-follows), the time order of schedule cards among messages (merge), what a worker's and a sub-agent's cards say and
-which of them the HUD shows (workerFacts, subagentFacts, hudEntries), which take the dismiss X, and the transcript viewer the Agent tab opens
-from them (agentViewer), run in node. Skipped when node isn't installed. Nothing is drawn.
+"""The HUD's state (dispatch/static/chat.js hudUpdate, hudThinking, hudLinger; following the session the Agent page
+follows), the time order of schedule cards among messages (merge), and what a worker's and a sub-agent's cards say and
+which of them the HUD shows (workerFacts, subagentFacts, hudEntries), run in node. Skipped when node isn't installed.
+Nothing is drawn. The Agent page's own view is the notes viewer's (static/agent.js, test_agent_js.py).
 
 Run with `make test`.
 """
@@ -56,13 +56,6 @@ const entries = {
   done: ids(chat.hudEntries({ ...sent, busy: false, picked: true }, runs, ws)),
   listening: ids(chat.hudEntries({ ...sent, state: 'listening' }, runs, ws)),
   panel: ids(chat.agentEntries(runs, ws))
-}
-// who the text box sends to
-const say = {
-  agent: chat.sayTarget(null),
-  worker: chat.sayTarget(chat.entryView('worker', { ...worker, id: 'w 1', status: 'idle' }, '/Users/me/notes')),
-  closed: chat.sayTarget(chat.entryView('worker', { ...worker, status: 'closed' }, '/Users/me/notes')),
-  subagent: chat.sayTarget(chat.entryView('subagent', { id: 't1', description: 'Find it' }, '/Users/me/notes'))
 }
 // worker reports as the supervisor pastes them (work.report_text), and prompts that aren't
 const TAIL = ' (Task: Count the errors. Full result: dispatch work show 1226-1219-7295)'
@@ -126,35 +119,8 @@ drawn.tools = {
   keys: [chat.drawnKey(toolMsgs), chat.drawnKey(filled)]
 }
 delete global.document
-// the viewer: open, a fetch, close; and one opened then closed before its answer
-const views = []
-const asked = []
-const viewer = chat.agentViewer(async path => { asked.push(path); return { status: 'done', messages: [{ role: 'user', text: 'x' }] } },
-  () => views.push(viewer.view && { kind: viewer.view.kind, status: viewer.view.status, loaded: !!viewer.view.data, key: viewer.key() }))
-;(async () => {
-  await viewer.open(chat.entryView('worker', worker, '/Users/me/notes'))
-  viewer.close()
-  const p = viewer.open(chat.entryView('subagent', { id: 't 1', description: 'Find it', status: 'running' }, '/Users/me/notes'))
-  viewer.close()
-  await p
-  // a worker dismissed: from this page (dismissed(id)), or elsewhere (its answer says dismissed)
-  const gone = []
-  let answer = { status: 'idle', messages: [] }
-  const shown = chat.agentViewer(async () => answer, () => {})
-  await shown.open(chat.entryView('worker', worker, '/Users/me/notes'))
-  shown.dismissed('another')
-  gone.push(!!shown.view)
-  shown.dismissed('w1')
-  gone.push(!!shown.view)
-  await shown.open(chat.entryView('worker', worker, '/Users/me/notes'))
-  answer = { status: 'closed', dismissed: true, messages: [] }
-  await shown.refresh()
-  gone.push(!!shown.view)
-  await shown.open(chat.entryView('worker', worker, '/Users/me/notes')) // already dismissed: opened from its report
-  gone.push(!!shown.view)
-  console.log(JSON.stringify({ out, merged: merged.map(x => x.card ? 'card:' + x.card.event : x.text), facts, entries,
-    views, asked, say, gone, dismissPath: chat.dismissPath('w 1'), reports, drawn }))
-})()
+console.log(JSON.stringify({ out, merged: merged.map(x => x.card ? 'card:' + x.card.event : x.text), facts, entries,
+  reports, drawn }))
 """
 
 DIR = "/Users/ian/notes"
@@ -271,7 +237,7 @@ class HudStateTest(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node isn't installed")
 class AgentListTest(unittest.TestCase):
-    """Workers and sub-agents as the Agent tab and the HUD draw them, and the transcript viewer (the same script)."""
+    """Workers and sub-agents as the HUD draws them (the same script)."""
 
     @classmethod
     def setUpClass(cls):
@@ -299,26 +265,11 @@ class AgentListTest(unittest.TestCase):
         self.assertEqual(f["doing"], "Bash grep -c ERROR log")
         self.assertEqual(self.got["facts"]["cancelled"]["dot"], "bad")
 
-    def test_the_text_box_sends_to_the_agent_or_the_open_worker(self):
-        say = self.got["say"]
-        self.assertEqual(say["agent"]["to"], "agent")
-        self.assertEqual((say["worker"]["to"], say["worker"]["path"], say["worker"]["label"]),
-                         ("worker", "/v1/workers/w%201/tell", "To the worker:"))
-        self.assertIn("Follow-up to worker “Count the errors”", say["worker"]["placeholder"])
-        self.assertIsNone(say["closed"]["to"])
-        self.assertIn("is closed", say["closed"]["placeholder"])
-        self.assertIsNone(say["subagent"]["to"])
-
     def test_only_a_worker_that_is_no_longer_working_takes_the_x(self):
         f = self.got["facts"]
         self.assertEqual({k: f[k]["dismissable"] for k in f}, {
             "running": False, "starting": False, "done": True, "failed": True, "untitled": False, "idle": True,
             "cancelled": True, "closed": True, "subagent": False})
-        self.assertEqual(self.got["dismissPath"], "/v1/workers/w%201/dismiss")
-
-    def test_a_dismissed_workers_transcript_gives_way_to_the_conversation(self):
-        # another's: stays; its own: closed; elsewhere: closed; one already dismissed (from its report): stays
-        self.assertEqual(self.got["gone"], [True, False, False, True])
 
     def test_a_worker_report_is_recognised(self):
         r = self.got["reports"]
@@ -410,16 +361,6 @@ class AgentListTest(unittest.TestCase):
         self.assertEqual(e["done"], ["worker:run", "worker:new"])
         self.assertEqual(e["listening"], [])
         self.assertEqual(e["panel"], ["subagent:s1", "subagent:s2", "worker:run", "worker:new", "worker:old"])
-
-    def test_the_viewer_opens_fetches_and_closes(self):
-        v = self.got["views"]
-        self.assertEqual(v[0], {"kind": "worker", "status": "running", "loaded": False,
-                                "key": "view:worker:w1:0:0:running:loading:"})
-        self.assertEqual(v[1]["status"], "done")
-        self.assertTrue(v[1]["loaded"])
-        self.assertIsNone(v[2])  # closed
-        self.assertEqual([x and x["kind"] for x in v[3:]], ["subagent", None])  # the late answer draws nothing
-        self.assertEqual(self.got["asked"], ["/v1/workers/w1", "/v1/subagents/t%201/messages?directory=%2FUsers%2Fme%2Fnotes"])
 
 
 if __name__ == "__main__":

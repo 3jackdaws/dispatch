@@ -72,7 +72,7 @@ function render (listsOnly = false) {
     .map(x => x === own ? (hud.text || hud.partial ? prompt() : null) : x.card ? chat.scheduleCard(x.card) : chat.message(x))
     .filter(Boolean)
   const of = lists => (Object.entries(lists).find(([d]) => chat.sameDir(d, hud.dir)) || [])[1] || []
-  items.push(...chat.entryItems(chat.hudEntries(hud, of(subagents), of(workers)), hud.dir)) // no clicks on the HUD
+  items.push(...chat.entryItems(chat.hudEntries(hud, of(subagents), of(workers)))) // no clicks on the HUD
   if (thinking) items.push(chat.thinking())
   if (hud.state === 'failed') items.push(Object.assign(document.createElement('li'), { className: 'error', textContent: hud.message }))
   $('#log').replaceChildren(...items)

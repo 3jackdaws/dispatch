@@ -399,8 +399,7 @@ def phone(browser):
         base = f"http://127.0.0.1:{NOTES_PORT}/?token=mock-token-for-screenshots"
         page.goto(base)
         page.wait_for_timeout(800)
-        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"), ("voice", "#/voice"),
-                 ("menu", "#/files/"), ("status", "#/status")]
+        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"), ("voice", "#/voice"), ("menu", "#/files/")]
         if scheme == "dark":
             views = [("agent", "#/agent")]
         for name, hash_ in views:

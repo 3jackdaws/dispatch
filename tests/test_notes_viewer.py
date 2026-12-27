@@ -1214,6 +1214,13 @@ class Desk(_Relay):
             with self.subTest(call=f"{method} {path}"):
                 self.assertTrue(desk.allowed(method, path))
 
+    def test_the_agent_pages_dismiss_is_listed(self):
+        """app.js's one call of its own (the X on a finished worker's card, on the Mac) is one desk.py relays."""
+        source = (server.STATIC / "app.js").read_text()
+        calls = re.findall(r"fetch\(`/api/desk(/[^`?]*)`, \{ method: '(\w+)'", source)
+        self.assertEqual([(re.sub(r"\$\{[^}]*\}", "x", p), m) for p, m in calls], [("/v1/workers/x/dismiss", "POST")])
+        self.assertTrue(desk.allowed("POST", "/v1/workers/x/dismiss"))
+
     def test_the_desk_sections_are_in_the_page(self):
         _, page = self.call("/", method="GET", headers={"Cookie": f"nv_auth={self.token}"})
         for name in (b"/static/desk.js", b"/static/desk.css", b"/static/vendor/qrcode.js", b'href="#/status"'):

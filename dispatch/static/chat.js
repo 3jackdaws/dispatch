@@ -1,4 +1,4 @@
-// Agent conversations for the web UI's Agent panel and the HUD:
+// The HUD's agent conversation (hud.html, hud.js):
 // Claude's Markdown as elements, the chat bubbles (chat.css), and the HUD's state from the service's events.
 // Loads in a page (window.chat) or in node for the tests (module.exports).
 (function (exports) {
@@ -524,52 +524,16 @@
     }
   }
 
-  // Who the Agent tab's text box sends to: the agent shown, or the worker whose transcript is open (a follow-up, POST
-  // path); with a sub-agent's or an ended worker's open, nobody. {to: 'agent' | 'worker' | null, label, placeholder, path}
-  function sayTarget (view) {
-    if (!view) return { to: 'agent', label: '', placeholder: 'Type to this agent, then Enter' }
-    if (view.kind !== 'worker') return { to: null, label: '', placeholder: 'Back to the conversation to type to the agent' }
-    if (view.status === 'closed' || view.status === 'failed') {
-      return { to: null, label: '', placeholder: `Worker “${view.label}” is ${view.status}: it takes no follow-ups` }
-    }
-    return {
-      to: 'worker',
-      label: 'To the worker:',
-      placeholder: `Follow-up to worker “${view.label}”, then Enter`,
-      path: `/v1/workers/${encodeURIComponent(view.id)}/tell`
-    }
-  }
-
-  // A card from its facts; open (optional) makes it a button that opens the transcript, and dismiss (optional) gives a
-  // dismissable one an X at its top right
-  function entryCard (f, open, dismiss) {
-    const x = dismiss && f.dismissable && el('button', {
-      type: 'button', className: 'dismiss', title: 'Dismiss: take it off the list', ariaLabel: `Dismiss ${f.title}`,
-      onclick: e => { e.stopPropagation(); dismiss() },
-      onkeydown: e => e.stopPropagation() // Enter on the X isn't Enter on the card
-    }, '×')
-    const li = el('li', { className: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? '' : ' finished'}`, title: f.tip },
+  // A card from its facts (the HUD's: it takes no clicks)
+  function entryCard (f) {
+    return el('li', { className: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? '' : ' finished'}`, title: f.tip },
       el('div', { className: 'top' }, el('span', { className: 'dot ' + f.dot }), el('span', { className: 'title' }, f.title),
-        ...(f.kind === 'worker' ? [el('span', { className: 'tag' }, 'worker')] : []), ...(x ? [x] : [])),
+        ...(f.kind === 'worker' ? [el('span', { className: 'tag' }, 'worker')] : [])),
       el('div', { className: 'meta' }, f.meta),
       el('div', { className: 'doing' }, f.doing))
-    if (open) {
-      li.classList.add('clickable')
-      li.tabIndex = 0
-      li.onclick = open
-      li.onkeydown = e => { if (e.key === 'Enter') open() }
-    }
-    return li
   }
-  const subagent = s => entryCard(subagentFacts(s))
-  const worker = w => entryCard(workerFacts(w))
 
-  // The transcript one opens (agentViewer): {kind, id, directory, label, status}
-  const entryView = (kind, x, directory) => kind === 'worker'
-    ? { kind, id: x.id, directory, label: workerFacts(x).title, status: x.status }
-    : { kind, id: x.id, directory, label: x.description || '(no description)', status: x.status }
-
-  // The Agent tab's list: the sub-agents (in the session's order) then the workers, as {kind, entry}
+  // The sub-agents (in the session's order) then the workers, as {kind, entry}
   const agentEntries = (runs = [], workers = []) =>
     [...runs.map(entry => ({ kind: 'subagent', entry })), ...workers.map(entry => ({ kind: 'worker', entry }))]
 
@@ -582,71 +546,14 @@
       workers.filter(w => w.status === 'running' || w.ended >= since))
   }
 
-  // The list items for entries; opts.open(view) makes each open its transcript, and opts.dismiss(worker) gives the
-  // finished workers an X (the Agent tab: the HUD takes no clicks)
-  const entryItems = (entries, directory, opts = {}) => entries.map(({ kind, entry }) =>
-    entryCard(kind === 'worker' ? workerFacts(entry) : subagentFacts(entry),
-      opts.open && (() => opts.open(entryView(kind, entry, directory))),
-      kind === 'worker' && opts.dismiss && (() => opts.dismiss(entry))))
-
-  const dismissPath = id => `/v1/workers/${encodeURIComponent(id)}/dismiss`
-
-  // -- a sub-agent's or worker's transcript, shown in place of the agent's conversation with a back button
-  // (the Agent tab). get(path) fetches JSON; changed() is called whenever there is something new to draw.
-
-  const viewPath = v => v.kind === 'worker' ? `/v1/workers/${encodeURIComponent(v.id)}`
-    : `/v1/subagents/${encodeURIComponent(v.id)}/messages?directory=${encodeURIComponent(v.directory)}`
-
-  function agentViewer (get, changed) {
-    const self = {
-      view: null, // the transcript shown: entryView's, with data (the last answer) and status as it is now
-      opened: new Set(), // its tool runs and Bash calls that are open (conversation's opts.opened)
-      open (v) {
-        self.view = { ...v, data: null }
-        changed()
-        return self.refresh()
-      },
-      close () {
-        self.view = null
-        changed()
-      },
-      dismissed (id) { // a worker was dismissed: back to the agent's conversation if its transcript is the one open
-        if (self.view && self.view.kind === 'worker' && self.view.id === id) self.close()
-      },
-      async refresh () { // again while it's open: a running one grows
-        const v = self.view
-        if (!v) return
-        let data
-        try { data = await get(viewPath(v)) } catch (e) { data = { error: e.message } }
-        if (self.view !== v) return // closed or another opened meanwhile
-        // dismissed elsewhere while open (dispatch work dismiss, another page); one already dismissed (opened from its
-        // report in the conversation) stays
-        if (data.dismissed && v.data && !v.data.dismissed) return self.close()
-        if (data.status) v.status = data.status
-        if (data.screen) v.screen = data.screen
-        v.data = data
-        changed()
-      },
-      key () { // what's drawn: unchanged, nothing need be
-        const v = self.view, d = (v && v.data) || {}
-        return v && `view:${v.kind}:${v.id}:${drawnKey(d.messages || [])}:${v.status || ''}:${v.data ? '' : 'loading'}:${d.error || ''}`
-      },
-      items () { // the head line and the messages as list items (conversation's)
-        const v = self.view, d = v.data || {}, msgs = d.messages || []
-        const body = !v.data ? [el('li', { className: 'empty' }, 'Loading…')]
-          : d.error ? [el('li', { className: 'empty' }, d.error)]
-            : msgs.length ? conversation(msgs, [], { opened: self.opened }) : [el('li', { className: 'empty' }, 'Nothing yet.')]
-        return [el('li', { className: 'viewhead' }, `${v.kind === 'worker' ? 'Worker' : 'Sub-agent'}: ${v.label}${v.status ? ' · ' + v.status : ''}`), ...body]
-      }
-    }
-    return self
-  }
+  // The list items for entries
+  const entryItems = entries => entries.map(({ kind, entry }) =>
+    entryCard(kind === 'worker' ? workerFacts(entry) : subagentFacts(entry)))
 
   Object.assign(exports, {
     markdown, hudUpdate, hudThinking, hudLinger, item, toolCall, toolRun, withOutputs, drawnKey, workerReport, reportCard, message, thinking, merge, conversation,
     promptFrom, promptTags, withFrom, fromCaption,
-    scheduleCard, tick, subagent, worker, subagentFacts, workerFacts, sayTarget, entryView, agentEntries, hudEntries,
-    entryItems, viewPath, dismissPath, agentViewer,
+    scheduleCard, tick, subagentFacts, workerFacts, agentEntries, hudEntries, entryItems,
     elapsed, sameDir, left
   })
 })(typeof module !== 'undefined' ? module.exports : (window.chat = {}))

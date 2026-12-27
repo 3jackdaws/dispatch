@@ -10,7 +10,7 @@ It also speaks replies (Kokoro TTS), runs several microphone and speaker pairs a
 phone app for reading notes and talking to it. Everything runs locally: speech-to-text is NVIDIA Canary-Qwen 2.5B on
 MLX.
 
-![Agent tab](docs/screenshots/web-agent.png)
+![The Agent page on the Mac](docs/screenshots/mac-agent.png)
 
 More screenshots are [below](#screenshots).
 
@@ -70,27 +70,34 @@ one `wake race` line for each decision, with the levels and the winner. The firs
 the 1.5 s are up, the answering room's typing waits (it catches up after), and a submit said within them waits too. A
 phone's wake or talk button is never part of this.
 
-While you talk to an agent, the **HUD** at the top right shows the conversation as the web UI's Agent tab does (the
-same messages, tool calls, Markdown, sub-agent and worker cards, drawn by the same `static/chat.js`, from the same
-events and the same session), plus schedule cards. Below the conversation it shows the sub-agents running while Claude
+While you talk to an agent, the **HUD** at the top right shows the conversation as the Agent page does (the same
+messages, tool calls, Markdown, sub-agent and worker cards, drawn by `static/chat.js`, from the service's events and
+the same session), plus schedule cards. Below the conversation it shows the sub-agents running while Claude
 works, and the agent's [workers](#worker-agents-long-tasks-in-the-background) that are running or finished since the
 prompt. It shows "working…" until Claude's turn ends in the session's transcript, including prompts Claude Code queued
-while it was busy. Its Done button hides it. It takes no other clicks, so a transcript opens only in the Agent tab.
+while it was busy. Its Done button hides it. It takes no other clicks, so a transcript opens only on the Agent page.
 
 ### Menu bar
 
 🎙 listening · 🔊 speaking · 💤 idle · ⏳ loading · 🔇 voice input off or mic muted · ⚠️ a device is missing ·
 ⭕ the service is not running.
 
-The menu switches the first endpoint's devices, mutes the mic, stops speech, opens the web UI and quits. Quit stays quit until the next
+The menu switches the first endpoint's devices, mutes the mic, stops speech, opens the app's window and quits. Quit stays quit until the next
 login.
 
-### Web UI
+### The app on the Mac
 
-http://127.0.0.1:8881/, also opened from the menu bar.
+Dispatch.app's window (opened from the menu bar) is the [notes viewer](#phone-app-notes-viewer), the same app as on
+the phone, at http://127.0.0.1:8890/ with its token (the window reads `notes-viewer.token`; http://127.0.0.1:8881/
+sends this Mac's browser there too). A window 1000 px wide or more docks the menu as a sidebar and puts the Sub-agents
+panel beside the conversation. On the Mac itself it has more than on the phone: a picker of every agent on the Agent
+page, and an **On this Mac** part of the menu with the service's own tabs. These are only for a request from the Mac
+itself, never through the tunnel even with the token (see
+[notes-viewer-security.md](docs/notes-viewer-security.md#from-the-mac-itself)).
 
-- **Agent**: the Claude Code session that voice prompts go to, and its sub-agents and workers (below). A text box under
-  the conversation types to it as if said on the Mac's first endpoint (Office). Under each prompt Dispatch sent, a
+- **Agent**: the Claude Code session that voice prompts go to (the notes agent, or any agent from the picker), and its
+  sub-agents and workers (below). A text box under the conversation types to it as if said on the Mac's first
+  endpoint (Office). Under each prompt Dispatch sent, a
   small caption says where from and how far Parakeet agreed, such as `Office · 96% agree` (`unchecked`: not checked in
   time; nothing: typed at the keyboard). Tapping a sub-agent or a worker
   shows its transcript in its place, live while it runs, with a back button; the box is off then for a sub-agent, and
@@ -100,8 +107,8 @@ http://127.0.0.1:8881/, also opened from the menu bar.
   `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them. A prompt
   its agent dropped as not really said is marked "agent ignored it" (see [What was heard](#what-was-heard)).
 - **Voice input**, **Audio**: settings, devices, endpoints, the mic test.
-- **Activity**: the schedule (timers, alarms, scheduled requests) with cancel buttons, then recent events, the watchdog
-  (below) and the log, folded away until opened (each remembers its state in that browser).
+- **Activity**: recent events, the watchdog (below) and the log, each folding away (remembered in that browser). The
+  schedule is the **Schedule** page.
 - **Status**: every part of Dispatch and what it depends on (launch agents, the watchdog, models, devices, the notes
   viewer, Home Assistant), each ok, warn or down, with Restart buttons.
 
@@ -138,12 +145,12 @@ endpoint's speaker, and a later request runs as if it was said there, with its r
   `dispatch schedule list [--done]`, `dispatch schedule cancel <id|label|all>`. It takes explicit times; the agent calling
   it turns "in half an hour" into `30m`.
 - **API**: `GET /v1/schedule` (entries, done, and the latest `events`), `POST /v1/schedule`
-  (`{"in"|"at"|"every", "endpoint", "label", "prompt", "target"}`), `DELETE /v1/schedule/{id|label|all}`. The web UI's
-  Activity tab and the phone app's Schedule section list entries with cancel buttons.
+  (`{"in"|"at"|"every", "endpoint", "label", "prompt", "target"}`), `DELETE /v1/schedule/{id|label|all}`. The app's
+  Schedule page lists entries with cancel buttons.
 - **Cards**: whatever sets or cancels an entry (voice, CLI, house agent, API, phone), the service publishes a
   `schedule` event: `set`, `cancelled`, `rang` (a timer or alarm), `ran` (an action; with the agent's `directory`),
-  `refused` or `missed`. The HUD and the Agent tab show each as a card among the messages (icon, kind, label, endpoint,
-  countdown, recurrence, state; Cancel in the web UI), and the Activity tab lists the entries as the same cards. A
+  `refused` or `missed`. The HUD shows each as a card among the messages (icon, kind, label, endpoint, countdown,
+  recurrence, state). A
   request that ran for an agent opens the HUD on that agent so its reply shows.
 - **Persistence**: `~/.config/dispatch/schedule.json` holds absolute due times (UTC epoch), written atomically. After
   a restart an overdue one-off still fires, saying how late it is; a missed repeating entry runs once if it is less
@@ -266,7 +273,7 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
   system prompt in place of the agent's speaking ones. The task is pasted in as the first prompt. Its transcript is a
   normal Claude Code session under `~/.claude/projects`, recorded in `meta.json` (`session`, `transcript`). The agent
   session's own transcript reader leaves workers' sessions out, so a worker in `~/notes` never takes over the notes
-  agent in the HUD, the Agent tab or the phone app (which lists it, tagged `worker`).
+  agent in the HUD, the Agent page or the phone app (which lists it, tagged `worker`).
 - **Folder trust**: in a folder Claude Code hasn't been told to trust, the worker fails at once and says so (and
   reports it): run `claude` there once and trust it, then start the worker again.
 - **Turns and reports**: the supervisor follows the transcript. When a turn ends and the transcript then stays quiet
@@ -286,20 +293,20 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
   Escape; it can still be told more), `closed` (its session has ended: `close`, `--close-after` idle, or Claude Code
   quit). A worker whose supervisor is gone (after a restart of the Mac, say) shows as failed if it was running, and as
   closed otherwise.
-- **Dismissing**: `dispatch work dismiss <id|label>` (or `--all-finished`), or the X on its card in the Agent tab,
+- **Dismissing**: `dispatch work dismiss <id|label>` (or `--all-finished`), or the X on its card on the Agent page,
   takes a worker that isn't running (`idle`, `failed`, `cancelled`, `closed`) off the lists: `list` (unless `--all`),
-  the Agent tab and the HUD. Its session is closed first if it's still up, as `close` does. A running worker is never
+  the Agent page and the HUD. Its session is closed first if it's still up, as `close` does. A running worker is never
   dismissed (cancel it first). Its folder stays, marked `dismissed` in `meta.json`, so `show` still has it.
 - **Rules for the worker**: it is told nobody is watching, never to speak (only the agent that started it does), not
   to ask questions, and to end each turn with a short summary.
 - **State**: `~/.local/state/dispatch/workers/<id>/` (meta.json, supervisor.log); the rest is the session's transcript.
 - **Limits**: there is no time limit on a turn. A report is typed into the reporting session like a voice prompt, so if
   that session is at a trust prompt the report is not sent (`show` says so).
-- **In the web UI and the HUD**: the workers that report to an agent's folder are drawn like its sub-agents (dashed and
+- **On the Agent page and the HUD**: the workers that report to an agent's folder are drawn like its sub-agents (dashed and
   tagged `worker`): the title, the label, status and age, follow-ups, and what it did last (its latest tool call, such
   as `Bash <command>` or `Read <file>`, or text, from its transcript), live while it runs. The service looks every 2 s
   and sends a `workers` event when something changed; a page opened later gets every agent's sub-agents and workers
-  when it connects. In the Agent tab, tapping one shows its session's transcript with the agent's own renderer
+  when it connects. In the Agent page, tapping one shows its session's transcript with the agent's own renderer
   (`GET /v1/workers/<id>`), and while it's open the text box under it is labelled "To the worker:" and sends a
   follow-up (`POST /v1/workers/<id>/tell`) instead of a prompt to the agent; back returns to the agent. A worker that
   isn't running has a small X at its card's top right (faint until hovered) that dismisses it (`POST
@@ -308,11 +315,11 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
   the cards (no X).
 - **Reports in the conversation**: a worker's report, a prompt in the agent's session, isn't drawn as a speech bubble
   but as a compact card, collapsed to one line: the `worker` tag, the title, the status (`done`, `failed` or
-  `follow-up`) and the start of the result. Clicking it shows the whole report; in the Agent tab, clicking the title
+  `follow-up`) and the start of the result. Clicking it shows the whole report; on the Agent page, clicking the title
   opens that worker's transcript as its card in the list does (a dismissed worker's too). The agent's reply after it
   is drawn as usual. The HUD shows the card collapsed. The phone notes viewer draws the same card, and its title opens
   the worker's transcript there (`#/agent/worker/<id>`), as its card in the Sub-agents panel does.
-- The CLI needs no service restart: `bin/dispatch` runs `dispatch/work.py` from the repo. The web UI's routes are in
+- The CLI needs no service restart: `bin/dispatch` runs `dispatch/work.py` from the repo. The service's routes are in
   `dispatch/web.py` and need a service restart to appear (`make restart`, not done here).
 
 ## Phone app (notes viewer)
@@ -327,11 +334,11 @@ Dispatch.
 - **Files**: the notes folder, newest first. A markdown note is listed by its title (its front matter's `title:`, else
   its first `#` heading) with its file name under it, and its page has the title in the top bar and the file's path
   above the note; a note without a title shows its file name.
-- **Agent** is the phone's version of the web UI's Agent tab: the notes agent's current session only, the one Dispatch
+- **Agent**, on the phone: the notes agent's current session only, the one Dispatch
   has it in now (`GET /api/agent`), with a pill in the top bar (`no session yet`, `working…` or `waiting`). There is no
   list of past sessions and no way to open one: the server has no route for it. When the agent moves to a new session,
   the page follows it. Under the conversation, docked above the text box, is the **Sub-agents** panel: its head says how
-  many run (`2 running`, `none running`), and a tap opens the cards, as the web UI's: the session's sub-agents, then the
+  many run (`2 running`, `none running`), and a tap opens the cards: the session's sub-agents, then the
   `dispatch work` workers reporting to the notes agent (dashed border, `worker` tag), each with a dot for its state,
   its title, age and what it is doing; finished ones are faded. A sub-agent's card opens its report in place; a
   worker's opens its transcript in place of the conversation (`#/agent/worker/<id>`, live), headed `Worker: <title> ·
@@ -396,7 +403,7 @@ which launchd cannot see. `make watchdog-uninstall` stops it and `make watchdog-
 
 ## Config
 
-`~/.config/dispatch/config.json`. Change settings in the web UI. The service rewrites the file, so edit it by hand
+`~/.config/dispatch/config.json`. Change settings in the app's Voice input and Audio pages (on the Mac). The service rewrites the file, so edit it by hand
 only while the service is stopped.
 
 ```json
@@ -457,13 +464,15 @@ Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (
 
 Made with mock data.
 
+On the Mac (Dispatch.app's window):
+
 | Transcripts | Voice input |
 | --- | --- |
-| ![Transcripts tab](docs/screenshots/web-transcripts.png) | ![Voice input tab](docs/screenshots/web-voice.png) |
+| ![Transcripts](docs/screenshots/mac-transcripts.png) | ![Voice input](docs/screenshots/mac-voice-input.png) |
 
-| Audio | Status |
+| Audio | Status (dark) |
 | --- | --- |
-| ![Audio tab](docs/screenshots/web-audio.png) | ![Status tab](docs/screenshots/web-status.png) |
+| ![Audio](docs/screenshots/mac-audio.png) | ![Status, dark](docs/screenshots/mac-status-dark.png) |
 
 Phone app:
 

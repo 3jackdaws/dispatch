@@ -29,7 +29,8 @@ cp -cR "$BASE/lib/python3.12/." "$STAGE/Contents/lib/python3.12/"
 rm -rf "$STAGE/Contents/lib/python3.12/site-packages"
 cp -cR "$ROOT/.venv/lib/python3.12/site-packages" "$STAGE/Contents/lib/python3.12/site-packages"
 
-# 3. the app's code: the service, the menu bar item, the web UI (ui.html, static/) and the entry script
+# 3. the app's code: the service, the menu bar item, the HUD (static/) and the entry script (the window shows the
+#    notes viewer, which runs from the repo)
 rsync -a --exclude __pycache__ --exclude notes_viewer "$ROOT/dispatch" "$STAGE/Contents/Resources/dispatch/"
 cp "$ROOT/menubar.py" "$ROOT/app/entry.py" "$STAGE/Contents/Resources/dispatch/"
 "$PY" -m compileall -q "$STAGE/Contents/Resources/dispatch" >/dev/null || true

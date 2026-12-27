@@ -123,7 +123,7 @@
       backBtn.hidden = true;
       backBtn.onclick = null;
     }
-    actionsEl.replaceChildren(...actions);
+    actionsEl.replaceChildren(...actions.filter(Boolean)); // an action may be null (the picker, off the Mac)
     for (const a of menu.querySelectorAll('a')) {
       a.classList.toggle('on', a.dataset.tab === tab);
       if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
@@ -741,7 +741,7 @@
             draw();
           }, report);
         }),
-        ...jobs.map((w) => AV.entryCard(AV.workerFacts(w), () => { location.hash = `#/agent/worker/${enc(w.id)}`; })),
+        ...jobs.map(workerCard),
       ];
       list.replaceChildren(...(cards.length ? cards
         : [h('li', { class: 'empty' }, 'None yet: the sub-agents Claude Code starts in this session show here, and the workers dispatch work starts for it.')]));
@@ -751,6 +751,24 @@
       node.classList.toggle('open', open);
       head.setAttribute('aria-expanded', String(open));
       try { localStorage.setItem(PANEL_OPEN, open ? '1' : '0'); } catch (_) { /* not remembered */ }
+    };
+    // A worker's card; on the Mac, one that is no longer working has an X that dismisses it (takes it off the list)
+    const workerCard = (w) => {
+      const f = AV.workerFacts(w);
+      const card = AV.entryCard(f, () => { location.hash = `#/agent/worker/${enc(w.id)}`; });
+      if (onMac && f.dismissable) {
+        card.querySelector('.top').append(h('button', {
+          type: 'button', class: 'dismiss', title: 'Dismiss: take it off the list', 'aria-label': `Dismiss ${f.title}`,
+          onkeydown: (e) => e.stopPropagation(), // Enter on the X isn't Enter on the card
+          onclick: async (e) => {
+            e.stopPropagation();
+            const res = await fetch(`/api/desk/v1/workers/${enc(w.id)}/dismiss`, { method: 'POST', headers: CONTROL_HEADERS, body: '{}' });
+            if (!res.ok) alert((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+            workers();
+          },
+        }, '×'));
+      }
+      return card;
     };
     const workers = async () => {
       if (document.hidden) return;
