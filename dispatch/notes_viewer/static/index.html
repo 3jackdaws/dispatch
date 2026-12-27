@@ -28,6 +28,12 @@
   <button id="back" class="icon-btn" aria-label="Back" hidden>&#8249;</button>
   <h1 id="title">Dispatch</h1>
   <div id="actions" class="actions"></div>
+  <!-- on a wide screen: search the notes folder (app.js), ⌘K to get here -->
+  <form class="search top-search" role="search">
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>
+    <input id="search-q" type="search" placeholder="Search" aria-label="Search notes" autocomplete="off" enterkeyhint="search">
+    <kbd>⌘K</kbd>
+  </form>
 </header>
 <main id="app" class="app" aria-live="polite">
   <p class="muted pad">Loading&hellip;</p>

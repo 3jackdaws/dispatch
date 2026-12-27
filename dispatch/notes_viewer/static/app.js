@@ -30,6 +30,7 @@
   const promptText = document.getElementById('prompt-text');
   const promptSend = document.getElementById('prompt-send');
   const promptNote = document.getElementById('prompt-note');
+  const topSearch = document.getElementById('search-q');
 
   const POLL_MS = 4000;
   const wide = matchMedia('(min-width: 1000px)'); // the menu is a sidebar, and a file opens beside its folder
@@ -41,7 +42,7 @@
   const FILE_ICON = { folder: 'folder', markdown: 'note', html: 'code', image: 'image', pdf: 'file', text: 'note', binary: 'file' };
   const KIND_LABEL = { folder: 'Folder', markdown: 'Markdown', html: 'HTML', image: 'Image', pdf: 'PDF', text: 'Text', binary: 'File' };
   const LAST_SECTION = 'nv.section'; // localStorage: the section the app opens on
-  const SECTION_HOME = { files: '#/files/', view: '#/files/', agent: '#/agent', house: '#/agent', workers: '#/agent', voice: '#/voice', schedule: '#/schedule' };
+  const SECTION_HOME = { files: '#/files/', view: '#/files/', search: '#/files/', agent: '#/agent', house: '#/agent', workers: '#/agent', voice: '#/voice', schedule: '#/schedule' };
   const DESK = window.deskView.SECTIONS; // the desktop's tabs, {section: title} (desk.js)
   for (const section of Object.keys(DESK)) SECTION_HOME[section] = `#/${section}`;
 
@@ -305,12 +306,60 @@
     });
     const data = await (await api(`/api/list?path=${enc(path)}`)).json();
     if (id !== renderId) return;
-    app.replaceChildren(h('div', { class: 'column' }, crumbs(path), folderList(data.entries)));
+    app.replaceChildren(h('div', { class: 'column' }, path || wide.matches ? null : searchBox(''), crumbs(path),
+      folderList(data.entries)));
     app.scrollTop = 0;
   }
 
+  // ---- search: a box in the top bar on a wide screen, at the top of the notes folder on a phone; what it finds is
+  // a list of rows as a folder's, each with the line it was found on (/api/search) --------------------------------
+  let searchShow = null; // draws what a query finds, while the search page is open
+  let searchTimer = null;
+
+  function searchFor(q) {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (searchShow) {
+        history.replaceState(null, '', `#/search/${enc(q)}`);
+        searchShow(q);
+      } else if (q.trim()) location.hash = `#/search/${enc(q)}`;
+    }, 200);
+  }
+
+  function searchBox(q) {
+    return h('form', { class: 'search', role: 'search', onsubmit: (ev) => ev.preventDefault() },
+      AV.icon('search'),
+      h('input', {
+        type: 'search', value: q, placeholder: 'Search notes', 'aria-label': 'Search notes', enterkeyhint: 'search',
+        oninput: (ev) => searchFor(ev.target.value),
+      }));
+  }
+
+  async function renderSearch(q, id) {
+    setChrome({ title: 'Search', back: '#/files/', tab: 'files' });
+    const results = h('div', { class: 'results' });
+    const box = wide.matches ? null : searchBox(q); // on a wide screen, the top bar's is the box
+    app.replaceChildren(h('div', { class: 'column' }, box, results));
+    if (box) box.querySelector('input').focus();
+    if (document.activeElement !== topSearch) topSearch.value = q;
+    let asked = 0;
+    searchShow = async (text) => {
+      const n = ++asked;
+      if (!text.trim()) {
+        results.replaceChildren(h('p', { class: 'muted small' }, 'Names, titles and what notes say.'));
+        return;
+      }
+      const data = await (await api(`/api/search?q=${enc(text)}`)).json();
+      if (id !== renderId || n !== asked) return;
+      results.replaceChildren(data.results.length
+        ? folderList(data.results, null, true)
+        : h('p', { class: 'muted small' }, `Nothing has “${text.trim()}”.`));
+    };
+    await searchShow(q);
+  }
+
   // a folder's entries as one well, a row each; the file open beside it (on a wide screen) is marked
-  function folderList(entries, open = null) {
+  function folderList(entries, open = null, found = false) {
     const rows = entries.map((e) => h('a', {
       class: `row${e.path === open ? ' on' : ''}`,
       href: e.type === 'dir' ? `#/files/${enc(e.path)}` : `#/view/${enc(e.path)}`,
@@ -321,8 +370,9 @@
         // a note by its title (its front matter's, or its first heading), its file name under it
         h('div', { class: 'name' }, e.title || e.name),
         h('div', { class: 'meta' },
-          [e.title ? e.name : KIND_LABEL[e.kind] || 'File', e.size != null ? fmtSize(e.size) : null, fmtWhen(e.mtime)]
-            .filter(Boolean).join(' · '))),
+          [found ? e.path : e.title ? e.name : KIND_LABEL[e.kind] || 'File', e.size != null ? fmtSize(e.size) : null,
+            fmtWhen(e.mtime)].filter(Boolean).join(' · ')),
+        e.match ? h('div', { class: 'found' }, e.match) : null), // a search's, or a link's, line
       h('span', { class: 'chev' }, '›')));
     return rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'muted' }, 'Nothing here yet.');
   }
@@ -1179,6 +1229,7 @@
     stopPolling();
     stopLive();
     window.deskView.stop();
+    searchShow = null;
     closeMenu();
     app.classList.remove('full');
     const { section } = parseHash();
@@ -1209,6 +1260,9 @@
         setChrome({ title: DESK[section], tab: section });
         if (!onMac) throw new Error('This is only on the Mac itself.');
         window.deskView.mount(section, app);
+      } else if (section === 'search') {
+        sessionMode(false, false);
+        await renderSearch(arg, id);
       } else if (section === 'view') {
         sessionMode(false, false);
         await renderFile(arg, id);
@@ -1258,6 +1312,16 @@
   sideFoot();
   setInterval(sideFoot, SIDE_POLL_MS);
   wide.addEventListener('change', sideFoot);
+
+  topSearch.addEventListener('input', () => searchFor(topSearch.value));
+  topSearch.form.addEventListener('submit', (ev) => { ev.preventDefault(); searchFor(topSearch.value); });
+  document.addEventListener('keydown', (ev) => { // ⌘K (Ctrl+K): the search box, on a wide screen
+    if (ev.key.toLowerCase() === 'k' && (ev.metaKey || ev.ctrlKey) && wide.matches) {
+      ev.preventDefault();
+      topSearch.focus();
+      topSearch.select();
+    } else if (ev.key === 'Escape' && document.activeElement === topSearch) topSearch.blur();
+  });
 
   window.addEventListener('hashchange', route);
   wide.addEventListener('change', () => { if (location.hash.startsWith('#/view/')) route(); }); // beside its folder, or not
