@@ -1,5 +1,6 @@
-/* The Agent view: an agent's conversation, its tool calls folded into runs (a Bash call opens to its command and output),
- * a worker's report as a card, and the Sub-agents panel's cards (the session's sub-agents and the dispatch work workers).
+/* The Agent view: an agent's conversation, its tool calls as steps with a tile each (a long run folded, a Bash call opens
+ * to its command and output), a worker's report as a card, and the Sub-agents panel's cards (the session's sub-agents
+ * and the dispatch work workers).
  * One view for the phone and the Mac (app.js draws it, from /api/agent and /api/voice/workers), and the facts the HUD's
  * cards say (hud.js). Loads in a page (window.agentView) or in node for the tests (module.exports): the facts and the
  * grouping need no DOM.
@@ -123,27 +124,76 @@
   // ---- drawn -------------------------------------------------------------------------------------------------
   // opened: the keys of the tool runs and Bash calls that are open, so a redraw (the transcript is polled) keeps them
 
+  // The line icons (24-unit paths, drawn with the stroke): a tool's, a card's, a turn's source
+  const ICONS = {
+    bash: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+    read: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+    agent: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-11.5 7"/>',
+    web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+    worker: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+    mic: '<path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    tool: '<circle cx="12" cy="12" r="3"/>',
+    check: '<path d="m5 12 5 5 9-10"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+    right: '<path d="m9 6 6 6-6 6"/>',
+  };
+  const TOOL_ICON = { Bash: 'bash', Read: 'read', Grep: 'search', Glob: 'search', ToolSearch: 'search', Edit: 'edit',
+    Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Agent: 'agent', Task: 'agent', WebFetch: 'web', WebSearch: 'web' };
+  const icon = (name) => h('span', { class: 'ico', 'aria-hidden': 'true',
+    html: `<svg class="i" viewBox="0 0 24 24">${ICONS[name] || ICONS.tool}</svg>` });
+  const tile = (name, busy) => h('span', { class: 'tile' }, busy ? h('span', { class: 'spin' }) : icon(name));
+
+  // "Bash ls -la" -> {tool: "Bash", arg: "ls -la"}
+  const toolParts = (text) => {
+    const m = /^(\S+)\s*([\s\S]*)$/.exec(String(text || ''));
+    return m ? { tool: m[1], arg: m[2] } : { tool: 'tool', arg: '' };
+  };
+  const what = (t) => {
+    const { tool, arg } = toolParts(t.text);
+    return h('span', { class: 'what' }, h('b', null, tool), arg ? h(tool === 'Bash' ? 'code' : 'span', null, arg) : null);
+  };
+
   function toggles(key, opened) {
     return (e) => { if (e.target.open) opened.add(key); else opened.delete(key); };
   }
 
-  // A Bash call (it has an output, null until its result is in): its line opens to the command and what it printed
+  // One step of a run: its tile and what it did. A Bash call (it has an output, null until its result is in) opens to
+  // its command and what it printed, and spins while it has no output
   function toolCall(t, opened) {
-    if (!('output' in t)) return h('li', null, t.text);
+    const name = TOOL_ICON[toolParts(t.text).tool] || 'tool';
+    if (!('output' in t)) return h('div', { class: 'step' }, tile(name), what(t));
     const key = t.id || `${t.time}|${t.text}`;
-    return h('li', null, h('details', { class: 'tool-call', open: opened.has(key), ontoggle: toggles(key, opened) },
-      h('summary', null, t.text), h('div', { class: 'tool-box' },
+    const busy = t.output == null;
+    return h('details', { class: `step tool-call${busy ? ' on' : ''}`, open: opened.has(key), ontoggle: toggles(key, opened) },
+      h('summary', null, tile(name, busy), what(t)), h('div', { class: 'io' },
         t.command ? h('pre', { class: 'tool-command' }, `$ ${t.command}`) : null,
-        t.output == null ? h('div', { class: 'tool-pending' }, 'No output yet.')
-          : h('pre', { class: `tool-output${t.error ? ' bad' : ''}` }, t.output || '(no output)'))));
+        busy ? h('div', { class: 'tool-pending' }, 'No output yet.')
+          : h('pre', { class: `tool-output${t.error ? ' bad' : ''}` }, t.output || '(no output)')));
   }
 
-  // Tool calls in a row, folded into one line ("3 tool calls · the last one") that opens to the list of them
+  // Tool calls in a row, as one list of steps: a long run shows its last FOLD_SHOW, the ones before folded into a line
+  // ("3 more steps · Read a, Grep b…") that opens to all of them
+  const FOLD_SHOW = 2;
   function toolRun(run, opened) {
     const key = `run|${run[0].time}|${run[0].text}`;
-    return h('details', { class: 'tool-run', open: opened.has(key), ontoggle: toggles(key, opened) },
-      h('summary', null, `${run.length} tool call${run.length === 1 ? '' : 's'}`, h('span', { class: 'clip' }, ` · ${run[run.length - 1].text}`)),
-      h('ul', null, run.map((t) => toolCall(t, opened))));
+    const folded = run.length > FOLD_SHOW + 1 && !opened.has(key);
+    const shown = folded ? run.slice(-FOLD_SHOW) : run;
+    const box = h('div', { class: 'steps tool-run' });
+    if (folded) {
+      const hidden = run.slice(0, -FOLD_SHOW);
+      box.append(h('button', {
+        type: 'button', class: 'step fold', 'aria-label': `Show ${hidden.length} earlier steps`,
+        onclick: () => { opened.add(key); box.replaceWith(toolRun(run, opened)); },
+      },
+      h('span', { class: 'tiles' }, hidden.slice(0, 3).map((t) => tile(TOOL_ICON[toolParts(t.text).tool]))),
+      h('span', { class: 'what' }, `${hidden.length} more step${hidden.length === 1 ? '' : 's'}`,
+        h('span', { class: 'clip' }, ` · ${hidden.map((t) => clip(t.text, 40)).join(', ')}`)),
+      icon('down')));
+    }
+    for (const t of shown) box.append(toolCall(t, opened));
+    return box;
   }
 
   // A worker's report to the agent: one line until tapped, then all of it; its title opens the worker's transcript
@@ -155,48 +205,60 @@
     const title = href
       ? h('a', { class: 'name', href, onclick: (e) => e.stopPropagation() }, name)
       : h('span', { class: 'name' }, name);
+    const failed = r.status === 'failed';
     return h('div', { class: 'turn report' },
-      h('details', { class: `report-card${r.status === 'failed' ? ' failed' : ''}` },
+      h('details', { class: `report-card${failed ? ' failed' : ''}` },
         h('summary', null,
-          h('span', { class: 'pill' }, 'worker'),
-          title,
-          h('span', { class: `report-status ${r.status === 'failed' ? 'bad' : 'ok'}` }, r.status),
-          h('span', { class: 'clip' }, r.result)),
+          h('span', { class: 'tile wk' }, icon('worker')),
+          h('span', { class: 'rmain' },
+            h('span', { class: 'rtop' }, title, h('span', { class: `pill ${failed ? 'bad' : 'ok'}` }, r.status)),
+            h('span', { class: 'clip' }, r.result)),
+          icon('down')),
         h('div', { class: 'report-full' }, t.text)),
       when);
   }
 
-  // One turn of a conversation: {role, text, time, tools, calls?, report?}. opts: markdown(text) -> Node, clock(time)
-  // -> its stamp, workerLink(id) -> a worker's transcript, opened
+  // One turn of a conversation: {role, text, time, endpoint?, tools, calls?, report?}. A prompt says where it came from
+  // under it; a reply is its steps, then what it said, then when and how many steps. opts: markdown(text) -> Node,
+  // clock(time) -> its stamp, workerLink(id) -> a worker's transcript, opened
   function turnNode(t, opts) {
     const opened = opts.opened || new Set();
-    const when = t.time ? h('div', { class: 'stamp' }, opts.clock(t.time)) : null;
-    if (t.role === 'user' && t.report) return reportNode(t, when, opts.workerLink);
-    if (t.role === 'user') return h('div', { class: 'turn user' }, h('div', { class: 'bubble' }, t.text), when);
+    const clock = t.time ? opts.clock(t.time) : '';
+    if (t.role === 'user' && t.report) return reportNode(t, clock ? h('div', { class: 'stamp' }, clock) : null, opts.workerLink);
+    if (t.role === 'user') {
+      const src = [t.endpoint, clock].filter(Boolean).join(' · ');
+      return h('div', { class: 'turn user' }, h('div', { class: 'bubble' }, t.text),
+        src ? h('div', { class: 'stamp src' }, t.endpoint ? icon('mic') : null, src) : null);
+    }
     const parts = [];
-    if (t.text) parts.push(h('div', { class: 'bubble' }, opts.markdown(t.text)));
+    const steps = t.calls && t.calls.length ? t.calls.length : t.tools || 0;
     if (t.calls && t.calls.length) parts.push(toolRun(t.calls, opened));
-    else if (t.tools) parts.push(h('div', { class: 'tools' }, `ran ${t.tools} tool${t.tools === 1 ? '' : 's'}`));
-    if (when) parts.push(when);
+    if (t.text) parts.push(h('div', { class: 'bubble answer' }, opts.markdown(t.text)));
+    const stamp = [clock, steps ? `${steps} step${steps === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ');
+    if (stamp) parts.push(h('div', { class: 'stamp' }, stamp));
     return h('div', { class: 'turn assistant' }, ...parts);
   }
 
-  // A worker's transcript: prompts and replies as a conversation's, its tool calls folded into one line per run
+  // A worker's transcript: prompts and replies as a conversation's, its tool calls in a row as one list of steps
   function workerTurns(msgs, opts) {
     return grouped(msgs).map((m) => m.run ? toolRun(m.run, opts.opened || new Set())
       : turnNode({ role: m.role, text: m.text, time: m.time, tools: 0 }, { ...opts, workerLink: null }));
   }
 
-  // A card from its facts: a dot for its state, its title, a meta line and what it is doing, a dashed border for a
-  // worker. open (optional) makes it a button; extra is drawn under it (a sub-agent's report)
+  // A card from its facts: a tile (a sub-agent's or a worker's), its title and kind, a spinner while it runs (a check
+  // when done, a pill when it failed), its meta line and what it is doing. open (optional) makes it a button; extra is
+  // drawn under it (a sub-agent's report)
   function entryCard(f, open, extra) {
+    const state = f.running ? h('span', { class: 'spin', title: 'running' })
+      : f.dot === 'ok' ? h('span', { class: 'okmark', title: 'done' }, icon('check'))
+        : h('span', { class: 'pill bad' }, 'failed');
     return h('li', {
-      class: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? '' : ' finished'}${open ? ' clickable' : ''}`,
+      class: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? ' run' : ' finished'}${open ? ' clickable' : ''}`,
       title: f.tip || null, role: open ? 'button' : null, tabindex: open ? '0' : null, onclick: open || null,
       onkeydown: open ? (e) => { if (e.key === 'Enter') open(e); } : null,
     },
-    h('div', { class: 'top' }, h('span', { class: `dot ${f.dot}` }), h('span', { class: 'title' }, f.title),
-      f.kind === 'worker' ? h('span', { class: 'tag' }, 'worker') : null),
+    h('div', { class: 'top' }, tile(f.kind === 'worker' ? 'worker' : 'agent'),
+      h('span', { class: 'title' }, f.title), state),
     h('div', { class: 'meta' }, f.meta),
     f.doing ? h('div', { class: 'doing' }, f.doing) : null,
     extra || null);
@@ -204,6 +266,6 @@
 
   Object.assign(exports, {
     h, sameDir, elapsed, clip, subagentFacts, workerFacts, entries, runningCount, grouped, workerReport,
-    toolCall, toolRun, reportNode, turnNode, workerTurns, entryCard, WORKER_OK, WORKER_DISMISSABLE,
+    toolCall, toolRun, reportNode, turnNode, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
   });
 })(typeof module !== 'undefined' ? module.exports : (window.agentView = {}));

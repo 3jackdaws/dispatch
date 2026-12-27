@@ -33,7 +33,7 @@ const msgs = [{ role: 'user', text: 'go' }, { role: 'tool', text: 'Read a' }, { 
 const grouped = av.grouped(msgs).map(m => m.run ? m.run.map(t => t.text) : m.role)
 const report = av.workerReport('[from Office] [worker 1226-1219-7295 "Count" done] There are 3. (Task: x Full result: dispatch work show 1226-1219-7295)')
 const running = av.runningCount([{ status: 'running' }, { status: 'completed' }], [{ status: 'running' }, { status: 'idle' }])
-// drawn on a stand-in document: the turn's bubble, then its tool calls folded into one run
+// drawn on a stand-in document: the turn's steps (its tool calls), then what it said
 global.document = { createElement: tag => ({ tag, kids: [], attrs: {}, listeners: {}, setAttribute (k, v) { this.attrs[k] = v },
   addEventListener (k, f) { this.listeners[k] = f }, append (...k) { this.kids.push(...k) } }),
   createTextNode: t => t }
@@ -42,7 +42,9 @@ const opened = new Set(['run|t1|Read a'])
 const turn = av.turnNode({ role: 'assistant', text: 'Hi', time: 't2', calls: [{ text: 'Read a', time: 't1' },
   { text: 'Bash ls', time: 't1', command: 'ls', output: null, error: false }] },
   { markdown: t => ({ tag: 'md', className: 'md', attrs: {}, kids: [t] }), clock: t => 'at ' + t, opened })
-console.log(JSON.stringify({ facts, grouped, report, running, turn: shape(turn) }))
+const five = ['Read a', 'Grep b', 'Glob c', 'Read d', 'Edit e'].map(text => ({ text, time: 't0' }))
+const long = av.toolRun(five, new Set()), longOpen = av.toolRun(five, new Set(['run|t0|Read a']))
+console.log(JSON.stringify({ facts, grouped, report, running, turn: shape(turn), long: shape(long), longOpen: shape(longOpen) }))
 """
 
 
@@ -78,23 +80,26 @@ class AgentView(unittest.TestCase):
         self.assertEqual((r["id"], r["title"], r["status"], r["from"], r["result"]),
                          ("1226-1219-7295", "Count", "done", "Office", "There are 3."))
 
-    def test_a_turn_folds_its_tool_calls_and_a_bash_call_opens_to_its_command_and_output(self):
+    def test_a_turn_is_its_steps_then_what_it_said_and_a_bash_call_opens_to_its_command_and_output(self):
         turn = self.out["turn"]
         self.assertEqual((turn["tag"], turn["class"]), ("div", "turn assistant"))
-        bubble, run, stamp = turn["kids"]
-        self.assertEqual(bubble["kids"][0]["kids"], ["Hi"])
-        self.assertEqual((run["tag"], run["class"], run["open"]), ("details", "tool-run", True))  # kept open
-        self.assertEqual(run["kids"][0]["kids"], ["2 tool calls", {"tag": "span", "class": "clip", "open": False,
-                                                                     "kids": [" · Bash ls"]}])
-        read, bash = run["kids"][1]["kids"]
-        self.assertEqual(read["kids"], ["Read a"])  # not a Bash call: a line
-        call = bash["kids"][0]
-        self.assertEqual((call["class"], call["open"]), ("tool-call", False))
-        box = call["kids"][1]
+        steps, answer, stamp = turn["kids"]
+        self.assertEqual((steps["tag"], steps["class"]), ("div", "steps tool-run"))
+        self.assertEqual(answer["kids"][0]["kids"], ["Hi"])
+        read, bash = steps["kids"]
+        self.assertEqual(read["class"], "step")  # not a Bash call: its tile, then the tool and what it read
+        self.assertEqual([(k["tag"], k["kids"]) for k in read["kids"][1]["kids"]], [("b", ["Read"]), ("span", ["a"])])
+        self.assertEqual((bash["tag"], bash["class"], bash["open"]), ("details", "step tool-call on", False))  # no output yet
+        box = bash["kids"][1]
         self.assertEqual([k["class"] for k in box["kids"]], ["tool-command", "tool-pending"])
         self.assertEqual(box["kids"][0]["kids"], ["$ ls"])
-        self.assertEqual(stamp["kids"], ["at t2"])
+        self.assertEqual(stamp["kids"], ["at t2 · 2 steps"])
 
+    def test_a_long_run_folds_all_but_its_last_steps_until_opened(self):
+        folded, opened = self.out["long"], self.out["longOpen"]
+        self.assertEqual([k["class"] for k in folded["kids"]], ["step fold", "step", "step"])
+        self.assertEqual(folded["kids"][0]["kids"][1]["kids"][0], "3 more steps")
+        self.assertEqual(len(opened["kids"]), 5)
 
 if __name__ == "__main__":
     unittest.main()
