@@ -8,6 +8,7 @@ import os
 import re
 import threading
 from pathlib import Path
+from urllib.parse import unquote
 
 NOTES_ROOT = Path(os.environ.get("NOTES_VIEWER_ROOT", "/Users/ian/notes")).resolve()
 
@@ -179,3 +180,143 @@ def list_dir(rel: str) -> dict:
     entries.sort(key=lambda e: e["mtime"], reverse=True)
     parent = None if current_rel == "" else rel_of(target.parent)
     return {"path": current_rel, "parent": parent, "entries": entries}
+
+
+# ---- across the folder: search, and the notes that link to one ----------------------------------------------------
+
+SCAN_LIMIT = 5000  # files looked at in one scan, so a huge folder can't hold a request for long
+SCAN_READ = 512 * 1024  # a note's content is searched, and its links read, in its start only
+_MD_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*)?\)")  # [text](target "title")
+_WIKI_LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")  # [[name#heading|text]]
+_notes = {}  # path -> ((mtime_ns, size), text)
+_notes_lock = threading.Lock()
+
+
+def walk(root: Path = None):
+    """(rel path, real path, stat) of every file in the folder, hidden ones left out, at most SCAN_LIMIT of them."""
+    root = root or NOTES_ROOT
+    seen = 0
+    for top, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(names):
+            if name.startswith("."):
+                continue
+            path = Path(top, name)
+            try:
+                real = path.resolve()
+                st = real.stat()
+            except OSError:
+                continue
+            if root not in real.parents or any(p.startswith(".") for p in real.relative_to(root).parts):
+                continue  # a symlink out of the folder, or to a hidden file in it
+            seen += 1
+            if seen > SCAN_LIMIT:
+                return
+            yield path.relative_to(root).as_posix(), real, st
+
+
+def _note_text(real: Path, st) -> str:
+    """The start of a markdown note, cached by its mtime and size."""
+    sig = (st.st_mtime_ns, st.st_size)
+    with _notes_lock:
+        hit = _notes.get(str(real))
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        with open(real, encoding="utf-8", errors="replace") as f:
+            text = f.read(SCAN_READ)
+    except OSError:
+        return ""
+    with _notes_lock:
+        _notes[str(real)] = (sig, text)
+    return text
+
+
+def _entry(rel: str, real: Path, st, kind: str) -> dict:
+    return {"name": rel.rsplit("/", 1)[-1], "path": rel,
+            "title": note_title(real, st) if kind == "markdown" else None, "type": "file", "kind": kind,
+            "size": st.st_size, "mtime": st.st_mtime}
+
+
+def _snippet(text: str, at: int, width: int = 120) -> str:
+    """The line of text that position at is on, cut to about width characters around it."""
+    start = text.rfind("\n", 0, at) + 1
+    end = text.find("\n", at)
+    line = text[start:end if end >= 0 else len(text)]
+    if len(line.strip()) <= width:
+        return line.strip()
+    i = max(0, at - start - width // 3)
+    return ("…" if i else "") + line[i:i + width].strip() + ("…" if i + width < len(line) else "")
+
+
+def search(q: str, limit: int = 40) -> dict:
+    """Files whose name or title has every word of q, then markdown and text notes whose content has them, newest
+    first within each; a content match carries the line it was found on."""
+    words = [w for w in q.lower().split() if w][:8]
+    if not words:
+        return {"q": q, "results": []}
+    named, inside = [], []
+    for rel, real, st in walk():
+        kind = kind_of(real)
+        entry = _entry(rel, real, st, kind)
+        label = f"{rel} {entry['title'] or ''}".lower()
+        if all(w in label for w in words):
+            named.append(entry)
+            continue
+        if kind not in ("markdown", "text") or st.st_size > 4 * SCAN_READ:
+            continue
+        text = _note_text(real, st)
+        low = text.lower()
+        if all(w in low for w in words):
+            entry["match"] = _snippet(text, low.find(words[0]))
+            inside.append(entry)
+    for group in (named, inside):
+        group.sort(key=lambda e: e["mtime"], reverse=True)
+    return {"q": q, "results": (named + inside)[:limit]}
+
+
+def _targets(text: str, rel: str):
+    """The notes folder paths a note at rel links to: its Markdown links (relative to it, or to the folder when they
+    start with /) and its [[wiki links]] (by file name, with or without .md)."""
+    here = rel.rsplit("/", 1)[0] if "/" in rel else ""
+    for m in _MD_LINK.finditer(text):
+        target = m.group(1).split("#", 1)[0].split("?", 1)[0]
+        if not target or "://" in target or target.startswith("mailto:"):
+            continue
+        target = unquote(target)
+        parts = [] if target.startswith("/") else [p for p in here.split("/") if p]
+        for p in target.split("/"):
+            if p in ("", "."):
+                continue
+            if p == "..":
+                if parts:
+                    parts.pop()
+            else:
+                parts.append(p)
+        yield "/".join(parts)
+    for m in _WIKI_LINK.finditer(text):
+        yield "[[" + m.group(1).strip().lower()
+
+
+def backlinks(rel: str) -> dict:
+    """The markdown notes that link to the file at rel, newest first, each with the line its link is on."""
+    target = resolve(rel)
+    if not target.is_file():
+        raise NotFound("not a file")
+    rel = rel_of(target)
+    stem = target.stem.lower()
+    wiki = {"[[" + target.name.lower(), "[[" + stem}
+    found = []
+    for other, real, st in walk():
+        if other == rel or kind_of(real) != "markdown":
+            continue
+        text = _note_text(real, st)
+        if target.name not in text and stem not in text.lower():
+            continue  # cheap: no link to it can be in this note
+        if any(t == rel or t in wiki for t in _targets(text, other)):
+            entry = _entry(other, real, st, "markdown")
+            at = text.find(target.name)
+            entry["match"] = _snippet(text, at if at >= 0 else text.lower().find(stem))
+            found.append(entry)
+    found.sort(key=lambda e: e["mtime"], reverse=True)
+    return {"path": rel, "notes": found}

@@ -152,6 +152,48 @@ class NoteTitles(unittest.TestCase):
             note.unlink()
 
 
+class SearchAndBacklinks(unittest.TestCase):
+    """The Files search box, and the notes that link to the one open beside it."""
+
+    def setUp(self):
+        self.made = []
+
+    def tearDown(self):
+        for p in self.made:
+            p.unlink()
+
+    def write(self, rel, text):
+        p = NOTES / rel
+        p.write_text(text)
+        self.made.append(p)
+        return p
+
+    def test_search_finds_names_and_titles_first_then_content(self):
+        self.write("garden-plan.md", "# Raised beds\n\nTomatoes by the fence.\n")
+        self.write("sub/shopping.md", "# Shopping\n\n- seeds for the raised beds\n")
+        paths = [r["path"] for r in files.search("raised beds")["results"]]
+        self.assertEqual(paths, ["garden-plan.md", "sub/shopping.md"])
+        found = files.search("seeds raised")["results"]
+        self.assertEqual([(r["path"], r["match"]) for r in found], [("sub/shopping.md", "- seeds for the raised beds")])
+        self.assertEqual(files.search("   ")["results"], [])
+
+    def test_search_never_reaches_hidden_files_or_outside(self):
+        self.assertEqual(files.search("secret")["results"], [])  # .claude/settings.json
+        self.assertNotIn("escape", [r["name"] for r in files.search("escape")["results"]])
+
+    def test_backlinks_by_relative_link_folder_link_and_wiki_link(self):
+        self.write("links-a.md", "See [the doc](doc.md#hello) for more.\n")
+        self.write("sub/links-b.md", "Up: [doc](../doc.md)\n")
+        self.write("links-c.md", "Also [[doc]] and [[doc.md|the doc]].\n")
+        self.write("links-d.md", "Not a link: doc.md, and [web](https://example.com/doc.md)\n")
+        self.write("sub/links-e.md", "[elsewhere](doc.md)\n")  # sub/doc.md, which isn't this one
+        notes = files.backlinks("doc.md")["notes"]
+        self.assertEqual(sorted(n["path"] for n in notes), ["links-a.md", "links-c.md", "sub/links-b.md"])
+        self.assertEqual({n["path"]: n["match"] for n in notes}["links-a.md"], "See [the doc](doc.md#hello) for more.")
+        with self.assertRaises(files.NotFound):
+            files.backlinks("sub")
+
+
 class Transcripts(unittest.TestCase):
     def test_conversation_is_reduced_to_prompts_and_replies(self):
         found = agent_view.current(SID)
@@ -320,6 +362,14 @@ class Http(unittest.TestCase):
 
     def test_cookie_works_without_the_query(self):
         self.assertEqual(self.request("/api/list?path=", headers=self.cookie())[0], 200)
+
+    def test_search_and_backlinks_need_the_token(self):
+        for path in ("/api/search?q=hello", "/api/backlinks?path=doc.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path)[0], 401)
+                status, _, body = self.request(path, headers=self.cookie())
+                self.assertEqual(status, 200)
+        self.assertEqual(self.request("/api/backlinks?path=../etc/hosts", headers=self.cookie())[0], 403)
 
     def test_listing_and_raw_files(self):
         status, _, body = self.request("/api/list?path=", headers=self.cookie())

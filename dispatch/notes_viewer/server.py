@@ -8,6 +8,8 @@ Routes:
   /sw.js                 service worker (must be at the root for the whole site's scope)
   /api/list?path=        folder listing
   /api/raw?path=         one file, as stored (add &download=1 to force a download)
+  /api/search?q=         files whose name, title or (a note's) content has every word, with the line found on
+  /api/backlinks?path=   the markdown notes that link to that file, each with the line its link is on
   /api/pass?path=        an HTML note's URL under /n/ and when its pass expires (passes.py)
   /n/<pass>/<path>       a file in the folder of an HTML note, for that note's relative links. GET and HEAD only
   /api/agents            the agents the Agent page can show, and whether the request is from the Mac itself (local):
@@ -255,6 +257,10 @@ def make_handler(token: str):
                 if path == "/api/list":
                     body = files.list_dir(query.get("path", [""])[0])
                     return self._json(200, body, head, extra)
+                if path == "/api/search":
+                    return self._json(200, files.search(query.get("q", [""])[0]), head, extra)
+                if path == "/api/backlinks":
+                    return self._json(200, files.backlinks(query.get("path", [""])[0]), head, extra)
                 if path == "/api/raw":
                     return self._raw(query.get("path", [""])[0], query.get("download", [""])[0] == "1",
                                      head, extra)
