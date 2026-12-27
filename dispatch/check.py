@@ -8,6 +8,8 @@ that gives part credit for a near-miss: a word spelled or sounding nearly the sa
 and 0.0 is nothing in common.
 """
 import re
+import threading
+import time
 
 
 def normalise(text):
@@ -168,3 +170,42 @@ def summary(canary, parakeet_text, mean_confidence=None, min_confidence=None, ms
             "min_confidence": None if min_confidence is None else round(float(min_confidence), 3),
             "ms": None if ms is None else round(float(ms)),
             "model": model}
+
+
+class Pending:
+    """A phrase's check that may still be coming (Parakeet runs on its own thread): set(check) when it's in, wait() for
+    it, and then(fn) to have fn(check) called once it's in (at once, if it already is). canary: what Canary-Qwen heard."""
+
+    def __init__(self, canary):
+        self.canary, self.check = str(canary or ""), None
+        self.done = threading.Event()
+        self.lock = threading.Lock()
+        self.fns = []
+
+    def set(self, check):
+        with self.lock:
+            self.check, fns, self.fns = check, self.fns, None
+        self.done.set()
+        for fn in fns:
+            fn(check)
+
+    def then(self, fn):
+        with self.lock:
+            if self.fns is not None:
+                self.fns.append(fn)
+                return
+        fn(self.check)
+
+    def wait(self, timeout):
+        return self.check if self.done.wait(timeout) else None
+
+
+def prompt_agreement(pending, timeout=1.0):
+    """The agreement over the phrases of one prompt (Pending checks), waiting up to timeout in all for the ones still
+    coming. None when none of them has Parakeet's text in time (Parakeet busy, failed or slow)."""
+    deadline = time.monotonic() + timeout
+    checked = [(p.canary, c["text"]) for p in pending
+               if isinstance(c := p.wait(max(0.0, deadline - time.monotonic())), dict) and "text" in c]
+    if not checked:
+        return None
+    return round(agreement(" ".join(a for a, _ in checked), " ".join(b for _, b in checked)), 3)

@@ -60,6 +60,30 @@ def group(rows, gap=GROUP_GAP_SEC):
     return out
 
 
+def heard(g):
+    """A group (see group) as an agent reads it back (`dispatch heard`, GET /v1/transcripts/heard): its id (the one in
+    the prompt's [heard <id>: N% agree] tail, pipeline.heard_tail; "" for a prompt without one), when, where, the
+    outcome, what was sent, what Canary-Qwen heard (the text that was used) and what Parakeet heard, their agreement,
+    the sentences that agree less than WEAK, each with both texts, ignored: the agent's note when it dropped the
+    prompt (History.ignore), else None, and voices: each phrase's speaker match ({voice, score, enrolled, cut}), in
+    order, for the phrases that have one. parakeet and agreement are None when no part was checked (a typed prompt, or
+    Parakeet busy or not loaded); checked says how many of the parts were."""
+    parts = g["parts"]
+    checked = [p for p in parts if "text" in (p.get("check") or {})]
+    weak = [s for p in checked if not p["check"].get("heard_nothing")
+            for s in compare.sentences(p.get("text"), p["check"]["text"]) if s["agreement"] < WEAK]
+    sent = [p.get("prompt") for p in parts if p["outcome"] == "sent" and p.get("prompt")]
+    tagged = [p for p in parts if p.get("heard")]
+    return {"id": tagged[-1]["heard"] if tagged else "",
+            "ignored": next((p["ignored"] for p in reversed(tagged) if p.get("ignored")), None), "ts": g["end"], "endpoint": g["endpoint"], "endpoint_name": g["endpoint_name"],
+            "outcome": parts[-1]["outcome"], "typed": any(p.get("typed") for p in parts),
+            "prompt": sent[-1] if sent else "", "canary": g["text"],
+            "parakeet": " ".join(p["check"]["text"] for p in checked) if checked else None,
+            "agreement": g["agreement"], "checked": len(checked), "parts": len(parts),
+            "silent": g["silent"], "weak": [{k: s[k] for k in ("canary", "parakeet", "agreement")} for s in weak],
+            "voices": [p["speaker"] for p in parts if p.get("speaker")]}
+
+
 def _shown(r):
     """A record as the page shows it: its check with the alignment of the two texts (check.align), each sentence's score
     (check.sentences), and the agreement worked out again from that alignment, so records stored before a change to how
@@ -137,6 +161,48 @@ class History:
         else:
             page = [_shown(r) for r in page]
         return {"transcripts": page, "next": page[-1][key] if more and page else None}
+
+    def heard(self, endpoint=None, limit=5, everything=False, hid=None):
+        """The latest voice sessions (groups), newest first, as heard() gives them: only the ones that sent a prompt,
+        unless everything. hid: only the one whose prompt has that id (the [heard <id>: ...] tail), on any endpoint."""
+        with self.lock:
+            rows = list(self._rows(endpoint))
+        groups = [g for g in group(rows) if everything or hid or "sent" in g["outcomes"]]
+        if hid:
+            groups = [g for g in groups if any(p.get("heard") == hid for p in g["parts"])]
+        groups.sort(key=lambda g: g["end"], reverse=True)
+        return [heard(g) for g in groups[:limit]]
+
+    def ignore(self, hid, reason=""):
+        """Mark the prompt with this id (its "sent" record) as dropped by the agent it went to: it judged the prompt
+        wasn't really said (a false wake, or words Canary invented). -> the record's endpoint id, or None if no record
+        has that id. The file is rewritten in place, as prune does."""
+        mark = {"ts": round(self.clock(), 2), "reason": str(reason or "")}
+        with self.lock:
+            names = sorted(n for n in os.listdir(self.path) if n.endswith(".jsonl")) if os.path.isdir(self.path) else []
+            for name in names:
+                full = os.path.join(self.path, name)
+                try:
+                    with open(full, encoding="utf-8") as f:
+                        lines = f.readlines()
+                except OSError:
+                    continue
+                for i, line in enumerate(lines):
+                    if f'"heard": "{hid}"' not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("heard") != hid:
+                        continue
+                    lines[i] = json.dumps({**row, "ignored": mark}, ensure_ascii=False) + "\n"
+                    tmp = full + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        f.writelines(lines)
+                    os.replace(tmp, full)
+                    return row["endpoint"]
+        return None
 
     def prune(self):
         """Drop records older than RETAIN_DAYS. Each file is rewritten in place, through a temporary file."""

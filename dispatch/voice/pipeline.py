@@ -4,10 +4,12 @@ The microphone blocks come from the audio engine (opened and watched by name), a
 """
 import math
 import queue
+import secrets
 import subprocess
 import threading
 import time
 
+from .. import check as compare
 from .. import endpoints
 from ..log import get
 from .dictation import AutoSubmit, Commands, Dictation, TalkButton, punctuate, wake_phrase
@@ -25,6 +27,8 @@ WAKE_WINDOW_SEC = 3.0  # while idle, the wake phrase is checked in the most rece
 WAKE_OVERLAP_SEC = 0.5  # more than that, so a wake phrase on the edge of the window isn't cut in half
 WAKE_WINDOW_BLOCKS = math.ceil((WAKE_WINDOW_SEC + WAKE_OVERLAP_SEC) / BLOCK_SEC)
 RELEASE_TAIL_SEC = 0.3  # keep hearing this long after the talk button is let go: the last word trails off
+CHECK_WAIT_SEC = 1.0  # a prompt to Claude waits this long at most for Parakeet's checks of its phrases (59 ms typical)
+IN_PROMPT = {"dictated", "woke", "empty", "held"}  # outcomes of phrases that are part of the prompt being dictated
 
 SOUNDS = {"wake": "Tink", "submit": "Glass", "sleep": "Bottle", "hold": "Pop"}  # the settings change the submit sound
 
@@ -101,6 +105,7 @@ class VoiceInput:
     talk_action = None  # a web endpoint's hold-to-talk target (endpoints.talk_target); None: the dial's (the app in front)
     hold_active = False  # a hold from the page is under way: released, what is dictated is sent (hold_up)
     hold_started = False  # the hold itself started listening (it wasn't already): a tap of it is dropped (hold_cancel)
+    checks = ()  # the Parakeet checks (check.Pending) of the phrases in the prompt being dictated, for its agreement
 
     def __init__(self, args, emit, mic, models, target=None, play=None, say=None, permit=None, keep=None):
         """One endpoint's voice input. args: its voice settings (see Service.voice_for); mic: the endpoint's microphone
@@ -355,19 +360,41 @@ class VoiceInput:
         """Keep one finished phrase and what became of it, for the transcript history (transcripts.py). info: what was
         heard (text, wake, action, seconds); the current target when None. prompt: the text involved, e.g. what was sent
         or what was cancelled. Keeping never stops listening: a failure is logged."""
+        info = dict(info or {"text": "", "wake": "", "action": self.action, "seconds": None})
+        pending = info.pop("pending", None) or (self.check(info) if outcome in IN_PROMPT else None)
+        if outcome == "scratched" and self.checks:
+            self.checks.pop()  # the phrase dropped from the prompt
+        if outcome in ("sent", "cancelled", "clear", "new"):
+            self.checks = []
+        clip = info.pop("clip", None)  # the phrase's audio, for Parakeet: not kept in the record
         if self.keep is None:
             return
-        info = dict(info or {"text": "", "wake": "", "action": self.action, "seconds": None})
-        clip = info.pop("clip", None)  # the phrase's audio, for Parakeet: not kept in the record
         entry = {"ts": round(time.time(), 2), "outcome": outcome, **info, "action": info["action"] or "type",
                  "reason": reason, "prompt": prompt}
         try:
-            if clip is None or self.checker is None:
+            if pending is not None:
+                pending.then(lambda check: self.keep({**entry, "check": check}))
+            elif clip is None or self.checker is None:
                 self.keep(entry)
             elif not self.checker.submit(clip, entry["text"], lambda check: self.keep({**entry, "check": check})):
                 self.keep({**entry, "check": {"skipped": "busy"}})  # Parakeet is behind: this phrase has no check
         except Exception:  # noqa: BLE001 -- the history is best effort
             log.exception("keeping a transcript on %s", self.name)
+
+    def check(self, info):
+        """Start Parakeet's check of a phrase that's part of the prompt (info's clip, taken out of info), and count it
+        in the prompt's checks: a wake phrase starts a new prompt. -> the check.Pending, or None (no clip, no
+        Parakeet, or Parakeet is behind: the phrase is recorded with the check skipped)."""
+        clip = info.pop("clip", None)
+        if clip is None or self.checker is None:
+            return None
+        pending = compare.Pending(info.get("text"))
+        if not self.checker.submit(clip, info.get("text"), pending.set):
+            pending.set({"skipped": "busy"})
+        if info.get("wake") and len(self.dictation.phrases) <= 1:
+            self.checks = []
+        self.checks = [*self.checks, pending]
+        return pending
 
     def submit(self, info=None, how=""):
         """Send what's dictated. info: the finished phrase that asked for it (the submit word), kept with what was sent;
@@ -380,17 +407,35 @@ class VoiceInput:
         text = self.dictation.committed()
         if text and self.target.ready():
             self.chime("submit")  # before typing or sending: the tone is the user's cue, and the send can take a moment
-        if not self.dictation.submit():
+        info = dict(info) if info else None
+        if info is not None:
+            info["pending"] = self.check(info)  # the submit phrase's own words are part of the prompt
+        tail, hid = self.heard_tail() if text else ("", None)
+        if not self.dictation.submit(tail):
             self.emit({"event": "error", "message": "not sent: bring the app you dictated into to the front"})
             self.record("dropped", info, reason="the app in front isn't the one dictated into", prompt=text)
             return
         if text:
             self.emit({"event": "submitted", "text": text})
         if text or info:
+            if hid:
+                info = {**(info or {"text": "", "wake": "", "action": self.action, "seconds": None}), "heard": hid}
             self.record("sent" if text else "empty", info, reason=how, prompt=text)
         self.show()
         # The submit chime already says it's done, so a sent phrase adds no sleep chime.
         self.sleep("sent", chime=not text)
+
+    def heard_tail(self):
+        """The end of a prompt to Claude, and its id: Parakeet's agreement with what Canary heard over the prompt's
+        phrases, and the id `dispatch heard <id>` shows both texts by (kept on the "sent" record). ("", None) when it
+        doesn't go to Claude or no phrase was checked in time."""
+        if not self.target.prefix() or not self.checks:
+            return "", None
+        score = compare.prompt_agreement(self.checks, CHECK_WAIT_SEC)
+        if score is None:
+            return "", None
+        hid = secrets.token_hex(3)
+        return f" [heard {hid}: {round(score * 100)}% agree]", hid
 
     def cancel(self):
         self.new_phrase()

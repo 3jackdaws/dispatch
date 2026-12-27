@@ -184,6 +184,7 @@ class Dictation:
     target: object  # also prefix() -> the text that opens the prompt (targets.Targets)
     phrases: list = field(default_factory=list)  # finished phrases
     shown: str = ""  # exactly what we have typed into the prompt
+    tail: str = ""  # what closes the prompt as it's sent (submit's tail), after the dictated text
 
     def committed(self):
         out = ""
@@ -199,7 +200,7 @@ class Dictation:
         """What the prompt should show: the committed phrases plus partial, opened by the target's prefix (nothing when
         there's no text)."""
         body = join(self.committed(), punctuate(partial))
-        return self.target.prefix() + body if body else ""
+        return self.target.prefix() + body + self.tail if body else ""
 
     def render(self, partial=""):
         """Make the prompt show the committed phrases plus partial. False if the target isn't ready."""
@@ -237,9 +238,14 @@ class Dictation:
         self.phrases.clear()
         return self.render()
 
-    def submit(self):
-        """Press Enter on what's dictated. False (and nothing changes) if the target isn't ready."""
-        if not self.render() or not self.target.ready():
+    def submit(self, tail=""):
+        """Press Enter on what's dictated, with tail added after it (e.g. the heard tag). False (and nothing changes)
+        if the target isn't ready."""
+        self.tail = tail
+        ok = self.render() and self.target.ready()
+        self.tail = ""
+        if not ok:
+            self.render()  # take the tail back off
             return False
         if self.shown:
             self.target.enter()

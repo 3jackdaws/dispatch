@@ -385,6 +385,16 @@ class Service:
         pipe.cmds.put(cmd)
         return True
 
+    def ignore_heard(self, hid, reason=""):
+        """Mark the prompt with this heard id as dropped by its agent (transcripts.History.ignore), and have the
+        Transcripts tab reload. False if no record has that id."""
+        eid = self.history.ignore(hid, reason)
+        if eid is None:
+            return False
+        log.info("prompt %s ignored by its agent: %s", hid, reason or "no reason given")
+        self._emit_voice({"event": "history", "endpoint": eid, "check": None})
+        return True
+
     def ask_home(self, text, origin=None, endpoint=None):
         """The reply to a home request. A spoken timer request (schedule.parse_request) is answered here, on the endpoint
         it was said on, so timers work without Claude or Home Assistant. Otherwise the house agent (house.py) answers

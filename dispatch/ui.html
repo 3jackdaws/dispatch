@@ -1042,6 +1042,24 @@ function trRow(r) {
     ${r.reason ? `<div class="why">${esc(r.reason)}</div>` : ""}
   </li>`;
 }
+// A prompt its agent dropped as not really said (`dispatch heard ignore`, transcripts.History.ignore)
+function trIgnored(r) {
+  if (!r.ignored) return "";
+  return `<span class="pill bad" title="${esc(r.ignored.reason || "")}">agent ignored it</span>`;
+}
+// The voices a group's phrases matched, once each with their lowest similarity, and how many phrases in another voice were left out
+function trGroupVoices(g) {
+  const own = g.parts.filter(p => p.speaker && p.speaker.enrolled), other = g.parts.filter(p => p.outcome === "other-voice");
+  const names = [...new Set(own.map(p => p.speaker.voice))];
+  const cut = g.parts.reduce((n, p) => n + ((p.speaker && p.speaker.cut) || 0), 0);
+  return names.map(n => {
+    const scores = own.filter(p => p.speaker.voice === n).map(p => p.speaker.score);
+    const wake = own.find(p => p.speaker.voice === n && p.speaker.wake);
+    const title = `similarity ${scores.join(", ")}${cut ? `; ${Math.round(cut * 10) / 10} s in another voice left out` : ""}${trWake(wake && wake.speaker.wake)}`;
+    return `<span class="pill" title="${title}">${esc(n)} ${Math.min(...scores)}${cut ? " ✂" : ""}</span>`;
+  }).join("")
+    + (other.length ? `<span class="pill" title="phrases in a voice that isn't enrolled, not part of the prompt">${other.length} × other voice</span>` : "");
+}
 // A group (one voice session, from its wake phrase to what ended it, see transcripts.py) is one row like a phrase's:
 // the wake heard, how it ended, all that was heard, and what was sent or cancelled.
 function trGroup(g) {

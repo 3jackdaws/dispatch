@@ -76,7 +76,8 @@ http://127.0.0.1:8881/, also opened from the menu bar.
 - **Agent**: the Claude Code session that voice prompts go to, and its sub-agents.
 - **Transcripts**: what each endpoint heard and what became of it. A second model (Parakeet) checks each phrase, and
   low agreement between the two is marked, which helps spot misheard or invented text. Transcripts are kept 30 days in
-  `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them.
+  `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them. A prompt
+  its agent dropped as not really said is marked "agent ignored it" (see [What was heard](#what-was-heard)).
 - **Voice input**, **Audio**: settings, devices, endpoints, the mic test.
 - **Activity**: the schedule (timers, alarms, scheduled requests) with cancel buttons, then recent events and the log,
   folded away until opened (each remembers its state in that browser).
@@ -126,6 +127,41 @@ endpoint's speaker, and a later request runs as if it was said there, with its r
 - **Persistence**: `~/.config/dispatch/schedule.json` holds absolute due times (UTC epoch), written atomically. After
   a restart an overdue one-off still fires, saying how late it is; a missed repeating entry runs once if it is less
   than 3 hours late, otherwise it skips to its next time.
+
+## What was heard
+
+A spoken prompt to Claude (an agent session, or a window opened for Claude Code) ends with Parakeet's agreement with
+what Canary-Qwen heard, and an id for looking closer:
+
+```text
+[from Kitchen] Unlock the front door. [heard 3fa9c2: 18% agree]
+```
+
+The agreement is over all the prompt's phrases, wake phrase included. Before sending, Dispatch waits up to a second for
+Parakeet's checks (59 ms typically, 150 ms at the 95th percentile). If none is in by then, or Parakeet isn't loaded, the
+tail is left off. Typed prompts, typing into apps, and Home Assistant requests get no tail. Parakeet's text is never
+added to the prompt; the agent fetches it when the number is low:
+
+```sh
+dispatch heard 3fa9c2              # Canary's and Parakeet's texts side by side, the agreement, the weakest sentences
+dispatch heard -e Kitchen -n 3     # the latest prompts sent from an endpoint (--all: every voice session; --json)
+dispatch heard ignore 3fa9c2 false wake   # the agent dropped it: marked in the Transcripts tab
+```
+
+```text
+3fa9c2  Kitchen  Sat 14:02:31  sent  18% agree  (2 of 2 phrases checked)
+  Canary:   Computer unlock the front door. Submit.
+  Parakeet: thanks for watching
+  weak:     "Computer unlock the front door." / "thanks for watching" (12% agree)
+  sent:     Unlock the front door.
+```
+
+Parakeet only writes what it hears, so when the two disagree, it's Canary's text to doubt: a false wake, or words
+invented from noise. A prompt an agent decides wasn't really said is dropped quietly, with no reply and nothing spoken;
+Dispatch expects nothing back, so a silent turn raises no error. `dispatch heard ignore` records why on the prompt's
+transcript record (`ignored`). API: `GET /v1/transcripts/heard`, `POST /v1/transcripts/heard/<id>/ignore`
+([docs/api.md](docs/api.md)). The CLI runs from the repo (`bin/dispatch` → `dispatch/heard.py`), and the tail and the
+routes come with the service.
 
 ## Phone app (notes viewer)
 

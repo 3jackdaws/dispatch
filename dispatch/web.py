@@ -500,6 +500,34 @@ def create_app(svc):
         return svc.history.query(endpoint=eid, since=since, until=until, before=before, limit=max(1, min(limit, 200)),
                                  grouped=bool(group))
 
+    @app.get("/v1/transcripts/heard")
+    def transcripts_heard(id: str | None = None, endpoint: str | None = None, limit: int = 5, all: int = 0):
+        """What Canary-Qwen and Parakeet each heard in the latest prompts, for an agent checking one (`dispatch heard`,
+        transcripts.heard). id: the prompt with that id (its [heard <id>: N% agree] tail), on any endpoint. endpoint:
+        an id or name, or "all" (the default). limit: 1 to 50. all=1: every voice session, not just the ones that sent
+        a prompt."""
+        eid = None
+        if endpoint and endpoint != "all":
+            ref = _endpoint_ref(endpoint)
+            eid = ref["id"] if ref else endpoint
+        found = svc.history.heard(endpoint=eid, limit=max(1, min(limit, 50)), everything=bool(all), hid=id or None)
+        if id and not found:
+            return JSONResponse({"error": f"no prompt with id {id}"}, status_code=404)
+        return {"heard": found}
+
+    @app.post("/v1/transcripts/heard/{hid}/ignore")
+    async def transcripts_ignore(hid: str, request: Request):
+        """The agent a prompt went to dropped it as not really said (`dispatch heard ignore <id>`): its record is marked
+        ignored, with the optional {reason}, and the Transcripts tab reloads. 404 for no such id."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        reason = body.get("reason") if isinstance(body, dict) else None
+        if not svc.ignore_heard(hid, str(reason or "")[:300]):
+            return JSONResponse({"error": f"no prompt with id {hid}"}, status_code=404)
+        return {"ignored": hid}
+
     # -- the schedule: timers, alarms and scheduled requests (schedule.py)
 
     @app.get("/v1/schedule")

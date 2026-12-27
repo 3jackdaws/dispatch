@@ -42,6 +42,16 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
 - `GET /v1/transcripts?endpoint=all|<id or name>&since=<epoch>&until=<epoch>&before=<next>&limit=50&group=1`: what the
   endpoints heard, newest first. `group=1` (the default) merges phrases from one endpoint less than 10 s apart into one
   entry with its `parts`; `next` is the `before` for the next page (a group is never split across pages).
+- `GET /v1/transcripts/heard?id=<id>&endpoint=all|<id or name>&limit=5&all=0`: what Canary-Qwen and Parakeet each
+  heard in the latest prompts that were sent (`all=1`: every voice session), newest first, as `{heard: [...]}`. Each has
+  `id` (the one in the prompt's `[heard <id>: N% agree]`), `ts`, `endpoint`, `endpoint_name`, `outcome`, `typed`,
+  `prompt` (what was sent), `canary`, `parakeet` (None when nothing was checked), `agreement`, `checked` and `parts`
+  (phrases checked, of how many), `silent` (phrases Parakeet heard nothing in), `weak` (sentences under 50%, each
+  `{canary, parakeet, agreement}`), `ignored` (`{ts, reason}` or None) and `voices` (each phrase's speaker match,
+  `{voice, score, enrolled, cut?}`, for the phrases judged). With `id`, that prompt on any endpoint;
+  404 when there's none. `dispatch heard` prints it.
+- `POST /v1/transcripts/heard/<id>/ignore` `{reason?}`: the agent dropped that prompt as not really said; its record
+  gets `ignored` and a `history` event goes out. 404 for no such id. `dispatch heard ignore <id> [reason]`.
 - `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `blocked`,
   `error`, `refused`, `home`, `agent-transcript`, `subagents`, `settings`, `history`). `GET /v1/events` adds the
   `audio` events.

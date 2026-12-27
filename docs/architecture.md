@@ -49,7 +49,14 @@ the same, "Lee"/"Lane", "requests"/"request", "okay"/"ok"; two different spellin
 0 for a miss. The agreement is the sum of the similarities over the columns, divided by their number, and the sentences
 get the same score over their own columns.
 
-Parakeet changes nothing that is sent or woken. If it fails to load, Canary runs alone and the log says so. Its first
+Parakeet changes nothing that is woken, and only one thing that is sent. A prompt to Claude waits up to
+`CHECK_WAIT_SEC` (1 s) for the checks of its phrases (each `check.Pending`, started as the phrase is recorded; the
+submit phrase's own check starts before sending). If any are in by then, it ends with `[heard <id>: N% agree]`
+(`pipeline.heard_tail`): the agreement over the prompt's phrases, and a random id kept as `heard` on its `sent` record.
+`dispatch heard <id>` (`dispatch/heard.py`, `GET /v1/transcripts/heard`, `transcripts.heard`) shows both texts by that
+id, and `dispatch heard ignore <id>` marks the record `ignored` when the agent drops the prompt as not really said
+(`History.ignore`, rewriting the file in place). The HUD strips the tail when it matches its prompt in the agent's
+transcript. If Parakeet fails to load, Canary runs alone and the log says so. Its first
 load downloads about 1.2 GB into the Hugging Face cache. Code: `dispatch/check.py` (alignment and agreement),
 `dispatch/voice/parakeet.py` (model and checker).
 
@@ -94,6 +101,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/web.py` | the HTTP API and server-sent events |
 | `dispatch/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
 | `dispatch/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the alignment and agreement, and the background checker |
+| `dispatch/heard.py` | `dispatch heard`: a spoken prompt's two transcriptions side by side, and marking one ignored |
 | `dispatch/ui.html`, `static/` | the web UI (one page, vanilla JS), and `hud.html`/`hud.js`/`hud.css`, `chat.js`/`chat.css` for the agent conversations |
 | `dispatch/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
 | `dispatch/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
