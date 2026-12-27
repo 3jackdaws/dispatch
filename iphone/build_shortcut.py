@@ -2,12 +2,17 @@
 """Build the iPhone Shortcut "Dispatch" (make shortcut) and sign it, for the notes viewer to serve at
 /download/dispatch.shortcut (token-gated, as the APK is).
 
-The Shortcut is three actions, for the Action button:
+The Shortcut, for the Action button:
 
 1. Record Audio: starts at once and finishes on a tap, as AAC (m4a);
-2. Get Contents of URL: POSTs the recording, as the request body, to the notes site's /api/voice/shortcut, with the
-   token in the header Authorization: Bearer (never in the URL);
-3. Show Result: the agent's answer, as text (notes_viewer/shortcut.py).
+2. Get Contents of URL: POSTs the recording, as the request body, to the notes site's /api/voice/shortcut?wait=0, with
+   the token in the header Authorization: Bearer (never in the URL). It answers once the prompt is sent;
+3. Show Notification: what was sent (or why not);
+4. URL and Open URLs: the notes site's Agent page (#/agent) in Safari, where the reply comes in. Safari signs in with
+   its own cookie, so the notes site link has to have been opened in Safari once (a home-screen web app keeps its own
+   cookies, and iOS can't open one by URL).
+
+With --show-result it waits for the reply instead and shows it as text (Show Result), opening nothing.
 
 The token is written into the Shortcut, so the signed file is a secret like the token file: it's kept in
 ~/.config/dispatch/iphone/ (outside the repo, mode 600), never committed, and served only behind the token. Signing
@@ -27,6 +32,7 @@ from dispatch.notes_viewer import auth  # noqa: E402
 
 SITE = os.environ.get("NOTES_VIEWER_PUBLIC", "https://notes.isogen.net")
 ROUTE = "/api/voice/shortcut"
+AGENT_PAGE = "/#/agent"
 OUT = Path(os.path.expanduser("~/.config/dispatch/iphone/Dispatch.shortcut"))
 
 
@@ -39,9 +45,12 @@ def _output(uid, name):
     return {"Type": "ActionOutput", "OutputUUID": uid, "OutputName": name}
 
 
-def workflow(site, token):
-    """The Shortcut, as the plist the Shortcuts app reads (unsigned)."""
-    rec, get = str(uuid.uuid4()).upper(), str(uuid.uuid4()).upper()
+def workflow(site, token, show_result=False):
+    """The Shortcut, as the plist the Shortcuts app reads (unsigned): it opens the Agent page, or with show_result
+    waits for the reply and shows it."""
+    rec, get, url = (str(uuid.uuid4()).upper() for _ in range(3))
+    site = site.rstrip("/")
+    reply = _text("\ufffc", {"{0, 1}": _output(get, "Contents of URL")})  # the request's answer, as a variable
     headers = {"Value": {"WFDictionaryFieldValueItems": [
         {"WFItemType": 0, "WFKey": _text("Authorization"), "WFValue": _text(f"Bearer {token}")}]},
         "WFSerializationType": "WFDictionaryFieldValue"}
@@ -51,13 +60,26 @@ def workflow(site, token):
                                         "WFRecordingCompression": "Normal"}},
         {"WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
          "WFWorkflowActionParameters": {
-             "UUID": get, "WFURL": site.rstrip("/") + ROUTE, "WFHTTPMethod": "POST", "WFHTTPBodyType": "File",
+             "UUID": get, "WFURL": site + ROUTE + ("" if show_result else "?wait=0"), "WFHTTPMethod": "POST",
+             "WFHTTPBodyType": "File",
              "WFRequestVariable": {"Value": _output(rec, "Recorded Audio"),
                                    "WFSerializationType": "WFTextTokenAttachment"},
              "ShowHeaders": True, "WFHTTPHeaders": headers}},
-        {"WFWorkflowActionIdentifier": "is.workflow.actions.showresult",
-         "WFWorkflowActionParameters": {"Text": _text("￼", {"{0, 1}": _output(get, "Contents of URL")})}},
     ]
+    if show_result:
+        actions.append({"WFWorkflowActionIdentifier": "is.workflow.actions.showresult",
+                        "WFWorkflowActionParameters": {"Text": reply}})
+    else:
+        actions += [
+            {"WFWorkflowActionIdentifier": "is.workflow.actions.notification",
+             "WFWorkflowActionParameters": {"WFNotificationActionTitle": _text("Dispatch"),
+                                            "WFNotificationActionBody": reply, "WFNotificationActionSound": False}},
+            {"WFWorkflowActionIdentifier": "is.workflow.actions.url",
+             "WFWorkflowActionParameters": {"UUID": url, "WFURLActionURL": site + AGENT_PAGE}},
+            {"WFWorkflowActionIdentifier": "is.workflow.actions.openurl",
+             "WFWorkflowActionParameters": {"WFInput": {"Value": _output(url, "URL"),
+                                                        "WFSerializationType": "WFTextTokenAttachment"}}},
+        ]
     return {"WFWorkflowActions": actions, "WFWorkflowClientVersion": "2605.0.5", "WFWorkflowMinimumClientVersion": 900,
             "WFWorkflowMinimumClientVersionString": "900", "WFWorkflowHasShortcutInputVariables": False,
             "WFWorkflowIcon": {"WFWorkflowIconStartColor": 463140863, "WFWorkflowIconGlyphNumber": 59511},
@@ -65,13 +87,13 @@ def workflow(site, token):
             "WFWorkflowTypes": [], "WFQuickActionSurfaces": []}
 
 
-def build(site, token, out):
+def build(site, token, out, show_result=False):
     """Write the Shortcut, signed, to out (mode 600)."""
     out.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(out.parent, 0o700)
     with tempfile.TemporaryDirectory(prefix="dispatch-shortcut-") as d:
         src, signed = Path(d) / "Dispatch.shortcut", Path(d) / "signed.shortcut"
-        src.write_bytes(plistlib.dumps(workflow(site, token), fmt=plistlib.FMT_BINARY))
+        src.write_bytes(plistlib.dumps(workflow(site, token, show_result), fmt=plistlib.FMT_BINARY))
         # it prints "Unrecognized attribute string flag" lines on success; the exit status and the file are what count
         r = subprocess.run(["shortcuts", "sign", "--mode", "anyone", "--input", str(src), "--output", str(signed)],
                            capture_output=True, text=True)
@@ -87,10 +109,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--site", default=SITE, help=f"the notes site (default {SITE})")
     p.add_argument("--out", type=Path, default=OUT, help=f"the signed Shortcut (default {OUT})")
+    p.add_argument("--show-result", action="store_true",
+                   help="wait for the reply and show it as text, instead of opening the Agent page")
     args = p.parse_args()
     if not auth.TOKEN_PATH.is_file():
         sys.exit(f"no token at {auth.TOKEN_PATH}: start the notes viewer once (make notes-install)")
-    build(args.site, auth.TOKEN_PATH.read_text().strip(), args.out)
+    build(args.site, auth.TOKEN_PATH.read_text().strip(), args.out, args.show_result)
     print(f"built {args.out} ({args.out.stat().st_size // 1024} KB), for {args.site.rstrip('/')}{ROUTE}")
 
 

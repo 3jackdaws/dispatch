@@ -1,4 +1,4 @@
-"""The iPhone Shortcut (iphone/build_shortcut.py): its three actions, the URL and the token's place. Not signed here."""
+"""The iPhone Shortcut (iphone/build_shortcut.py): its actions, the URLs and the token's place. Not signed here."""
 import importlib.util
 import os
 import unittest
@@ -14,16 +14,17 @@ class Workflow(unittest.TestCase):
         self.wf = build_shortcut.workflow("https://notes.example/", "tok-123")
         self.actions = self.wf["WFWorkflowActions"]
 
-    def test_record_then_post_then_show(self):
+    def test_record_then_post_then_notify_and_open_the_agent_page(self):
         self.assertEqual([a["WFWorkflowActionIdentifier"] for a in self.actions],
                          ["is.workflow.actions.recordaudio", "is.workflow.actions.downloadurl",
-                          "is.workflow.actions.showresult"])
+                          "is.workflow.actions.notification", "is.workflow.actions.url",
+                          "is.workflow.actions.openurl"])
         rec = self.actions[0]["WFWorkflowActionParameters"]
         self.assertEqual((rec["WFRecordingStart"], rec["WFRecordingEnd"]), ("Immediately", "On Tap"))
 
     def test_the_recording_is_the_body_and_the_token_a_bearer_header_not_in_the_url(self):
         rec, get = (a["WFWorkflowActionParameters"] for a in self.actions[:2])
-        self.assertEqual(get["WFURL"], "https://notes.example/api/voice/shortcut")
+        self.assertEqual(get["WFURL"], "https://notes.example/api/voice/shortcut?wait=0")  # answers once it's sent
         self.assertNotIn("tok-123", get["WFURL"])
         self.assertEqual((get["WFHTTPMethod"], get["WFHTTPBodyType"]), ("POST", "File"))
         self.assertEqual(get["WFRequestVariable"]["Value"]["OutputUUID"], rec["UUID"])
@@ -31,10 +32,19 @@ class Workflow(unittest.TestCase):
         self.assertEqual((item["WFKey"]["Value"]["string"], item["WFValue"]["Value"]["string"]),
                          ("Authorization", "Bearer tok-123"))
 
-    def test_the_result_shown_is_the_reply(self):
-        get = self.actions[1]["WFWorkflowActionParameters"]
-        text = self.actions[2]["WFWorkflowActionParameters"]["Text"]["Value"]
-        self.assertEqual(text["attachmentsByRange"]["{0, 1}"]["OutputUUID"], get["UUID"])
+    def test_the_notification_says_what_was_sent_and_the_agent_page_opens_without_the_token(self):
+        get, note, url, opened = (a["WFWorkflowActionParameters"] for a in self.actions[1:])
+        body = note["WFNotificationActionBody"]["Value"]
+        self.assertEqual(body["attachmentsByRange"]["{0, 1}"]["OutputUUID"], get["UUID"])
+        self.assertEqual(url["WFURLActionURL"], "https://notes.example/#/agent")
+        self.assertEqual(opened["WFInput"]["Value"]["OutputUUID"], url["UUID"])
+
+    def test_show_result_waits_for_the_reply_and_shows_it(self):
+        actions = build_shortcut.workflow("https://notes.example", "tok-123", show_result=True)["WFWorkflowActions"]
+        get, shown = (a["WFWorkflowActionParameters"] for a in actions[1:])
+        self.assertEqual([a["WFWorkflowActionIdentifier"] for a in actions][-1], "is.workflow.actions.showresult")
+        self.assertEqual(get["WFURL"], "https://notes.example/api/voice/shortcut")
+        self.assertEqual(shown["Text"]["Value"]["attachmentsByRange"]["{0, 1}"]["OutputUUID"], get["UUID"])
 
 
 if __name__ == "__main__":

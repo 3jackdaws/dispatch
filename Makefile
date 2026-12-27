@@ -80,7 +80,8 @@ notes-logs:
 android:
 	android/build.sh
 
-# The iPhone Shortcut (iphone/build_shortcut.py): signed, with the token in it, served at /download/dispatch.shortcut
+# The iPhone Shortcut (iphone/build_shortcut.py): signed, with the token in it, served at /download/dispatch.shortcut.
+# It sends the recording and opens the Agent page in Safari (--show-result: waits and shows the reply instead)
 shortcut:
 	$(PY) iphone/build_shortcut.py
 
