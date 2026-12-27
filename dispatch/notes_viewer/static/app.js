@@ -1225,9 +1225,44 @@
     }
   }
 
+  // ---- the sidebar's foot (a wide screen only): whether Dispatch is answering and on how many endpoints, and the
+  // workers running, which the Agent section's badge counts too ----------------------------------------------------
+  const SIDE_POLL_MS = 15000;
+  const menuFoot = document.getElementById('menu-foot');
+  const agentBadge = document.getElementById('agent-badge');
+
+  async function sideFoot() {
+    if (!wide.matches || document.hidden) return;
+    const [status, workers] = await Promise.all([
+      api('/api/voice/status', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
+      workersJson().catch(() => null),
+    ]);
+    const lines = [];
+    if (status) {
+      const svc = status.service;
+      const live = status.endpoints.filter((ep) => ep.enabled && ep.running).length;
+      const [word, tone] = svc.answering ? ['Answering', 'ok'] : svc.loaded ? ['Not answering', 'warn'] : ['Stopped', 'off'];
+      lines.push(h('a', { href: '#/voice' }, h('span', { class: `dot ${tone}` }),
+        svc.answering ? `${word} · ${live} endpoint${live === 1 ? '' : 's'}` : word));
+    }
+    const running = workers ? workers.filter((w) => w.status === 'running') : [];
+    if (running.length) {
+      lines.push(h('a', { href: '#/agent' }, h('span', { class: 'spin' }),
+        running.length === 1 ? `${running[0].label || 'a worker'} is working` : `${running.length} workers running`));
+    }
+    agentBadge.textContent = running.length || '';
+    agentBadge.hidden = !running.length;
+    menuFoot.replaceChildren(...lines);
+    menuFoot.hidden = !lines.length;
+  }
+  sideFoot();
+  setInterval(sideFoot, SIDE_POLL_MS);
+  wide.addEventListener('change', sideFoot);
+
   window.addEventListener('hashchange', route);
   wide.addEventListener('change', () => { if (location.hash.startsWith('#/view/')) route(); }); // beside its folder, or not
   document.addEventListener('visibilitychange', () => {
+    sideFoot();
     if (!document.hidden && /^#\/agent(\/|$)/.test(location.hash)) {
       route();
     }
