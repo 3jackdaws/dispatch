@@ -3,10 +3,10 @@
 - **Token**: `notes-viewer.token` (gitignored, created with mode 600 on first run; `NOTES_VIEWER_TOKEN_FILE` moves it).
   It is compared in constant time and accepted as `?token=` or as the cookie `nv_auth` (and, on the iPhone Shortcut's
   route only, as `Authorization: Bearer`, see below). Anyone with it can read the notes folder.
-- **Read-only, except the controls**: GET and HEAD only. The one exception is POST on `/api/voice/...`, the voice
-  controls and the text box, which also require the header `X-Notes-Viewer: 1` (the Shortcut's route instead takes
-  the token only as a Bearer header). A cross-site form cannot send that
-  header, and a cross-site fetch would need a CORS preflight this server never answers. The notes folder itself is
+- **Read-only, except the controls**: GET and HEAD only. The exceptions are POST on `/api/voice/...`, the voice
+  controls and the text box, and POST and DELETE on `/api/desk/...` (the Mac's tabs, below), which also require the
+  header `X-Notes-Viewer: 1` (the Shortcut's route instead takes the token only as a Bearer header). A cross-site form
+  cannot send that header, and a cross-site fetch would need a CORS preflight this server never answers. The notes folder itself is
   never written.
 - **Voice controls are an allowlist**: `service/start|stop|restart`, and `endpoints/<id>` with only `enabled`, `input`
   and `output` (the id must be a slug). The voice service's own paths are never passed through. The GETs are
@@ -84,6 +84,32 @@
   `~/.config/dispatch/iphone/Dispatch.shortcut` (mode 600, outside the repo; `NOTES_VIEWER_SHORTCUT` moves it), and
   `GET /download/dispatch.shortcut` serves that one fixed file, token-gated like the APK (cookie or `?token=`, not
   the Bearer header).
+- **From the Mac itself**: some of the app is only for the Mac the notes viewer runs on (Dispatch.app's window, or a
+  browser there), on top of the token. A request is from the Mac (`Handler._local`) only if its client address is
+  loopback, its `Host` is `127.0.0.1`, `::1` or `localhost`, and it carries none of `Forwarded`, `X-Forwarded-For`,
+  `X-Forwarded-Host`, `X-Real-Ip`, `Cf-Connecting-Ip`, `Cf-Ray`, `True-Client-Ip` or `Via`. The tunnel's connector runs
+  on the Mac too, so its requests come from loopback; it names the public host and adds Cloudflare's headers, which is
+  why the host and the headers count and not the address alone. Anything else gets 403 `only from the Mac itself`. The
+  page served to such a request has `<body class="on-mac">`, which only shows the menu entries; the server checks
+  every request itself. What it covers:
+  - **Any agent on the Agent page**: `GET /api/agents` lists every agent (the notes agent alone anywhere else), and
+    `?dir=<directory>` on `/api/agent`, `/api/voice/workers` and `/api/voice/workers/<id>` picks one other than the
+    notes agent. `POST /api/voice/desk-prompt` with exactly `{"directory", "text"}` types to it, from the Mac's own
+    endpoint as Dispatch's own page did (Dispatch checks the directory is an agent's).
+  - **The Mac's tabs** (Voice input, Audio, Transcripts, Activity, Status; `static/desk.js`, which was Dispatch's own
+    page, ui.html): `/api/desk/<path>` relays to the service's `<path>` (`notes_viewer/desk.py`), and only for the
+    method and path pairs in `desk.ROUTES`, each `{segment}` one percent-encoded segment that may not be, or decode
+    to, `.`, `..`, or anything with `/` or `\`. Any other path is a 404 that never reaches the service. The token is
+    dropped from the query. A write (POST, DELETE) also needs `X-Notes-Viewer: 1`, a body of at most 64 KB, and is
+    logged with its method and path. `GET /api/desk/events` relays the service's event stream. DELETE is answered on
+    `/api/desk/` only (405 elsewhere); PUT, PATCH and OPTIONS are refused.
+
+  Why the Mac and not the token alone: these change what the service listens for and where speech goes (wake phrases,
+  endpoints, voices), restart it, play audio in the house, read every transcript and the log, and show the phone
+  setup link, which holds the token itself. The token reaches phones and the iPhone Shortcut and works from anywhere
+  through the tunnel, so a leaked token would hand all of that out; on the Mac it is what the service's own page
+  (127.0.0.1:8881, loopback only, no login) already allowed. The phone keeps its own narrower controls under
+  `/api/voice` (the service on or off, an endpoint's mute and devices, the schedule's cancel), which work anywhere.
 - **Paths** are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is
   refused.
 - **HTML notes** are served with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups

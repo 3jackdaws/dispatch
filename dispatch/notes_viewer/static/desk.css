@@ -1,0 +1,126 @@
+/* The desktop's tabs (desk.js): Voice input, Audio, Transcripts, Activity and Status, as Dispatch's own page had them,
+   in the notes viewer's colours. Everything is under .desk, so none of it reaches the rest of the app. */
+.desk {
+  --ink: var(--fg); --card: var(--panel); --tint: var(--code-bg);
+  --ok: #1a7f37; --warn: #bf8700; --bad: #cf222e;
+  font-size: 14px; line-height: 1.45; padding: 12px 16px 40px; max-width: 1200px; margin: 0 auto;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .desk { --ok: #4cc38a; --warn: #f0a040; --bad: #ff7a6b; }
+}
+:root[data-theme="dark"] .desk { --ok: #4cc38a; --warn: #f0a040; --bad: #ff7a6b; }
+
+.desk-head { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
+.desk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.desk-card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+.desk-card[hidden] { display: none; }
+.desk .wide { grid-column: 1 / -1; }
+.desk h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.desk h3 { font-size: 13px; margin: 0 0 8px; font-weight: 600; }
+.desk .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; flex: none; }
+.desk .dot.ok { background: var(--ok); } .desk .dot.warn { background: var(--warn); } .desk .dot.bad { background: var(--bad); }
+.desk details.fold > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
+.desk details.fold > summary::-webkit-details-marker { display: none; }
+.desk details.fold > summary::before { content: "\25B8"; color: var(--muted); font-size: 11px; transition: transform .15s; }
+.desk details.fold[open] > summary::before { transform: rotate(90deg); }
+.desk details.fold > summary h2 { margin: 0; }
+.desk details.fold[open] > summary { margin-bottom: 10px; }
+.desk .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 10px; margin: 0 0 8px; }
+.desk .kv div:nth-child(odd) { color: var(--muted); }
+.desk button { font: inherit; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; margin: 0 6px 6px 0; }
+.desk button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.desk button.danger { color: var(--bad); }
+.desk button.on { background: var(--bad); border-color: var(--bad); color: #fff; }
+.desk button:disabled { opacity: .5; cursor: default; }
+.desk button.small { padding: 3px 8px; margin: 0; }
+.desk select, .desk input[type=text], .desk input[type=number] { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); max-width: 100%; }
+.desk label { display: block; color: var(--muted); font-size: 12px; margin: 8px 0 3px; }
+.desk label.check { display: inline-flex; gap: 6px; align-items: center; color: var(--ink); font-size: 14px; margin: 0; }
+.desk .hrow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.desk .spacer { flex: 1; }
+.desk .meter { height: 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; margin: 6px 0; }
+.desk .meter > div { height: 100%; width: 0; background: var(--ok); transition: width .15s linear; }
+.desk pre { margin: 0; max-height: 260px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+.desk code { font: 12px ui-monospace, Menlo, monospace; }
+.desk .msg { color: var(--muted); font-size: 12px; min-height: 1em; }
+.desk .err { color: var(--bad); }
+.desk .pill { display: inline-block; margin: 0; padding: 2px 9px; border: 0; border-radius: 10px; font-size: 12px; vertical-align: baseline; background: var(--tint); color: var(--muted); }
+.desk .pill.ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+.desk .pill.bad { background: color-mix(in srgb, var(--bad) 20%, transparent); color: var(--bad); }
+.desk .pill.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+.desk .bar { width: 180px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.desk .bar[hidden] { display: none; }
+.desk .bar > div { height: 100%; width: 0; background: var(--accent); border-radius: 3px; }
+.desk .bar.unknown > div { width: 30%; animation: desk-sweep 1.4s ease-in-out infinite alternate; }
+@keyframes desk-sweep { from { margin-left: 0; } to { margin-left: 70%; } }
+.desk #vText { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+.desk #vText.live { color: var(--ink); }
+.desk #vText .partial { color: var(--muted); }
+.desk .warnbox { margin-top: 10px; padding: 8px 10px; border-radius: 7px; background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); font-size: 13px; }
+.desk .warnbox button { margin: 0 0 0 8px; }
+.desk .group { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.desk .fields { display: grid; grid-template-columns: 130px minmax(0, auto); gap: 8px 12px; align-items: center; justify-content: start; }
+.desk .fields > label:not(.check) { margin: 0; font-size: 13px; }
+.desk #settings:not(.on) .dim { opacity: .5; }
+.desk #wake { border-collapse: separate; border-spacing: 0 6px; margin: 4px 0 8px; }
+.desk #wake td { padding: 0 8px 0 0; }
+.desk #wake input.phrase { width: 150px; }
+.desk #wake input.dir { width: 190px; }
+.desk #wake.off input.phrase { color: var(--muted); }
+.desk #voices { border-collapse: separate; border-spacing: 0 4px; margin: 4px 0 8px; }
+.desk #voices td { padding: 0 12px 0 0; font-size: 13px; vertical-align: top; }
+.desk #voices tr.enrollment td { font-size: 12px; color: var(--muted); }
+.desk #voices tr.enrollment td:first-child { padding-left: 14px; white-space: nowrap; }
+.desk #voices .said { font-style: italic; color: var(--ink); max-width: 520px; }
+.desk #voices .low { color: var(--bad); }
+.desk .phrase-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0; }
+.desk .phrase-row input.dir { width: 170px; }
+.desk .tablewrap { overflow-x: auto; }
+.desk #endpoints { border-collapse: collapse; width: 100%; margin: 6px 0 4px; }
+.desk #endpoints td { padding: 7px 10px 7px 0; border-top: 1px solid var(--line); vertical-align: middle; }
+.desk #endpoints tr.dim { opacity: .55; }
+.desk #endpoints td.empty { color: var(--muted); }
+
+/* Transcripts: days as headings, each phrase a row, newest first */
+.desk #trList { list-style: none; margin: 0; padding: 0; }
+.desk #trList li.day { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; margin: 16px 0 6px; }
+.desk #trList li.day:first-child { margin-top: 0; }
+.desk #trList li.tr-row { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); margin-bottom: 6px; overflow-wrap: anywhere; }
+.desk #trList li.tr-row.quiet { opacity: .6; }
+.desk #trList .top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+.desk #trList .top time { font-variant-numeric: tabular-nums; color: var(--ink); }
+.desk #trList .said { margin-top: 4px; }
+.desk #trList .sent { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.desk #trList .why { margin-top: 2px; color: var(--muted); font-size: 12px; }
+.desk #trList li.tr-note { color: var(--muted); }
+.desk #trList .top button { margin: 0; padding: 1px 8px; font-size: 12px; }
+.desk #trList .said.two { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 8px; align-items: baseline; }
+.desk #trList .said .who { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.desk #trList .said .pk { color: var(--muted); font-size: 13px; }
+.desk #trList .said .meta { display: inline; margin: 0 0 0 6px; font-size: 11px; color: var(--muted); }
+.desk #trList .said.two + .said.two { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--line); }
+.desk #trList .said .pct { margin-left: 6px; font-size: 11px; color: var(--muted); }
+.desk #trList .said .pct.weak { color: var(--warn); font-weight: 600; }
+.desk #trList .said mark { background: color-mix(in srgb, var(--warn) 35%, transparent); color: inherit; border-radius: 3px; }
+.desk #trList .said .near { background: color-mix(in srgb, var(--accent) 14%, transparent); border-radius: 3px; }
+.desk #trMore[hidden] { display: none; }
+
+/* Status: the checks from /v1/status, grouped by service */
+.desk .statusGroup { margin: 0 0 14px; }
+.desk .statusGroup h3 { margin: 8px 0 4px; }
+.desk .statusRow { display: grid; grid-template-columns: 12px minmax(150px, 240px) 1fr; gap: 2px 10px; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--line); }
+.desk .statusRow .dot { align-self: center; }
+.desk .statusName { font-weight: 500; }
+.desk .statusDetail { color: var(--muted); word-break: break-word; }
+.desk .statusLine { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); padding: 0 0 2px 22px; white-space: pre-wrap; word-break: break-all; }
+/* the phone setup QR: dark modules on white in either theme, so a camera reads it */
+.desk #phoneQr svg { display: block; width: 220px; height: 220px; margin-top: 10px; background: #fff; border-radius: 6px; }
+
+@media (max-width: 560px) {
+  .desk .statusRow { grid-template-columns: 12px 1fr; } .desk .statusDetail { grid-column: 2; }
+}
+@media (max-width: 480px) {
+  .desk .kv { grid-template-columns: 90px 1fr; } .desk .fields { grid-template-columns: 1fr; }
+  .desk #wake, .desk #wake tbody, .desk #wake tr, .desk #wake td { display: block; }
+  .desk #wake tr { margin-bottom: 10px; } .desk #wake td { padding: 0 0 4px; }
+}

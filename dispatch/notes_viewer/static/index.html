@@ -16,6 +16,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/desk.css">
 <link rel="stylesheet" href="/static/vendor/hl-light.css" media="(prefers-color-scheme: light)">
 <link rel="stylesheet" href="/static/vendor/hl-dark.css" media="(prefers-color-scheme: dark)">
 </head>
@@ -55,11 +56,20 @@
   <a href="#/agent" data-tab="agent">Agent</a>
   <a href="#/voice" data-tab="voice">Voice</a>
   <a href="#/schedule" data-tab="schedule">Schedule</a>
+  <!-- the desktop's tabs (desk.js): shown on the Mac itself only (server.py marks the body), checked on every call -->
+  <p class="menu-head mac-only">On this Mac</p>
+  <a href="#/voice-input" data-tab="voice-input" class="mac-only">Voice input</a>
+  <a href="#/audio" data-tab="audio" class="mac-only">Audio</a>
+  <a href="#/transcripts" data-tab="transcripts" class="mac-only">Transcripts</a>
+  <a href="#/activity" data-tab="activity" class="mac-only">Activity</a>
+  <a href="#/status" data-tab="status" class="mac-only">Status</a>
 </nav>
 <script src="/static/vendor/marked.min.js"></script>
 <script src="/static/vendor/purify.min.js"></script>
 <script src="/static/vendor/highlight.min.js"></script>
 <script src="/static/agent.js"></script>
+<script src="/static/vendor/qrcode.js"></script>
+<script src="/static/desk.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/phone.js"></script>
 </body>

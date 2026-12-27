@@ -8,6 +8,8 @@
  *   #/agent/worker/<id>    one worker's transcript in place of the conversation, with a box for a follow-up
  *   #/voice                Dispatch: its service (start, stop, restart) and each endpoint's mute and devices
  *   #/schedule             the timers, alarms and scheduled requests, counting down, each with a cancel button
+ *   #/voice-input #/audio #/transcripts #/activity #/status
+ *                          the desktop's tabs (desk.js), on the Mac itself only: Dispatch's settings and controls
  */
 (() => {
   'use strict';
@@ -37,6 +39,8 @@
   const KIND_LABEL = { folder: 'Folder', markdown: 'Markdown', html: 'HTML', image: 'Image', pdf: 'PDF', text: 'Text', binary: 'File' };
   const LAST_SECTION = 'nv.section'; // localStorage: the section the app opens on
   const SECTION_HOME = { files: '#/files/', view: '#/files/', agent: '#/agent', house: '#/agent', workers: '#/agent', voice: '#/voice', schedule: '#/schedule' };
+  const DESK = window.deskView.SECTIONS; // the desktop's tabs, {section: title} (desk.js)
+  for (const section of Object.keys(DESK)) SECTION_HOME[section] = `#/${section}`;
 
   let pollTimer = null;
   let renderId = 0; // guards against an old async render finishing after a newer route
@@ -159,7 +163,7 @@
       ev.preventDefault();
       closeMenu();
     } else if (ev.key === 'Tab') { // focus stays in the menu while it is open
-      const links = [...menu.querySelectorAll('a')];
+      const links = [...menu.querySelectorAll('a')].filter((a) => a.offsetParent !== null); // not the Mac's, elsewhere
       const at = links.indexOf(document.activeElement);
       if (ev.shiftKey && at <= 0) { ev.preventDefault(); links[links.length - 1].focus(); }
       else if (!ev.shiftKey && (at === -1 || at === links.length - 1)) { ev.preventDefault(); links[0].focus(); }
@@ -204,7 +208,8 @@
   function lastSection() {
     let s = null;
     try { s = localStorage.getItem(LAST_SECTION); } catch (_) { /* private mode */ }
-    return Object.values(SECTION_HOME).includes(s) ? s : SECTION_HOME.agent;
+    const mine = Object.values(SECTION_HOME).includes(s) && (onMac || !DESK[s.slice(2)]);
+    return mine ? s : SECTION_HOME.agent;
   }
 
   function showError(msg) {
@@ -1097,6 +1102,7 @@
     const id = ++renderId;
     stopPolling();
     stopLive();
+    window.deskView.stop();
     closeMenu();
     app.classList.remove('full');
     const { section } = parseHash();
@@ -1122,6 +1128,11 @@
       } else if (section === 'voice') {
         sessionMode(false, false);
         await renderVoice(id);
+      } else if (DESK[section]) {
+        sessionMode(false, false);
+        setChrome({ title: DESK[section], tab: section });
+        if (!onMac) throw new Error('This is only on the Mac itself.');
+        window.deskView.mount(section, app);
       } else if (section === 'view') {
         sessionMode(false, false);
         await renderFile(arg, id);
@@ -1131,7 +1142,7 @@
       }
     } catch (e) {
       if (id === renderId) {
-        const tab = section === 'agent' ? 'agent' : ['voice', 'schedule'].includes(section) ? section : 'files';
+        const tab = section === 'agent' ? 'agent' : ['voice', 'schedule'].includes(section) || DESK[section] ? section : 'files';
         setChrome({ title: 'Dispatch', tab, back: tab === 'agent' && arg ? '#/agent' : null });
         showError(e.message);
       }

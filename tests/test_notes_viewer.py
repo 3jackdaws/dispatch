@@ -6,6 +6,7 @@ import http.server
 import json
 import logging
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -29,7 +30,7 @@ SID = "aaaaaaaa-1111-2222-3333-444444444444"
 os.environ["NOTES_VIEWER_ROOT"] = str(NOTES)
 os.environ["NOTES_VIEWER_PROJECTS"] = str(PROJECTS)
 
-from dispatch.notes_viewer import agent_view, auth, files, passes, server, shortcut, voice_control  # noqa: E402
+from dispatch.notes_viewer import agent_view, auth, desk, files, passes, server, shortcut, voice_control  # noqa: E402
 from dispatch import prompt_meta  # noqa: E402
 
 
@@ -449,6 +450,17 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             return self._send({"voice": {"wake_phrases": [{"phrase": "hey notes", "action": "agent:" + str(NOTES)},
                                                           {"phrase": "hey there", "action": "agent:/Users/x/elsewhere"},
                                                           {"phrase": "type", "action": "type"}]}})
+        if self.path.startswith("/v1/log"):  # the path it was asked for, so a test sees the query that came
+            return self._send({"lines": [self.path]})
+        if self.path == "/v1/events":  # the whole stream (the desktop's tabs): two events, then the end
+            events = [{"channel": "voice", "event": "voice", "state": "idle"},
+                      {"channel": "agent", "event": "agent-transcript", "directory": "/elsewhere", "messages": []}]
+            body = "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/v1/web/iphone/said?since="):
             since = int(self.path.split("=", 1)[1])
             said = [{"seq": 1, "text": "first"}, {"seq": 2, "text": "second"}]
@@ -497,6 +509,8 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             return self._send({"sent": True, "id": self.path.split("/")[3], "status": "running"})
         if self.path == "/v1/agents/prompt":
             return self._send({"sent": True, "directory": body.get("directory"), "session": "s-2"})
+        if self.path in ("/v1/audio/stop", "/v1/config"):
+            return self._send({"ok": True})
         self._send({"errors": ["no"]}, 404)
 
 
@@ -1128,6 +1142,83 @@ class FromTheMac(_Relay):
         for bad in ({"text": "x"}, {"directory": self.ELSEWHERE, "text": ""}, {**body, "endpoint": "office"}):
             self.assertEqual(self.call("/api/voice/desk-prompt", headers=self.ok_headers(), body=bad)[0], 400)
         self.assertEqual(len(FakeService.seen), 1)
+
+
+class Desk(_Relay):
+    """The desktop's tabs (desk.py): Dispatch's own calls relayed, for the paths it lists, from the Mac itself only, and
+    a write with the header."""
+    REMOTE = FromTheMac.REMOTE
+    get = FromTheMac.get
+
+    def test_a_read_is_relayed_from_the_mac_only(self):
+        status, body = self.get("/api/desk/status")
+        self.assertEqual((status, body["endpoints"][0]["name"]), (200, "Office"))
+        status, body = self.get(f"/api/desk/v1/log?lines=120&token={self.token}")
+        self.assertEqual(body, {"lines": ["/v1/log?lines=120"]})  # the query as it came, less the token
+        for headers in self.REMOTE:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.get("/api/desk/status", headers), (403, {"error": server.LOCAL_ONLY}))
+        self.assertEqual(self.call("/api/desk/status", method="GET")[0], 401)  # the Mac still needs the token
+
+    def test_only_the_listed_paths(self):
+        for path in ("/api/desk/v1/web/phone/said", "/api/desk/", "/api/desk/hud", "/api/desk/v1/voices/%2E%2E",
+                     "/api/desk/v1/status/x", "/api/desk/../v1/status"):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(path)[0], 404)
+        FakeService.seen.clear()
+        for path in ("/api/desk/v1/debug/event", "/api/desk/v1/web/phone/control", "/api/desk/v1/voices/a%2Fb/x"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, headers=self.ok_headers(), body={})[0], 404)
+        self.assertEqual(self.call("/api/desk/v1/status", method="DELETE", headers=self.ok_headers())[0], 404)
+        self.assertEqual(FakeService.seen, [])  # none of them reached the service
+
+    def test_a_write_needs_the_header_and_the_mac(self):
+        FakeService.seen.clear()
+        status, raw = self.call("/api/desk/v1/audio/stop", headers=self.ok_headers(), body={})
+        self.assertEqual((status, json.loads(raw)), (200, {"ok": True}))
+        status, _ = self.call("/api/desk/v1/voices/Ann%20B/enrollments/2", method="DELETE", headers=self.ok_headers())
+        self.assertEqual(status, 200)
+        self.assertEqual(FakeService.seen, [("/v1/audio/stop", {}), ("DELETE /v1/voices/Ann%20B/enrollments/2", None)])
+        refused = [({"X-Notes-Viewer": "1"}, 401), ({**self.ok_headers(), "X-Notes-Viewer": "0"}, 403)]
+        refused += [({**self.ok_headers(), **headers}, 403) for headers in self.REMOTE]
+        for headers, code in refused:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.call("/api/desk/v1/config", headers=headers, body={"muted": True})[0], code)
+                self.assertEqual(self.call("/api/desk/v1/schedule/a1b2c3", method="DELETE", headers=headers)[0], code)
+        self.assertEqual(len(FakeService.seen), 2)
+
+    def test_delete_is_refused_everywhere_else(self):
+        for path in ("/api/voice/schedule/a1b2c3", "/api/raw?path=doc.md", "/"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, method="DELETE", headers=self.ok_headers())[0], 405)
+
+    def test_the_event_stream_from_the_mac_only(self):
+        req = urllib.request.Request(self.base + "/api/desk/events", headers={"Cookie": f"nv_auth={self.token}"})
+        with urllib.request.urlopen(req, timeout=5) as res:
+            self.assertEqual(res.headers["Content-Type"], "text/event-stream; charset=utf-8")
+            body = res.read().decode()
+        self.assertIn('"event": "voice"', body)
+        self.assertIn('"agent-transcript"', body)  # all of it: the Mac's own page
+        for headers in self.REMOTE:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.get("/api/desk/events", headers)[0], 403)
+
+    def test_every_call_the_page_makes_is_listed(self):
+        """desk.js's calls (api(path[, body[, method]])) are ones desk.py relays: none is refused once it's out."""
+        source = (server.STATIC / "desk.js").read_text()
+        calls = re.findall(r'api\((["`])(/[^"`?]*)[^"`]*\1(,[^\n]*)?', source)
+        self.assertGreater(len(calls), 20)
+        for _, path, rest in calls:
+            path = re.sub(r"\$\{[^}]*\}", "x", path)
+            method = "DELETE" if rest and '"DELETE"' in rest else "POST" if rest else "GET"
+            with self.subTest(call=f"{method} {path}"):
+                self.assertTrue(desk.allowed(method, path))
+
+    def test_the_desk_sections_are_in_the_page(self):
+        _, page = self.call("/", method="GET", headers={"Cookie": f"nv_auth={self.token}"})
+        for name in (b"/static/desk.js", b"/static/desk.css", b"/static/vendor/qrcode.js", b'href="#/status"'):
+            self.assertIn(name, page)
+        self.assertLess(page.index(b"/static/desk.js"), page.index(b"/static/app.js"))
 
 
 class Passes(unittest.TestCase):

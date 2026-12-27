@@ -1,5 +1,5 @@
-"""HTTP server for the notes viewer. Read-only, except the voice controls: GET and HEAD everywhere, and POST on
-/api/voice/... only. Every route is behind the shared-secret token, except /n/, which a pass in the path opens.
+"""HTTP server for the notes viewer. Read-only, except the voice controls: GET and HEAD everywhere, POST on
+/api/voice/... and /api/desk/..., and DELETE on /api/desk/... only. Every route is behind the shared-secret token, except /n/, which a pass in the path opens.
 
 Routes:
   /                      app shell (index.html)
@@ -29,6 +29,9 @@ Routes:
                          (each of the three takes ?dir= for another agent's workers, from the Mac itself only)
   POST /api/voice/desk-prompt                    {directory, text}: typed on the Mac to an agent, from the Mac's own
                          endpoint as Dispatch's own page sent it (POST /v1/agents/prompt); from the Mac itself only
+  /api/desk/<path>       the desktop's controls (desk.py, static/desk.js): Dispatch's own GET, POST and DELETE calls,
+                         relayed for the paths desk.ROUTES lists only, and from the Mac itself only (403 otherwise)
+  /api/desk/events       server-sent events: all of Dispatch's events, for the desktop's tabs; the Mac itself only
   /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from Dispatch (read-only)
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
@@ -40,11 +43,11 @@ Routes:
   /download/dispatch.shortcut        the iPhone Shortcut (iphone/), built by `make shortcut`; it holds the token
   /healthz               liveness, no content
 
-A POST needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
+A POST (and a DELETE) needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
 fetch that sends it needs a CORS preflight, which this server never answers, so only this app's pages can make a change.
 The Shortcut's POST takes the token as Authorization: Bearer instead, which a cross-site request can't send either.
 The phone's audio goes through the same token check; Dispatch itself has no login, and nothing reaches it from
-here except the calls in voice_control.py.
+here except the calls in voice_control.py, and from the Mac itself (Handler._local) the ones desk.py lists.
 
 HTML notes are served with CSP `sandbox` and without allow-same-origin, so a note's script runs in an opaque origin:
 it has no cookie, no localStorage, and no same-origin request, so it cannot reach /api or read other notes. The app's
@@ -64,7 +67,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import agent_view, auth, files, passes, shortcut, voice_control
+from . import agent_view, auth, desk, files, passes, shortcut, voice_control
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOG_PATH = os.path.expanduser("~/Library/Logs/dispatch-notes.log")
@@ -222,6 +225,14 @@ def make_handler(token: str):
                 if head:
                     return self._send(200, b"", "text/event-stream; charset=utf-8", extra, head=True)
                 return self._voice_events(extra)
+            if path.startswith("/api/desk/"):  # the desktop's controls (desk.py): the Mac itself only
+                if not self._local():
+                    return self._json(403, {"error": LOCAL_ONLY}, head=head, headers=extra)
+                if path == "/api/desk/events":  # a stream
+                    if head:
+                        return self._send(200, b"", "text/event-stream; charset=utf-8", extra, head=True)
+                    return self._desk_events(extra)
+                return self._desk("GET", path[len("/api/desk"):], url.query, None, head, extra)
             if path.startswith("/api/voice/web/") and path.endswith("/events"):  # a phone's page session (a stream)
                 eid = path[len("/api/voice/web/"):-len("/events")]
                 if head:
@@ -454,6 +465,66 @@ def make_handler(token: str):
             except OSError:
                 pass  # the page went away, or Dispatch's stream ended: the session is over either way
 
+        def _desk(self, method, service_path, query, body, head, extra):
+            """/api/desk/<service path>: relayed to the service when desk.py allows it, its answer passed back as it
+            is. The caller has checked the token and that the request is from the Mac (and the header, for a write)."""
+            if not desk.allowed(method, service_path):
+                return self._json(404, {"error": "not found"}, head=head, headers=extra)
+            try:
+                status, ctype, data = desk.call(method, service_path, desk.query_without_token(query), body)
+            except OSError:
+                return self._json(503, {"error": "Dispatch is not answering"}, head=head, headers=extra)
+            return self._send(status, data, ctype, {**extra, "Cache-Control": "no-store"}, head)
+
+        def _desk_events(self, extra):
+            """Server-sent events: the service's whole event stream (desk.events), for the desktop's tabs; relayed line
+            by line until either side goes away (the page's EventSource reconnects)."""
+            try:
+                upstream = desk.events()
+            except OSError:
+                return self._json(503, {"error": "Dispatch is not answering"}, headers=extra)
+            self.send_response(200)
+            for k, v in BASE_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            for k, v in extra.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.close_connection = True
+            try:
+                with upstream:
+                    for line in upstream:
+                        self.wfile.write(line)
+                        self.wfile.flush()
+            except OSError:
+                pass
+
+        def _desk_write(self, method):
+            """POST or DELETE /api/desk/<service path>: the token, the Mac itself and the header, then desk.py's list."""
+            url = urlsplit(self.path)
+            query = parse_qs(url.query, keep_blank_values=True)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._json(400, {"error": "bad Content-Length"})
+            if length > desk.BODY_LIMIT:
+                self.close_connection = True
+                return self._json(413, {"error": "too large"})
+            raw = self.rfile.read(length) if length > 0 else b""
+            cookies = self._authorised(query)
+            if cookies is None:
+                return self._json(401, {"error": "not authorised"})
+            if self.headers.get(CONTROL_HEADER) != "1":
+                return self._json(403, {"error": f"{CONTROL_HEADER}: 1 header required"}, headers=cookies)
+            if not self._local():
+                return self._json(403, {"error": LOCAL_ONLY}, headers=cookies)
+            service_path = url.path[len("/api/desk"):]
+            log.info("desk: %s %s", method, service_path[:80])
+            return self._desk(method, service_path, url.query, raw if method == "POST" else None, False, cookies)
+
         def _web_post(self, rest, raw, query, cookies):
             """POST /api/voice/web/<id>/audio (the page's microphone, with ?session=) or /control (its talk button and
             listening): relayed to Dispatch, which checks the session (voice_control.py)."""
@@ -499,9 +570,18 @@ def make_handler(token: str):
             self._json(405, {"error": "read-only"})
 
         def do_POST(self):
-            if urlsplit(self.path).path == SHORTCUT_ROUTE:
+            path = urlsplit(self.path).path
+            if path == SHORTCUT_ROUTE:
                 return self._shortcut()
+            if path.startswith("/api/desk/"):
+                return self._desk_write("POST")
             self._control()
+
+        def do_DELETE(self):
+            if urlsplit(self.path).path.startswith("/api/desk/"):
+                return self._desk_write("DELETE")
+            self.close_connection = True
+            self._refuse()
 
         def _shortcut(self):
             """POST /api/voice/shortcut: an iPhone Shortcut's recording -> the notes agent's reply, as text/plain
@@ -620,7 +700,7 @@ def make_handler(token: str):
                 return self._json(status, result, headers=cookies)
             return self._json(404, {"error": "not found"}, headers=cookies)
 
-        do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _refuse
+        do_PUT = do_PATCH = do_OPTIONS = _refuse
 
     return Handler
 

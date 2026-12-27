@@ -1,13 +1,14 @@
-"""Mock screenshots of Dispatch's web UI and the notes app (phone).
+"""Mock screenshots of the notes app, on the Mac (a wide window, as Dispatch.app shows it) and on a phone.
 
-A mock voice service (fixtures from the real API's shapes, made-up content) serves ui.html on :8896 and answers the
-notes viewer's voice calls. The real notes viewer runs on :8897 against a mock notes folder and the mock agent's session.
+A mock voice service (fixtures from the real API's shapes, made-up content) on :8896 answers the notes viewer's calls.
+The real notes viewer runs on :8897 against a mock notes folder and the mock agent's session: the Mac's shots come
+from 127.0.0.1 (so they have the Mac's tabs), the phone's through a made-up tunnel (X-Forwarded-For, so they don't).
 The fixtures in screenshots/fixtures/ are the shapes of /status, /v1/endpoints and /v1/status, scrubbed; everything
 else (notes, sessions, transcripts, agent messages, log) is made up below. Nothing touches the running services.
 
 Needs Playwright with Chromium in some Python (not the project's .venv, which runs the notes viewer):
   python3 -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/python -m playwright install chromium
-  /tmp/pw/bin/python docs/make_screenshots.py      # writes docs/screenshots/*.png
+  /tmp/pw/bin/python docs/make_screenshots.py      # writes docs/screenshots/*.png (or the folder given)
 """
 import json
 import os
@@ -207,20 +208,7 @@ class Voice(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if path == "/":
-            body = (REPO / "dispatch/ui.html").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body)
-        elif path.startswith("/static/"):
-            f = REPO / "dispatch/static" / path[len("/static/"):]
-            ctype = {".css": "text/css", ".js": "text/javascript"}.get(f.suffix, "application/octet-stream")
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.end_headers()
-            self.wfile.write(f.read_bytes())
-        elif path == "/status":
+        if path == "/status":
             self.send_json(STATUS)
         elif path == "/health":
             self.send_json({"ready": True, "mute": False, "queued": 0, "voice": "idle", "muted": False})
@@ -241,6 +229,18 @@ class Voice(BaseHTTPRequestHandler):
             self.send_json(V1STATUS)
         elif path == "/v1/log":
             self.send_json(LOG)
+        elif path == "/v1/watchdog":
+            self.send_json({"now": NOW, "state": {"checked": NOW - 20, "jobs": {"com.dispatch.voice": {
+                "summary": "running", "detail": ""}}}, "events": [], "restarts": {}})
+        elif path == "/v1/voices":
+            self.send_json({"ready": True, "loaded": True, "latency": {"median_ms": 18, "p95_ms": 31},
+                            "voices": [], "enrolling": None})
+        elif path == "/v1/workers":
+            self.send_json({"workers": []})
+        elif path == "/v1/transcripts/heard":
+            self.send_json({"heard": []})
+        elif path == "/v1/phone-setup":
+            self.send_json({"link": "https://notes.example.com/?token=mock"})
         elif path == "/v1/audio/level":
             self.send_json({"rms": 0.004, "peak": 0.02, "age": 0.05})
         elif path == "/v1/events" or path == "/v1/voice/events":
@@ -367,17 +367,23 @@ def main():
 
 
 def desktop(browser):
-    for scheme in ("light",):
-        ctx = browser.new_context(viewport={"width": 1280, "height": 820}, device_scale_factor=2, color_scheme=scheme)
+    """The notes viewer in a wide window on the Mac itself (as Dispatch.app shows it): its menu has the Mac's tabs."""
+    for scheme in ("light", "dark"):
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2, color_scheme=scheme)
         page = ctx.new_page()
-        tabs = ("agent", "transcripts", "voice", "audio", "status")
-        for tab in tabs:
-            page.goto(f"http://127.0.0.1:{VOICE_PORT}/#{tab}")
-            page.reload()
+        page.goto(f"http://127.0.0.1:{NOTES_PORT}/?token=mock-token-for-screenshots")
+        page.wait_for_timeout(800)
+        views = [("agent", "#/agent"), ("note", "#/view/trips/lisbon-trip-ideas.md"), ("voice-input", "#/voice-input"),
+                 ("audio", "#/audio"), ("transcripts", "#/transcripts"), ("activity", "#/activity"),
+                 ("status", "#/status")]
+        if scheme == "dark":
+            views = [("agent", "#/agent"), ("status", "#/status")]
+        for name, hash_ in views:
+            page.goto(f"http://127.0.0.1:{NOTES_PORT}/{hash_}")
             page.wait_for_timeout(1500)
-            name = f"web-{tab}" + ("-dark" if scheme == "dark" else "")
-            page.screenshot(path=OUT / f"{name}.png")
-            print("wrote", name)
+            fn = f"mac-{name}" + ("-dark" if scheme == "dark" else "")
+            page.screenshot(path=OUT / f"{fn}.png")
+            print("wrote", fn)
         ctx.close()
 
 
@@ -387,17 +393,22 @@ def phone(browser):
                                   has_touch=True, color_scheme=scheme,
                                   user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
                                              "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 "
-                                             "Safari/604.1")
+                                             "Safari/604.1",
+                                  extra_http_headers={"X-Forwarded-For": "203.0.113.7"})  # through the tunnel
         page = ctx.new_page()
         base = f"http://127.0.0.1:{NOTES_PORT}/?token=mock-token-for-screenshots"
         page.goto(base)
         page.wait_for_timeout(800)
-        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"), ("voice", "#/voice")]
+        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"), ("voice", "#/voice"),
+                 ("menu", "#/files/"), ("status", "#/status")]
         if scheme == "dark":
             views = [("agent", "#/agent")]
         for name, hash_ in views:
             page.goto(f"http://127.0.0.1:{NOTES_PORT}/{hash_}")
             page.wait_for_timeout(1500)
+            if name == "menu":
+                page.click("#menu-btn")
+                page.wait_for_timeout(400)
             fn = f"phone-{name}" + ("-dark" if scheme == "dark" else "")
             page.screenshot(path=OUT / f"{fn}.png")
             print("wrote", fn)

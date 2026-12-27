@@ -1,16 +1,19 @@
 // Service worker for the notes viewer. Bump CACHE when the shell changes.
 // App shell: network first (so a change shows on the next open), the cached copy when offline.
 // Content (/api/*): network first, cached copy when offline.
-const CACHE = 'notes-viewer-v23';
+const CACHE = 'notes-viewer-v24';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
   '/static/app.css',
+  '/static/desk.css',
   '/static/agent.js',
+  '/static/desk.js',
   '/static/app.js',
   '/static/phone.js',
   '/static/phone-worklet.js',
   '/static/vendor/marked.min.js',
+  '/static/vendor/qrcode.js',
   '/static/vendor/purify.min.js',
   '/static/vendor/highlight.min.js',
   '/static/vendor/hl-light.css',
@@ -44,8 +47,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith('/api/voice/')) {
-    return; // the voice controls and the live stream: always the network, never cached
+  if (url.pathname.startsWith('/api/voice/') || url.pathname.startsWith('/api/desk/')) {
+    return; // the voice controls, the Mac's and the live streams: always the network, never cached
   } else if (url.pathname.startsWith('/api/')) {
     event.respondWith(networkFirst(req));
   } else if (url.pathname.startsWith('/static/') || SHELL.includes(url.pathname)) {
