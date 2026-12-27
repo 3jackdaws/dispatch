@@ -44,6 +44,7 @@ SESSION_ENV = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_COD
 TRUST_PROMPT = "trust this folder"  # Claude Code's first run in a directory: only the user may answer that
 STAMPS = os.path.expanduser("~/Library/Caches/com.ian.dispatch")  # when each session last got a prompt
 PROJECTS = os.path.expanduser("~/.claude/projects")
+WORKERS = os.environ.get("DISPATCH_WORKERS") or os.path.expanduser("~/.local/state/dispatch/workers")  # work.py's state
 MAX_MESSAGES = 300  # of a transcript, kept for the app
 TOOL_ARGS = ["description", "command", "file_path", "path", "pattern", "url", "query", "prompt"]  # what a tool call shows
 
@@ -73,15 +74,18 @@ def find_claude():
 
 
 class Agent:
-    """One directory's Claude Code session. run is subprocess.run's stand-in for tests."""
+    """One directory's Claude Code session. run is subprocess.run's stand-in for tests. name and args are for a
+    session that isn't the directory's own (a dispatch work worker: its own screen name, and claude's arguments
+    instead of COMMAND's)."""
 
     def __init__(self, path, window=30 * 60, run=subprocess.run, sleep=time.sleep, clock=time.time,
-                 screen=None, claude=None, stamps=STAMPS):
+                 screen=None, claude=None, stamps=STAMPS, name=None, args=None):
         self.path, self.window = path, window
         self.run, self.sleep, self.clock = run, sleep, clock
         self.screen = screen or find_screen()
         self.claude = claude or find_claude()
-        self.name = session_name(path)
+        self.name = name or session_name(path)
+        self.args = list(COMMAND[1:] if args is None else args)
         self.stamp = os.path.join(stamps, f"agent-{self.name}")
 
     def screen_cmd(self, *args):
@@ -97,7 +101,7 @@ class Agent:
         if not self.claude:
             raise OSError("can't find the claude command")
         env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
-        self.run([self.screen, "-dmS", self.name, self.claude, *COMMAND[1:]], cwd=self.path, env=env, check=True)
+        self.run([self.screen, "-dmS", self.name, self.claude, *self.args], cwd=self.path, env=env, check=True)
         self.forget()
         self.sleep(STARTUP_SEC)
 
@@ -113,14 +117,22 @@ class Agent:
                 self.sleep(0.05)
         return ""
 
+    def trusting(self):
+        """Whether Claude Code is asking whether to trust the folder (it waits for the user's answer)."""
+        return TRUST_PROMPT in self.screen_text()
+
     def check_trusted(self):
-        if TRUST_PROMPT in self.screen_text():
+        if self.trusting():
             raise OSError(f"Claude Code asks whether to trust {self.path}. Answer it yourself "
                           f"(screen -r {self.name}, then ctrl-a d to leave it running), then say it again")
 
     def stop(self):
         if self.running():
             self.screen_cmd("-X", "quit")
+
+    def interrupt(self):
+        """Press Escape: Claude Code stops the turn under way (what the user does to stop it)."""
+        self.screen_cmd("-X", "stuff", "\033")
 
     def type(self, text):
         """Paste text literally (screen's stuff would read ^ and \\ as escapes), then press Enter."""
@@ -181,9 +193,47 @@ def transcript_dirs(path, projects=PROJECTS):
     return [os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", p)) for p in dict.fromkeys([path, os.path.realpath(path)])]
 
 
-def latest_transcript(path, projects=PROJECTS):
-    files = [f for d in transcript_dirs(path, projects) for f in glob.glob(os.path.join(d, "*.jsonl"))]
+def latest_transcript(path, projects=PROJECTS, workers=None):
+    """The newest session transcript in path, leaving out dispatch work workers' sessions (they run in the same folders
+    but are sessions of their own; workers: their session ids, default worker_sessions())."""
+    skip = worker_sessions() if workers is None else workers
+    files = [f for d in transcript_dirs(path, projects) for f in glob.glob(os.path.join(d, "*.jsonl"))
+             if os.path.basename(f)[:-len(".jsonl")] not in skip]
     return max(files, key=os.path.getmtime, default=None)
+
+
+def session_transcript(path, session, projects=PROJECTS):
+    """The transcript of one session in path (Claude Code writes it under the folder's resolved path), or None until
+    it's there."""
+    return next((f for d in transcript_dirs(path, projects) if os.path.exists(f := os.path.join(d, f"{session}.jsonl"))),
+                None)
+
+
+_worker_sessions = (None, frozenset())  # (the workers folder's mtime, their session ids)
+
+
+def worker_sessions(root=None):
+    """The session ids of dispatch work workers (work.py), from their meta.json; read again only when the workers
+    folder changed (work.py touches it after recording a new worker)."""
+    global _worker_sessions
+    root = root or WORKERS
+    try:
+        mtime = os.stat(root).st_mtime_ns
+    except OSError:
+        return frozenset()
+    if _worker_sessions[0] == (root, mtime):
+        return _worker_sessions[1]
+    ids = set()
+    for name in os.listdir(root):
+        try:
+            with open(os.path.join(root, name, "meta.json"), encoding="utf-8") as f:
+                sid = json.load(f).get("session")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if sid:
+            ids.add(sid)
+    _worker_sessions = ((root, mtime), frozenset(ids))
+    return _worker_sessions[1]
 
 
 def _clip(text, n=200):
@@ -267,10 +317,11 @@ def turn_start(entry):
 
 
 class Transcript:
-    """Follows the newest transcript of a directory's sessions, reading only what was added since."""
+    """Follows the newest transcript of a directory's sessions, reading only what was added since; or, given session,
+    that one session's (a dispatch work worker's)."""
 
-    def __init__(self, path, projects=PROJECTS):
-        self.path, self.projects = path, projects
+    def __init__(self, path, projects=PROJECTS, session=None):
+        self.path, self.projects, self.pinned = path, projects, session
         self.file, self.offset, self.rest = False, 0, b""  # False: not looked yet (None: no transcript)
         self.notice = False  # in a turn a task notification started: Claude's reply to it is left out
         self.busy = False  # Claude is in a turn (a prompt or a notice started one, and it hasn't ended)
@@ -282,7 +333,8 @@ class Transcript:
     def poll(self):
         """-> (reset, new messages), or None if nothing changed (busy included). reset: a different session (or the
         first look), whose messages these are from the start (the last MAX_MESSAGES)."""
-        latest = latest_transcript(self.path, self.projects)
+        latest = (session_transcript(self.path, self.pinned, self.projects) if self.pinned
+                  else latest_transcript(self.path, self.projects))
         reset = latest != self.file
         was_busy = self.busy
         if reset:
@@ -303,7 +355,9 @@ class Transcript:
                 entry = json.loads(line)
                 entry = queued(entry) or entry
                 turn = turn_start(entry)
-                if turn:
+                if turn == "notice" and self.busy:
+                    pass  # a notice that arrives during a turn is taken up in it: the reply to the prompt is shown
+                elif turn:
                     self.notice, self.busy = turn == "notice", True
                 elif turn_end(entry):
                     self.busy = False

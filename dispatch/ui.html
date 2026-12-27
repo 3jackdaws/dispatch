@@ -109,6 +109,9 @@
   #subList .top .dot { flex:none; }
   #subList .meta { color:var(--muted); font-size:12px; }
   #subList .doing { margin-top:4px; font:12px/1.4 ui-monospace, Menlo, monospace; white-space:pre-wrap; }
+  /* workers (dispatch work), tapping an entry and a transcript's head: chat.css; these beat #subList li's border */
+  #subList li.worker { border-style:dashed; }
+  #subList li.clickable:hover, #subList li.clickable:focus-visible { border-color:var(--accent); }
   /* the Transcripts tab: days as headings, each phrase a row, newest first */
   #trList { list-style:none; margin:0; padding:0; }
   #trList li.day { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); font-weight:600; margin:16px 0 6px; }
@@ -259,6 +262,7 @@
       <h2 style="margin:0">Agent</h2>
       <select id="agentPick" title="Which agent"></select>
       <span id="agentWhere" class="msg"></span>
+      <button id="agentBack" type="button" hidden title="Back to the agent’s conversation">← Conversation</button>
       <span class="spacer"></span>
       <span id="agentStatus" class="pill"></span>
     </div>
@@ -273,6 +277,12 @@
         <ol id="subList"></ol>
       </aside>
     </div>
+    <form id="agentSay" class="row" autocomplete="off" style="margin-top:10px">
+      <span id="agentTo" class="msg" hidden></span>
+      <input id="agentText" type="text" maxlength="2000" placeholder="Type to this agent, then Enter" style="flex:1;min-width:0">
+      <button id="agentSend" type="submit">Send</button>
+      <span id="agentSayErr" class="msg err"></span>
+    </form>
   </section>
 
   <section class="wide" data-tab="transcripts">
@@ -384,7 +394,11 @@ let dictating = null;
 const agents = {}; // directory -> {directory, name, session, messages}
 let scheduled = [], scheduleEvents = []; // the schedule, and what happened to its entries (GET /v1/schedule)
 const subagents = {}; // directory -> {directory, name, subagents: [{description, type, status, started, ended, doing, ...}]}
+const workers = {}; // directory -> the dispatch work workers reporting to it (the workers event, GET /v1/workers)
 let agentDir = null;
+// A worker's or sub-agent's transcript shown in place of the conversation (viewer.view: {kind, id, label, ...})
+const viewer = window.chat.agentViewer(api, () => renderAgent());
+let sending = false; // the Agent panel's text box has a prompt on its way
 
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
@@ -879,6 +893,8 @@ function agentDirs() {
 }
 function renderAgent() {
   const dirs = agentDirs();
+  renderSay(dirs.length > 0);
+  $("agentBack").hidden = !viewer.view;
   if (!dirs.length) {
     $("agentPick").hidden = true;
     $("agentWhere").textContent = $("agentStatus").textContent = "";
@@ -889,6 +905,7 @@ function renderAgent() {
   }
   if (!dirs.includes(agentDir)) agentDir = dirs[0];
   renderSubagents();
+  if (viewer.view) return renderView();
   const pick = $("agentPick");
   pick.hidden = dirs.length < 2;
   if (pick.dataset.key !== dirs.join("\n")) { pick.dataset.key = dirs.join("\n"); pick.replaceChildren(...dirs.map(d => el("option", { value: d }, d))); }
@@ -908,7 +925,7 @@ function renderAgent() {
   log.dataset.key = key;
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   const active = new Set(scheduled.map(e => e.id));
-  log.replaceChildren(...(msgs.length || cards.length ? window.chat.conversation(msgs, cards, { active, onCancel: cancelSchedule })
+  log.replaceChildren(...(msgs.length || cards.length ? window.chat.conversation(msgs, cards, { active, onCancel: cancelSchedule, openWorker })
     : [el("li", { className: "empty" }, "Nothing yet: say the agent’s wake phrase, a request, then the submit word.")]));
   if (atBottom || log.dataset.session !== String(t && t.session)) log.scrollTop = log.scrollHeight;
   log.dataset.session = String(t && t.session);
@@ -917,7 +934,7 @@ function renderAgent() {
 // The bubble for what's being said to the agent shown, after its conversation
 function renderLive() {
   const log = $("agentLog"), d = dictating;
-  const show = d && sameDir(d.dir, agentDir) && (d.text || d.partial);
+  const show = d && !viewer.view && sameDir(d.dir, agentDir) && (d.text || d.partial);
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   let li = $("liveBubble");
   if (!show) { if (li) li.remove(); }
@@ -949,7 +966,7 @@ function onDictation(e) {
   } else return;
   renderLive();
 }
-$("agentPick").onchange = e => { agentDir = e.target.value; renderAgent(); };
+$("agentPick").onchange = e => { agentDir = e.target.value; viewer.view = null; renderAgent(); refreshWorkers(); };
 function onAgentTranscript(ev) {
   const before = !ev.reset && agents[ev.directory] ? agents[ev.directory].messages : [];
   agents[ev.directory] = { ...ev, messages: [...before, ...ev.messages].slice(-300) };
@@ -960,20 +977,101 @@ function onSubagents(ev) {
   subagents[ev.directory] = ev;
   renderAgent();
 }
+function onWorkers(ev) {
+  const d = Object.keys(workers).find(k => sameDir(k, ev.directory)) || ev.directory;
+  workers[d] = ev.workers;
+  renderAgent();
+}
 async function loadAgents() {
   try { for (const a of (await api("/v1/agents")).agents) agents[a.directory] = a; } catch (e) {}
   try { for (const s of (await api("/v1/subagents")).subagents) subagents[s.directory] = s; } catch (e) {}
   renderAgent();
+  refreshWorkers();
 }
 
-// The sub-agents panel: the running ones, then the finished ones (chat.subagent, as on the HUD)
+// A worker report's title in the conversation: that worker's transcript, as its card in the list opens it
+function openWorker(r) {
+  const w = Object.values(workers).flat().find(x => x.id === r.id) || { id: r.id, title: r.title, status: "" };
+  viewer.open(window.chat.entryView("worker", w, agentDir));
+}
+// The sub-agents panel: the sub-agents of the session, then the workers dispatch work started for this agent, marked
+// as workers (chat.js, as on the HUD). Tapping one opens its transcript; the X on a finished worker dismisses it.
 function renderSubagents() {
   const s = agentDir && Object.values(subagents).find(x => sameDir(x.directory, agentDir));
-  const runs = s ? s.subagents : [], running = runs.filter(r => r.status === "running").length;
-  $("subCount").textContent = running ? `${running} running` : runs.length ? "none running" : "";
-  $("subList").replaceChildren(...(runs.length ? runs.map(window.chat.subagent)
-    : [el("li", { className: "empty" }, "None yet: the sub-agents Claude Code starts in this session show here.")]));
+  const w = agentDir && Object.entries(workers).find(([d]) => sameDir(d, agentDir));
+  const runs = s ? s.subagents : [], jobs = w ? w[1] : [];
+  const running = runs.filter(r => r.status === "running").length + jobs.filter(w => w.status === "running").length;
+  $("subCount").textContent = running ? `${running} running` : runs.length + jobs.length ? "none running" : "";
+  const items = window.chat.entryItems(window.chat.agentEntries(runs, jobs), agentDir,
+    { open: v => viewer.open(v), dismiss: dismissWorker });
+  $("subList").replaceChildren(...(items.length ? items
+    : [el("li", { className: "empty" }, "None yet: the sub-agents Claude Code starts in this session show here, and the workers dispatch work starts for it.")]));
 }
+// The X on a finished worker: it leaves the list here at once (the service's workers event follows), and its
+// transcript, if open, gives way to the agent's conversation
+async function dismissWorker(w) {
+  $("agentSayErr").textContent = "";
+  try { await api(window.chat.dismissPath(w.id), {}); } catch (e) { $("agentSayErr").textContent = e.message; return; }
+  viewer.dismissed(w.id);
+  for (const d of Object.keys(workers)) workers[d] = workers[d].filter(x => x.id !== w.id);
+  renderAgent();
+}
+// The workers come with the service's workers events; this asks for them when the agent shown changes
+async function refreshWorkers() {
+  const d = agentDir;
+  if (!d) return;
+  let got;
+  try { got = (await api(`/v1/workers?directory=${encodeURIComponent(d)}`)).workers; } catch (e) { return; }
+  onWorkers({ directory: d, workers: got });
+}
+
+// A worker's or sub-agent's transcript, in the conversation area, with the same bubbles as the agent's own; it
+// refreshes while it runs. Back (viewer.close) returns to the agent's conversation.
+function renderView() {
+  const log = $("agentLog"), key = viewer.key();
+  if (log.dataset.key === key) return;
+  log.dataset.key = key;
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  log.replaceChildren(...viewer.items());
+  const v = viewer.view;
+  $("agentWhere").replaceChildren(v.screen && v.status !== "closed"
+    ? el("code", { title: "Run this in a terminal to watch the worker or take over; ctrl-a d leaves it running" }, `screen -r ${v.screen}`) : "");
+  if (atBottom || !v.scrolled) { log.scrollTop = log.scrollHeight; v.scrolled = true; }
+}
+
+// The text box under the conversation: sends to the agent shown, as if said on the Mac's own endpoint; while a
+// worker's transcript is showing, a follow-up to that worker (labelled so). Off while a sub-agent's or an ended
+// worker's transcript is showing, and with no agent.
+function renderSay(hasAgent) {
+  const target = window.chat.sayTarget(viewer.view);
+  const off = !target.to || !hasAgent;
+  $("agentText").disabled = off;
+  $("agentSend").disabled = off || sending;
+  $("agentText").placeholder = target.placeholder;
+  $("agentTo").textContent = target.label;
+  $("agentTo").hidden = !target.label;
+}
+$("agentBack").onclick = () => viewer.close();
+$("agentSay").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("agentText").value.trim(), target = window.chat.sayTarget(viewer.view);
+  if (!text || !target.to || !agentDir) return;
+  sending = true;
+  renderSay(true);
+  $("agentSayErr").textContent = "";
+  try {
+    if (target.to === "worker") {
+      await api(target.path, { text });
+      viewer.refresh();
+    } else await api("/v1/agents/prompt", { directory: agentDir, text });
+    $("agentText").value = "";
+  } catch (err) {
+    $("agentSayErr").textContent = err.message;
+  } finally {
+    sending = false;
+    renderSay(true);
+  }
+};
 
 // -- status
 
@@ -1024,6 +1122,7 @@ function startEvents() {
     if (e.event === "settings") { if (status) { status.config = e.config; renderVoice(); renderAgent(); } return; }
     if (e.event === "agent-transcript") { onAgentTranscript(e); return; }
     if (e.event === "subagents") { onSubagents(e); return; }
+    if (e.event === "workers") { onWorkers(e); return; }
     if (e.event === "history") { trChanged(); return; }
     if (e.channel === "schedule") { addEvent(`${t} schedule ${e.event}: ${e.text || ""}`); onScheduleEvent(e); return; }
     if (e.event === "transcript") {
@@ -1199,7 +1298,7 @@ function trRow(r) {
   const d = new Date(r.ts * 1000);
   const quiet = r.outcome === "ignored" || r.outcome === "other-voice" ? " quiet" : "";
   const secs = r.seconds ? `${r.seconds} s` : "";
-  const heard = r.wake ? `<span class="pill">heard “${esc(r.wake)}”</span>` : "";
+  const heard = r.typed ? `<span class="pill">typed</span>` : r.wake ? `<span class="pill">heard “${esc(r.wake)}”</span>` : "";
   return `<li class="row${quiet}">
     <div class="top"><time>${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
       <span class="pill">${esc(r.endpoint_name)}</span><span class="pill">${esc(trTarget(r.action))}</span>${heard}
@@ -1327,6 +1426,8 @@ refresh(); startEvents(); refreshLog(); refreshWatchdog(); loadSchedule();
 setInterval(refresh, 2000);
 setInterval(refreshLog, 2000);
 setInterval(refreshWatchdog, 5000);
+// An open transcript, while the tab is showing (the workers come with the service's events)
+setInterval(() => { if (document.body.dataset.tab === "agent") viewer.refresh(); }, 2000);
 
 // Tabs (the one shown is in the address: #agent) and the appearance (kept in this browser)
 const TABS = [...document.querySelectorAll("nav button")].map(b => b.dataset.tab);

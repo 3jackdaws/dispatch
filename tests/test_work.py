@@ -1,0 +1,761 @@
+"""Worker agents (dispatch/work.py): the worker's claude arguments and screen name, the report pasted into the notes
+session (tag, title, follow-up, clipping, the task), a worker run from its start (ready, the trust question, the task
+pasted in) through its turns (each reported once nothing more is queued and no background task is out, follow-ups
+marked), the background tasks a session has out (from its transcript and its footer), cancelling with Escape, closing
+(by hand, idle, its session gone), dismissing, follow-ups told, workers whose supervisor is gone, finding a worker by id,
+prefix or label, the latest activity and reply from its transcript, titles, the CLI, and the front agent's transcript
+reader leaving workers' sessions out. Nothing is started: the worker's screen session, the notes session and the
+title model are fakes; the transcripts are files in a temporary projects folder, read by the real agent.Transcript.
+"""
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from dispatch import work
+from dispatch.voice import agent as agents
+
+
+class FakeSession:
+    """A worker's screen session: records what's typed and pressed; screens are what its window shows, in turn."""
+
+    def __init__(self, screens=("Claude Code v2", ), up=True):
+        self.screens, self.up = list(screens), up
+        self.typed, self.started, self.stopped, self.interrupted = [], 0, 0, 0
+        self.on_type = None
+
+    def running(self):
+        return self.up
+
+    def start(self):
+        self.started += 1
+
+    def stop(self):
+        self.stopped += 1
+        self.up = False
+
+    def screen_text(self):
+        return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
+
+    def type(self, text):
+        self.typed.append(text)
+        if self.on_type:
+            self.on_type(text)
+
+    def interrupt(self):
+        self.interrupted += 1
+
+
+class FakeAgent:
+    """The notes session: records what was sent to it."""
+
+    sent = []
+
+    def __init__(self, path, fail=None):
+        self.path, self.fail = path, fail
+
+    def send(self, text):
+        if self.fail:
+            raise OSError(self.fail)
+        FakeAgent.sent.append((self.path, text))
+
+
+def prompt_line(text):
+    return {"type": "user", "message": {"role": "user", "content": text}, "timestamp": "2026-12-26T12:00:00Z"}
+
+
+def reply_line(text, stop="end_turn"):
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}], "stop_reason": stop},
+            "timestamp": "2026-12-26T12:00:01Z"}
+
+
+def tool_line(name, **args):
+    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": args}],
+                                             "stop_reason": "tool_use"}}
+
+
+def background_bash(tid):
+    """A Bash command run in the background: its result, with the task's id."""
+    return {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": f"Command running in background with ID: {tid}."}]},
+        "toolUseResult": {"stdout": "", "stderr": "", "interrupted": False, "backgroundTaskId": tid}}
+
+
+def background_agent(aid):
+    """An Agent run in the background: its result, with the agent's id."""
+    return {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_2", "content": "Async agent launched successfully."}]},
+        "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": aid, "description": "Look it up"}}
+
+
+def notification(tid, status="completed", queued=False):
+    """A background task's notification: queued (a queue-operation line) or as the prompt of the turn it starts."""
+    text = (f"<task-notification>\n<task-id>{tid}</task-id>\n<status>{status}</status>\n"
+            f"<summary>Background command done</summary>\n</task-notification>")
+    if queued:
+        return {"type": "queue-operation", "operation": "enqueue", "content": text}
+    return {"type": "user", "message": {"role": "user", "content": text}, "origin": {"kind": "task-notification"}}
+
+
+class WorkTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.store = work.Store(os.path.join(self.tmp, "workers"))
+        self.projects = os.path.join(self.tmp, "projects")
+        self.notes = os.path.join(self.tmp, "notes")
+        self.folder = os.path.join(self.tmp, "repo")
+        os.makedirs(self.notes)
+        os.makedirs(self.folder)
+        FakeAgent.sent = []
+        self.spawned, self.titled, self.title = [], [], "Summarise the log errors"
+        self.now = 1_766_000_000.0
+        self.session = FakeSession()
+        self.steps = []  # run at each of the supervisor's sleeps, in turn (what happens meanwhile)
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, sec):
+        self.now += sec
+        if self.steps:
+            self.steps.pop(0)()
+
+    def titler(self, claude, prompt, directory, env):
+        self.titled.append(prompt)
+        if isinstance(self.title, Exception):
+            raise self.title
+        return self.title
+
+    def workers(self, make_agent=None):
+        return work.Workers(store=self.store, spawn=lambda wid, folder: self.spawned.append((wid, folder)),
+                            make_worker=lambda meta: self.session, make_agent=make_agent or (lambda path: FakeAgent(path)),
+                            claude="/usr/bin/claude", clock=self.clock, sleep=self.sleep, environ={"PATH": "/bin"},
+                            titler=self.titler, projects=self.projects)
+
+    def started(self, prompt="Summarise the log", label="log", endpoint=None, title=None, **kw):
+        w = self.workers()
+        return w, w.start(prompt, self.folder, label=label, endpoint=endpoint, report_to=self.notes, title=title, **kw)
+
+    def write(self, meta, *entries):
+        """Lines Claude Code adds to the worker's transcript."""
+        d = agents.transcript_dirs(meta["dir"], self.projects)[0]
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{meta['session']}.jsonl"), "a", encoding="utf-8") as f:
+            for e in entries:
+                f.write(json.dumps(e) + "\n")
+
+    def wait(self, n):
+        """n polls where nothing happens."""
+        return [lambda: None] * n
+
+
+class ArgsTest(unittest.TestCase):
+    def test_the_front_agents_command_with_the_workers_rules_and_session(self):
+        args = work.worker_args("11111111-2222-4333-8444-555555555555")
+        self.assertEqual(args[:2], ["--permission-mode", "auto"])
+        self.assertIn(work.RULES, args)
+        self.assertNotIn(agents.SPOKEN, args)
+        self.assertEqual(args[-2:], ["--session-id", "11111111-2222-4333-8444-555555555555"])
+        self.assertIn("Never run `say`", work.RULES)
+
+    def test_each_worker_has_its_own_screen_even_in_one_folder(self):
+        a = work.worker_agent({"id": "1226-1200-aaaa", "dir": "/tmp", "session": "s1"})
+        b = work.worker_agent({"id": "1226-1200-bbbb", "dir": "/tmp", "session": "s2"})
+        self.assertEqual(a.name, "dispatch-worker-1226-1200-aaaa")
+        self.assertNotEqual(a.name, b.name)
+        self.assertNotEqual(a.name, agents.session_name("/tmp"))
+        self.assertEqual(a.args, work.worker_args("s1"))
+        self.assertEqual(agents.Agent("/tmp").args, agents.COMMAND[1:])  # the front agent's own stays as it was
+
+
+class ReportTest(unittest.TestCase):
+    def test_report_has_status_result_task_and_pointer(self):
+        meta = {"id": "1226-1432-a3f9", "title": "Check the log", "label": "log", "prompt": "Summarise\nthe   log",
+                "endpoint": None}
+        text = work.report_text(meta, "done", "All clear.")
+        self.assertEqual(text, '[worker 1226-1432-a3f9 "Check the log" done] All clear. (Task: Summarise the log. '
+                               "Full result: dispatch work show 1226-1432-a3f9)")
+
+    def test_a_follow_up_is_marked_and_says_what_was_asked(self):
+        meta = {"id": "x1", "title": "Check", "prompt": "p", "endpoint": "Office", "last_tell": "and the disk?"}
+        text = work.report_text(meta, "done", "Fine.", follow_up=True)
+        self.assertTrue(text.startswith('[from Office] [worker x1 "Check" done (follow-up)] Fine.'))
+        self.assertIn("Follow-up: and the disk? Full result", text)
+
+    def test_a_task_ending_in_a_full_stop_gets_just_one(self):
+        meta = {"id": "x1", "label": None, "prompt": "Reply PING.", "endpoint": None}
+        self.assertIn("(Task: Reply PING. Full result", work.report_text(meta, "done", "PING"))
+
+    def test_endpoint_tag_first_and_no_title(self):
+        meta = {"id": "x1", "label": None, "prompt": "p", "endpoint": "Office"}
+        self.assertTrue(work.report_text(meta, "failed", "boom").startswith("[from Office] [worker x1 failed] boom"))
+
+    def test_result_and_task_are_clipped(self):
+        meta = {"id": "x1", "label": None, "prompt": "t" * 1000, "endpoint": None}
+        text = work.report_text(meta, "done", "r" * 5000)
+        self.assertLess(len(text), work.RESULT_CLIP + work.TASK_CLIP + 200)
+        self.assertIn("…", text)
+
+
+class StartTest(WorkTest):
+    def test_start_records_the_worker_and_spawns_its_supervisor(self):
+        w = self.workers()
+        meta = w.start("Check the disk", self.folder, label="disk", endpoint="Office", report_to=self.notes)
+        self.assertEqual(meta["status"], work.RUNNING)
+        self.assertEqual((meta["report_to"], meta["endpoint"]), (self.notes, "Office"))
+        self.assertEqual(meta["screen"], f"dispatch-worker-{meta['id']}")
+        self.assertRegex(meta["session"], r"^[0-9a-f-]{36}$")
+        self.assertEqual(meta["close_after"], work.CLOSE_AFTER)
+        self.assertEqual(self.spawned, [(meta["id"], self.store.folder(meta["id"]))])
+        self.assertEqual(self.store.load(meta["id"])["prompt"], "Check the disk")
+
+    def test_defaults_and_rejects(self):
+        w = self.workers()
+        meta = w.start("x", self.folder)
+        self.assertEqual(meta["report_to"], os.path.expanduser("~/notes"))
+        self.assertIsNone(meta["label"])
+        with self.assertRaises(ValueError):
+            w.start("   ", self.folder)
+        with self.assertRaises(ValueError):
+            w.start("x", os.path.join(self.tmp, "missing"))
+
+
+class RunTest(WorkTest):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(work, "alive", lambda pid: True)  # the supervisor is this test (tell, cancel)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_turn_then_a_follow_up_each_reported(self):
+        w, meta = self.started(endpoint="Office", title="Count errors")
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        self.steps = [lambda: self.write(meta, tool_line("Bash", command="grep -c ERROR log")),
+                      lambda: self.write(meta, reply_line("There are 4 errors.")),
+                      *self.wait(work.SETTLE_SEC + 1),
+                      lambda: w.tell(meta["id"], "Which is the oldest?"),
+                      lambda: self.write(meta, reply_line("The one at 9:02.")),
+                      *self.wait(work.SETTLE_SEC + 1),
+                      lambda: setattr(self.session, "up", False)]
+        out = self.workers().run(meta["id"])
+        self.assertEqual(self.session.started, 1)
+        self.assertEqual(self.session.typed[0], work.BACKGROUND + "Summarise the log")
+        self.assertEqual(self.session.typed[1], "Which is the oldest?")
+        self.assertEqual([t for _, t in FakeAgent.sent], [
+            f'[from Office] [worker {meta["id"]} "Count errors" done] There are 4 errors. (Task: Summarise the log. '
+            f'Full result: dispatch work show {meta["id"]})',
+            f'[from Office] [worker {meta["id"]} "Count errors" done (follow-up)] The one at 9:02. (Task: Summarise '
+            f'the log. Follow-up: Which is the oldest? Full result: dispatch work show {meta["id"]})'])
+        self.assertEqual({p for p, _ in FakeAgent.sent}, {self.notes})
+        self.assertEqual((out["status"], out["reports"], out["tells"], out["delivered"]), (work.CLOSED, 2, 1, True))
+        self.assertTrue(out["transcript"].endswith(f"{meta['session']}.jsonl"))
+
+    def test_idle_in_between_and_its_last_reply_shown(self):
+        w, meta = self.started()
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        seen = {}
+        self.steps = [lambda: self.write(meta, reply_line("Done: 4.")), *self.wait(work.SETTLE_SEC + 1),
+                      lambda: seen.update(w.show(meta["id"])), lambda: setattr(self.session, "up", False)]
+        self.workers().run(meta["id"])
+        self.assertEqual((seen["status"], seen["result"], seen["doing"]), (work.IDLE, "Done: 4.", "Done: 4."))
+        self.assertIn("result:\nDone: 4.", work.format_show(seen))
+
+    def test_a_message_queued_as_a_turn_ends_is_one_report(self):
+        w, meta = self.started()
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        self.steps = [lambda: self.write(meta, reply_line("First part.")),
+                      lambda: self.write(meta, prompt_line("and more")),  # Claude Code takes up what was queued
+                      lambda: self.write(meta, reply_line("All of it.")),
+                      *self.wait(work.SETTLE_SEC + 1), lambda: setattr(self.session, "up", False)]
+        self.workers().run(meta["id"])
+        self.assertEqual(len(FakeAgent.sent), 1)
+        self.assertIn("] All of it. (Task", FakeAgent.sent[0][1])
+
+    def test_an_untrusted_folder_fails_clearly_and_is_reported(self):
+        self.session = FakeSession(screens=["", "Is this a project you trust?\n❯ No, exit\n  Yes, I trust this folder"])
+        w, meta = self.started(title="Summarise the log")
+        out = self.workers().run(meta["id"])
+        self.assertEqual(out["status"], work.FAILED)
+        self.assertIn("trust", out["error"])
+        self.assertEqual(self.session.typed, [])
+        self.assertEqual(self.session.stopped, 1)
+        self.assertIn(f"[worker {meta['id']} \"Summarise the log\" failed] Claude Code asks whether to trust",
+                      FakeAgent.sent[0][1])
+
+    def test_claude_code_that_never_comes_up_fails(self):
+        self.session = FakeSession(screens=["loading"])
+        w, meta = self.started()
+        out = self.workers().run(meta["id"])
+        self.assertEqual(out["status"], work.FAILED)
+        self.assertIn("didn't start", out["error"])
+
+    def test_claude_code_exiting_in_a_turn_fails_and_is_reported(self):
+        w, meta = self.started()
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        self.steps = [lambda: setattr(self.session, "up", False)]
+        out = self.workers().run(meta["id"])
+        self.assertEqual((out["status"], out["error"]), (work.FAILED, "Claude Code exited before it finished"))
+        self.assertIn("failed] Claude Code exited", FakeAgent.sent[0][1])
+
+    def test_a_report_that_cannot_be_sent_is_recorded(self):
+        w, meta = self.started()
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        self.steps = [lambda: self.write(meta, reply_line("ok")), *self.wait(work.SETTLE_SEC + 1),
+                      lambda: setattr(self.session, "up", False)]
+        out = self.workers(make_agent=lambda path: FakeAgent(path, fail="trust prompt")).run(meta["id"])
+        self.assertIs(out["delivered"], False)
+        self.assertIn("report not delivered: trust prompt", out["error"])
+
+    def test_cancelled_turn_is_not_reported_and_the_session_stays(self):
+        w, meta = self.started()
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        self.steps = [lambda: w.cancel(meta["id"]),
+                      lambda: self.write(meta, prompt_line("[Request interrupted by user]")),
+                      *self.wait(work.SETTLE_SEC + 1), lambda: setattr(self.session, "up", False)]
+        out = self.workers().run(meta["id"])
+        self.assertEqual(self.session.interrupted, 1)
+        self.assertEqual(FakeAgent.sent, [])
+        self.assertEqual(out["status"], work.CLOSED)  # closed when its session went, not before
+
+    def test_idle_for_close_after_closes_the_session(self):
+        w, meta = self.started(close_after=60)
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        self.steps = [lambda: self.write(meta, reply_line("ok"))]
+        out = self.workers().run(meta["id"])
+        self.assertEqual(self.session.stopped, 1)
+        self.assertEqual((out["status"], out["closed"]), (work.CLOSED, "idle for 1 min"))
+        self.assertEqual(len(FakeAgent.sent), 1)
+
+
+    def test_a_turn_that_ends_waiting_on_a_background_task_is_not_its_answer(self):
+        """The worker ends its turn to wait for a background command: no report until the notification's turn ends."""
+        w, meta = self.started()
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        seen = {}
+        self.steps = [lambda: self.write(meta, tool_line("Bash", command="make test", run_in_background=True)),
+                      lambda: self.write(meta, background_bash("b1"), reply_line("Waiting for the tests.")),
+                      *self.wait(work.SETTLE_SEC + 5),
+                      lambda: seen.update(w.show(meta["id"])),
+                      lambda: self.write(meta, notification("b1", queued=True)),
+                      lambda: self.write(meta, notification("b1"), reply_line("All 502 tests pass.")),
+                      *self.wait(work.SETTLE_SEC + 1), lambda: setattr(self.session, "up", False)]
+        out = self.workers().run(meta["id"])
+        self.assertEqual((seen["status"], seen["background"]), (work.RUNNING, 1))
+        self.assertIn("waiting on 1 background task", work.format_show(seen))
+        self.assertEqual(len(FakeAgent.sent), 1)
+        self.assertIn("done] All 502 tests pass. (Task", FakeAgent.sent[0][1])
+        self.assertEqual((out["reports"], out.get("background")), (1, None))
+
+    def test_the_footers_count_holds_the_report_too(self):
+        """A background task the transcript doesn't show (a kind it doesn't know): Claude Code's footer counts it."""
+        w, meta = self.started()
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        self.session.screens = ["Claude Code v2", "❯ \n  ⏵⏵ auto mode on · 1 shell"]
+        self.steps = [lambda: self.write(meta, reply_line("Started it.")), *self.wait(work.SETTLE_SEC + 5),
+                      lambda: self.assertEqual(FakeAgent.sent, []),
+                      lambda: self.session.screens.__setitem__(0, "❯ \n  ⏵⏵ auto mode on"),
+                      *self.wait(2), lambda: setattr(self.session, "up", False)]
+        self.workers().run(meta["id"])
+        self.assertEqual(len(FakeAgent.sent), 1)
+        self.assertIn("done] Started it.", FakeAgent.sent[0][1])
+
+    def test_a_background_task_that_never_reports_is_given_up_on(self):
+        """Out by the transcript, but not in the footer, and nothing new for BACKGROUND_STALE: reported after all."""
+        w, meta = self.started()
+        self.session.on_type = lambda text: self.write(meta, prompt_line(text))
+        self.steps = [lambda: self.write(meta, background_bash("b1"), reply_line("Waiting.")),
+                      *self.wait(work.SETTLE_SEC + 2), lambda: self.assertEqual(FakeAgent.sent, []),
+                      *self.wait(10), lambda: setattr(self.session, "up", False)]
+        with mock.patch.object(work, "BACKGROUND_STALE", 8):
+            self.workers().run(meta["id"])
+        self.assertEqual(len(FakeAgent.sent), 1)
+
+
+class BackgroundTest(WorkTest):
+    def follow(self, *entries):
+        """A Background reading a transcript with entries, written and read in two halves."""
+        meta = self.started()[1]
+        bg = work.Background(self.clock)
+        self.write(meta, prompt_line("go"))
+        file = agents.session_transcript(meta["dir"], meta["session"], self.projects)
+        half = len(entries) // 2
+        self.write(meta, *entries[:half])
+        bg.poll(file)
+        self.write(meta, *entries[half:])
+        return bg.poll(file)
+
+    def test_launched_and_done(self):
+        self.assertEqual(self.follow(background_bash("b1"), background_agent("a1"), background_bash("b2")),
+                         {"b1", "a1", "b2"})
+        self.assertEqual(self.follow(background_bash("b1"), background_agent("a1"), notification("b1", queued=True),
+                                     notification("a1")), set())
+
+    def test_a_background_agents_hand_back_and_task_stop(self):
+        handback = {"type": "user", "message": {"role": "user", "content": "Another Claude session sent a message"},
+                    "origin": {"kind": "peer", "from": "a1", "senderTaskId": "a1", "handback": True}}
+        stop = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "stopped"}]},
+                "toolUseResult": {"message": "Successfully stopped task: b1", "task_id": "b1", "task_type": "local_bash"}}
+        self.assertEqual(self.follow(background_agent("a1"), background_bash("b1"), handback, stop), set())
+
+    def test_what_only_mentions_a_notification_is_not_one(self):
+        quoted = notification("b1")["message"]["content"]
+        self.assertEqual(self.follow(background_bash("b1"), reply_line(quoted), prompt_line("it said " + quoted),
+                                     {**notification("b1"), "isSidechain": True}), {"b1"})
+
+    def test_an_event_without_a_status_leaves_it_out(self):
+        event = {"type": "user", "message": {"role": "user", "content": "<task-notification>\n<task-id>m1</task-id>\n"
+                                             "<event>ERROR in log</event>\n</task-notification>"}}
+        monitor = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]},
+                   "toolUseResult": {"taskId": "m1"}}
+        self.assertEqual(self.follow(monitor, event), {"m1"})
+
+    def test_a_line_written_in_two_reads(self):
+        meta = self.started()[1]
+        bg = work.Background(self.clock)
+        self.write(meta, prompt_line("go"))
+        file = agents.session_transcript(meta["dir"], meta["session"], self.projects)
+        line = json.dumps(background_bash("b1"))
+        with open(file, "a") as f:
+            f.write(line[:20])
+        self.assertEqual(bg.poll(file), set())
+        with open(file, "a") as f:
+            f.write(line[20:] + "\n")
+        self.assertEqual(bg.poll(file), {"b1"})
+
+    def test_the_footers_count(self):
+        self.assertEqual(work.footer_tasks("❯ \n───\n  ⏵⏵ auto mode on · 1 shell"), 1)
+        self.assertEqual(work.footer_tasks("  ⏵⏵ auto mode on · 2 shells · 1 agent"), 3)
+        self.assertEqual(work.footer_tasks("  ⏵⏵ auto mode on"), 0)
+        self.assertEqual(work.footer_tasks("I ran · 3 shells earlier\n" + "x\n" * 5), 0)  # not the footer
+        self.assertEqual(work.footer_tasks(None), 0)
+
+
+class DismissTest(WorkTest):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(work, "alive", lambda pid: True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_an_idle_worker_is_closed_dismissed_and_kept(self):
+        w, meta = self.started()
+        self.store.update(meta["id"], status=work.IDLE, ended=self.now)
+        out = w.dismiss("log")
+        self.assertEqual(self.session.stopped, 1)
+        self.assertEqual((out["status"], out["closed"], out["dismissed"], out["dismissed_at"]),
+                         (work.CLOSED, "dismissed", True, self.now))
+        self.assertEqual(w.listing(), [])
+        self.assertEqual([m["id"] for m in w.listing(dismissed=True)], [meta["id"]])
+        self.assertEqual(w.reporting_to(self.notes), [])
+        self.assertTrue(os.path.isdir(self.store.folder(meta["id"])))
+        self.assertIn("dismissed: ", work.format_show(w.show(meta["id"])))
+        self.assertEqual(w.dismiss(meta["id"])["dismissed"], True)  # again: nothing more
+        self.assertEqual(self.session.stopped, 1)
+
+    def test_a_running_worker_is_never_dismissed(self):
+        w, meta = self.started()
+        with self.assertRaisesRegex(ValueError, "is running"):
+            w.dismiss(meta["id"])
+        self.assertEqual((self.store.load(meta["id"]).get("dismissed"), self.session.stopped), (None, 0))
+        with self.assertRaises(LookupError):
+            w.dismiss("nope")
+
+    def test_finished_ones_keep_their_status_and_a_closed_session_is_left_alone(self):
+        w, meta = self.started()
+        self.store.update(meta["id"], status=work.FAILED, error="Rate limited")
+        self.session.up = False
+        out = w.dismiss(meta["id"])
+        self.assertEqual((out["status"], out["dismissed"], self.session.stopped), (work.FAILED, True, 0))
+
+    def test_a_failed_worker_whose_session_is_still_up_is_closed(self):
+        w, meta = self.started()
+        self.store.update(meta["id"], status=work.FAILED)
+        out = w.dismiss(meta["id"])
+        self.assertEqual((out["status"], out["closed"], self.session.stopped), (work.FAILED, "dismissed", 1))
+
+    def test_all_finished(self):
+        w, running = self.started(label="a")
+        _, idle = self.started(label="b")
+        _, closed = self.started(label="c")
+        self.store.update(idle["id"], status=work.IDLE)
+        self.store.update(closed["id"], status=work.CLOSED)
+        gone = w.dismiss_finished()
+        self.assertEqual(sorted(m["id"] for m in gone), sorted([idle["id"], closed["id"]]))
+        self.assertEqual([m["id"] for m in w.listing()], [running["id"]])
+
+
+class TellCloseTest(WorkTest):
+    def test_tell_pastes_and_marks_it_running(self):
+        w, meta = self.started()
+        self.store.update(meta["id"], status=work.IDLE, ended=self.now)
+        with mock.patch.object(work, "alive", lambda pid: True):
+            out = w.tell(meta["id"][:9], "  and the disk?  ")
+        self.assertEqual(self.session.typed, ["and the disk?"])
+        self.assertEqual((out["status"], out["tells"], out["last_tell"], out["ended"]),
+                         (work.RUNNING, 1, "and the disk?", None))
+
+    def test_tell_refuses_empty_ended_and_gone(self):
+        w, meta = self.started()
+        with self.assertRaises(ValueError):
+            w.tell(meta["id"], " ")
+        self.session.up = False
+        with self.assertRaisesRegex(ValueError, "session has ended"):
+            w.tell(meta["id"], "more")
+        self.store.update(meta["id"], status=work.CLOSED)
+        with self.assertRaisesRegex(ValueError, "is closed"):
+            w.tell(meta["id"], "more")
+        with self.assertRaises(LookupError):
+            w.tell("nope", "more")
+
+    def test_close_quits_the_session(self):
+        w, meta = self.started()
+        out = w.close(meta["id"])
+        self.assertEqual(self.session.stopped, 1)
+        self.assertEqual((out["status"], out["closed"]), (work.CLOSED, "closed"))
+        self.assertEqual(w.close(meta["id"])["status"], work.CLOSED)
+        self.assertEqual(self.session.stopped, 1)
+
+    def test_cancel_of_an_idle_worker_changes_nothing(self):
+        w, meta = self.started()
+        self.store.update(meta["id"], status=work.IDLE)
+        with mock.patch.object(work, "alive", lambda pid: True):
+            self.assertEqual(w.cancel(meta["id"])["status"], work.IDLE)
+        self.assertEqual(self.session.interrupted, 0)
+
+
+class StatusTest(WorkTest):
+    def test_a_worker_whose_supervisor_is_gone(self):
+        w, meta = self.started()
+        self.now += work.STARTUP_SEC + 1
+        self.assertEqual(w.status(self.store.load(meta["id"]))["status"], work.FAILED)
+        w, meta = self.started()
+        self.store.update(meta["id"], status=work.IDLE)
+        self.now += work.STARTUP_SEC + 1
+        out = w.status(self.store.load(meta["id"]))
+        self.assertEqual((out["status"], out["closed"]), (work.CLOSED, "its supervisor stopped"))
+
+    def test_a_new_worker_has_a_minute_to_start(self):
+        w, meta = self.started()
+        self.assertEqual(w.status(meta)["status"], work.RUNNING)
+
+
+class FindTest(WorkTest):
+    def test_by_id_prefix_or_label(self):
+        w, m = self.started(label="tea")
+        self.assertEqual(self.store.find(m["id"])["id"], m["id"])
+        self.assertEqual(self.store.find(m["id"][:6])["id"], m["id"])
+        self.assertEqual(self.store.find("tea")["id"], m["id"])
+        with self.assertRaises(LookupError):
+            self.store.find("nope")
+
+
+class TranscriptReadingTest(WorkTest):
+    def test_progress_latest_and_reply_from_the_transcript(self):
+        w, meta = self.started(title="Look at the log")
+        self.write(meta, prompt_line("go"), reply_line("Reading the log.", stop="tool_use"),
+                   tool_line("Bash", command="grep -c ERROR log"),
+                   {"type": "user", "message": {"content": [{"type": "tool_result", "content": "4"}]}},
+                   {**tool_line("Read", file_path="/x"), "isSidechain": True})
+        path = w.transcript_of(meta)
+        self.assertEqual(work.latest(path), "Bash grep -c ERROR log")
+        self.assertEqual(work.reply(path), "Reading the log.")
+        row = w.row(meta)
+        self.assertEqual((row["title"], row["doing"], row["status"]), ("Look at the log", "Bash grep -c ERROR log",
+                                                                       work.RUNNING))
+        self.assertEqual(row["screen"], meta["screen"])
+        shown = w.show(meta["id"])
+        self.assertEqual(shown["progress"], ["Reading the log.", "Bash grep -c ERROR log"])
+        self.assertIn("latest activity: Bash grep -c ERROR log", work.format_show(shown))
+
+    def test_further_back_than_the_tail_and_none(self):
+        w, meta = self.started()
+        self.write(meta, tool_line("Edit", file_path="/x/b.py"), prompt_line("x" * (work.TAIL_BYTES * 2)))
+        self.assertEqual(work.latest(w.transcript_of(meta)), "Edit /x/b.py")
+        self.assertEqual(work.latest(os.path.join(self.tmp, "missing")), "")
+        self.assertEqual(work.latest(None), "")
+        _, other = self.started()
+        self.assertEqual(w.row(other)["doing"], "")
+
+    def test_the_conversation_is_read_as_the_front_agents(self):
+        w, meta = self.started()
+        self.write(meta, prompt_line("go"), tool_line("Bash", description="Count errors"))
+        messages, busy = w.conversation(meta)
+        self.assertEqual([(m["role"], m["text"]) for m in messages], [("user", "go"), ("tool", "Bash Count errors")])
+        self.assertTrue(busy)
+        old = {k: v for k, v in meta.items() if k != "session"}  # a worker from before sessions
+        self.assertEqual(w.conversation(old)[0][0]["text"], "Summarise the log")
+
+
+class FrontTranscriptTest(unittest.TestCase):
+    """The front agent follows the newest session of its folder, never a worker's there."""
+
+    def test_workers_sessions_are_left_out(self):
+        tmp = tempfile.mkdtemp()
+        projects, folder = os.path.join(tmp, "projects"), os.path.join(tmp, "notes")
+        os.makedirs(folder)
+        d = agents.transcript_dirs(folder, projects)[0]
+        os.makedirs(d)
+        for i, sid in enumerate(("front", "worker")):
+            with open(os.path.join(d, f"{sid}.jsonl"), "w") as f:
+                f.write("{}\n")
+            os.utime(os.path.join(d, f"{sid}.jsonl"), (1000 + i, 1000 + i))
+        self.assertTrue(agents.latest_transcript(folder, projects, workers=set()).endswith("worker.jsonl"))
+        self.assertTrue(agents.latest_transcript(folder, projects, workers={"worker"}).endswith("front.jsonl"))
+        pinned = agents.Transcript(folder, projects, session="worker")
+        pinned.poll()
+        self.assertTrue(pinned.file.endswith("worker.jsonl"))
+        self.assertIsNone(agents.session_transcript(folder, "nope", projects))
+
+    def test_worker_sessions_from_the_workers_folder(self):
+        store = work.Store(os.path.join(tempfile.mkdtemp(), "workers"))
+        self.assertEqual(agents.worker_sessions(store.root), frozenset())
+        w = work.Workers(store=store, spawn=lambda *a: None)
+        a = w.start("a", tempfile.gettempdir())
+        self.assertEqual(agents.worker_sessions(store.root), {a["session"]})
+        b = w.start("b", tempfile.gettempdir())  # a new worker's folder is seen at once
+        self.assertEqual(agents.worker_sessions(store.root), {a["session"], b["session"]})
+
+
+class TitleTest(WorkTest):
+    def test_the_first_sentence_clipped_at_a_word(self):
+        self.assertEqual(work.fallback_title("Check the disk. Then report."), "Check the disk")
+        self.assertEqual(work.fallback_title("  Fix it:  the HUD\n is off"), "Fix it")
+        long = work.fallback_title("In the Dispatch project at ~/ai/dispatch make the HUD match the web UI's Agent tab")
+        self.assertLessEqual(len(long), work.TITLE_CLIP)
+        self.assertTrue(long.endswith("…"))
+        self.assertNotIn("  ", long)
+        self.assertEqual(work.fallback_title("~/a/b"), "~/a/b")
+
+    def test_a_models_reply_as_a_title(self):
+        self.assertEqual(work.clean_title('"Match the HUD to the Agent tab."\n'), "Match the HUD to the Agent tab")
+        self.assertEqual(work.clean_title("Title: Count log errors"), "Count log errors")
+        self.assertIsNone(work.clean_title(""))
+        self.assertIsNone(work.clean_title(None))
+        self.assertIsNone(work.clean_title("I can't name this because the task is not clear enough to me right now"))
+
+    def test_the_title_run_is_a_cheap_one_shot(self):
+        cmd = work.title_command("/usr/bin/claude", "x" * 5000)
+        self.assertEqual(cmd[:4], ["/usr/bin/claude", "-p", "--model", "haiku"])
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        self.assertIn("--no-session-persistence", cmd)
+        self.assertEqual(len(cmd[-1]), 2000)
+
+    def run_quietly(self, meta):
+        self.session.up = False  # it ends as soon as it's followed
+        return self.workers().run(meta["id"])
+
+    def test_a_given_title_is_kept_and_the_model_not_asked(self):
+        w, meta = self.started(title="Tidy the notes")
+        out = self.run_quietly(meta)
+        self.assertEqual((out["title"], out["title_auto"]), ("Tidy the notes", False))
+        self.assertEqual(self.titled, [])
+
+    def test_with_none_given_the_first_sentence_then_the_models(self):
+        w, meta = self.started(prompt="Summarise the errors in the log. Be brief.")
+        self.assertEqual((meta["title"], meta["title_auto"]), ("Summarise the errors in the log", True))
+        self.run_quietly(meta)
+        self.assertEqual(self.titled, ["Summarise the errors in the log. Be brief."])
+        self.assertEqual(self.store.load(meta["id"])["title"], "Summarise the log errors")
+
+    def test_the_first_sentence_stays_when_the_model_fails(self):
+        for reply in (OSError("no claude"), None, "a reply that is far too long to be any kind of short title at all"):
+            with self.subTest(reply=reply):
+                self.title = reply
+                w, meta = self.started(prompt="Check the disk.")
+                self.run_quietly(meta)
+                self.assertEqual(self.store.load(meta["id"])["title"], "Check the disk")
+
+
+class CliTest(WorkTest):
+    def capture(self, argv, workers):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = work.cli(argv, workers=workers)
+        return code, out.getvalue()
+
+    def test_start_prints_the_id_and_screen(self):
+        w = self.workers()
+        code, text = self.capture(["do it", "-d", self.folder, "-l", "tea", "-e", "Office", "--report-to", self.notes,
+                                   "--close-after", "30"], w)
+        self.assertEqual(code, 0)
+        meta = self.store.load(self.spawned[0][0])
+        self.assertTrue(text.startswith(f"started worker {meta['id']} (tea)"))
+        self.assertIn(f"screen -r dispatch-worker-{meta['id']}", text)
+        self.assertEqual((meta["endpoint"], meta["close_after"]), ("Office", 1800))
+
+    def test_show_and_list(self):
+        w = self.workers()
+        meta = w.start("count", self.folder, label="count", report_to=self.notes)
+        self.store.update(meta["id"], status=work.IDLE, ended=1_766_000_100.0, pid=os.getpid())
+        self.write(meta, prompt_line("count"), reply_line("Four."))
+        with mock.patch.object(work, "alive", lambda pid: True):
+            code, text = self.capture(["show", "count"], w)
+            self.assertEqual(code, 0)
+            self.assertIn("result:\nFour.", text)
+            self.assertIn("task: count", text)
+            self.assertIn(f"screen -r dispatch-worker-{meta['id']}", text)
+            code, text = self.capture(["list"], w)
+        self.assertIn(meta["id"], text)
+        self.assertIn("idle", text)
+
+    def test_show_of_a_worker_from_before_sessions(self):
+        w = self.workers()
+        meta = w.start("count", self.folder, label="old")
+        self.store.update(meta["id"], status="done", session=None)
+        with open(os.path.join(self.store.folder(meta["id"]), "result.txt"), "w") as f:
+            f.write("Four.")
+        self.assertIn("result:\nFour.", self.capture(["show", "old"], w)[1])
+
+    def test_title_flag(self):
+        w = self.workers()
+        self.capture(["do it", "-d", self.folder, "--title", "Do the thing", "--report-to", self.notes], w)
+        meta = self.store.load(self.spawned[0][0])
+        self.assertEqual((meta["title"], meta["title_auto"]), ("Do the thing", False))
+
+    def test_tell_close_and_cancel(self):
+        w = self.workers()
+        meta = w.start("t", self.folder, label="t")
+        code, text = self.capture(["tell", "t", "and", "more"], w)
+        self.assertEqual((code, self.session.typed), (0, ["and more"]))
+        self.assertIn(f"told worker {meta['id']}", text)
+        code, text = self.capture(["cancel", "t"], w)
+        self.assertEqual((code, text.strip()), (0, f"{meta['id']} cancelled"))
+        self.assertEqual(self.session.interrupted, 1)
+        code, text = self.capture(["close", "t"], w)
+        self.assertEqual(text.strip(), f"{meta['id']} closed")
+        with self.assertRaises(SystemExit):
+            self.capture(["tell", "t", "again"], w)
+
+    def test_dismiss_and_list_all(self):
+        w = self.workers()
+        meta = w.start("count", self.folder, label="count", report_to=self.notes)
+        other = w.start("more", self.folder, label="more", report_to=self.notes)
+        with mock.patch.object(work, "alive", lambda pid: True):
+            with self.assertRaises(SystemExit):  # running
+                self.capture(["dismiss", "count"], w)
+            self.store.update(meta["id"], status=work.CLOSED)
+            code, text = self.capture(["dismiss", "count"], w)
+            self.assertEqual((code, text.strip()), (0, f"{meta['id']} closed, dismissed"))
+            self.assertNotIn(meta["id"], self.capture(["list"], w)[1])
+            text = self.capture(["list", "--all"], w)[1]
+            self.assertIn(f"{meta['id']}  closed", text)
+            self.assertIn("(dismissed)", text)
+            self.assertIn("task: count", self.capture(["show", meta["id"]], w)[1])
+            self.store.update(other["id"], status=work.IDLE)
+            code, text = self.capture(["dismiss", "--all-finished"], w)
+            self.assertEqual(text.strip(), f"dismissed 1 worker: {other['id']}")
+            self.assertEqual(self.capture(["dismiss", "--all-finished"], w)[1].strip(), "dismissed 0 workers")
+            self.assertEqual(self.capture(["list"], w)[1].strip(), "no workers")
+
+    def test_a_missing_worker_exits(self):
+        for argv in (["show", "nope"], ["tell", "nope", "x"], ["close", "nope"], ["tell", "x"], ["dismiss", "nope"],
+                     ["dismiss"], ["list", "--everything"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                self.capture(argv, self.workers())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -65,9 +65,11 @@ the 1.5 s are up, the answering room's typing waits (it catches up after), and a
 phone's wake or talk button is never part of this.
 
 While you talk to an agent, the **HUD** at the top right shows the conversation as the web UI's Agent tab does (the
-same messages, tool calls, Markdown and running sub-agents, drawn by the same `static/chat.js`), plus schedule cards.
-It shows "working…" until Claude's turn ends in the session's transcript, including prompts Claude Code queued while
-it was busy. Its Done button hides it.
+same messages, tool calls, Markdown, sub-agent and worker cards, drawn by the same `static/chat.js`, from the same
+events and the same session), plus schedule cards. Below the conversation it shows the sub-agents running while Claude
+works, and the agent's [workers](#worker-agents-long-tasks-in-the-background) that are running or finished since the
+prompt. It shows "working…" until Claude's turn ends in the session's transcript, including prompts Claude Code queued
+while it was busy. Its Done button hides it. It takes no other clicks, so a transcript opens only in the Agent tab.
 
 ### Menu bar
 
@@ -81,7 +83,10 @@ login.
 
 http://127.0.0.1:8881/, also opened from the menu bar.
 
-- **Agent**: the Claude Code session that voice prompts go to, and its sub-agents.
+- **Agent**: the Claude Code session that voice prompts go to, and its sub-agents and workers (below). A text box under
+  the conversation types to it as if said on the Mac's first endpoint (`[from Office]`). Tapping a sub-agent or a worker
+  shows its transcript in its place, live while it runs, with a back button; the box is off then for a sub-agent, and
+  sends a follow-up to a worker ("To the worker:").
 - **Transcripts**: what each endpoint heard and what became of it. A second model (Parakeet) checks each phrase, and
   low agreement between the two is marked, which helps spot misheard or invented text. Transcripts are kept 30 days in
   `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them. A prompt
@@ -222,6 +227,84 @@ turning *Wake phrase must be an enrolled voice* on. Record it on each mic, as wi
 - **Short phrases pass**: a phrase under 0.8 s of speech (a "Thank you" after the wake) is never judged, so it counts
   as the speaker's. Once a wake said in the kitchen was refused by the Kitchen mic but passed on the Office mic, which
   heard it faintly, and the short "Thank you" after it went through there unjudged.
+
+## Worker agents (long tasks in the background)
+
+`dispatch work` starts a worker: a Claude Code session of its own (interactive, in a detached GNU screen, with the
+agent session's command and auto permission mode) that works in the background and reports back each time it's done.
+Nothing waits on it: the command prints an id and exits. The worker's supervisor is detached, so it outlives the turn
+that started it, and the session stays up afterwards for follow-ups.
+
+```sh
+dispatch work "Summarise the errors in the Dispatch log" -d ~/ai/dispatch -l logs -e Office -t "Summarise the log errors"
+dispatch work list                 # ids, status, label or title, when started, folder (--all: the dismissed too)
+dispatch work show logs            # status, the latest activity and reply, the screen and session (id, prefix or label)
+dispatch work tell logs "Which one is the oldest?"   # a follow-up; reported like the first answer
+dispatch work cancel logs          # presses Escape: stops the turn under way, which isn't reported
+dispatch work close logs           # quits its session
+dispatch work dismiss logs         # off the lists (its session closed if still up); --all-finished: every one not running
+screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it running)
+```
+
+- **Options**: `-d` the folder it works in (default: this one), `-l` a label, `-t`/`--title` a short human-readable
+  title, `-e` the endpoint the report is for, `--report-to` the agent session the report goes to (default `~/notes`,
+  the notes agent), and `--close-after` the minutes idle before its session is closed (default 120).
+- **Title**: without `--title`, the task's first sentence (clipped) stands in until the worker's supervisor has asked
+  Claude Haiku for a 3 to 7 word one (`claude -p --model haiku`, no tools, a few seconds, before the worker starts). If
+  that fails the first sentence stays. It is in `meta.json` (`title`) and `dispatch work show`.
+- **The session**: screen `dispatch-worker-<id>` (its own, even when it shares a folder with the agent or another
+  worker), running `claude --permission-mode auto --session-id <uuid>` in `-d`, with the worker's rules appended to the
+  system prompt in place of the agent's speaking ones. The task is pasted in as the first prompt. Its transcript is a
+  normal Claude Code session under `~/.claude/projects`, recorded in `meta.json` (`session`, `transcript`). The agent
+  session's own transcript reader leaves workers' sessions out, so a worker in `~/notes` never takes over the notes
+  agent in the HUD, the Agent tab or the phone app (which lists it, tagged `worker`).
+- **Folder trust**: in a folder Claude Code hasn't been told to trust, the worker fails at once and says so (and
+  reports it): run `claude` there once and trust it, then start the worker again.
+- **Turns and reports**: the supervisor follows the transcript. When a turn ends and the transcript then stays quiet
+  for 3 s (nothing queued starts another turn) with no background task out, the worker is `idle` and its last reply is pasted into the reporting session as one line,
+  `[from Office] [worker <id> "<title>" done] <reply> (Task: ... Full result: dispatch work show <id>)`, so the agent
+  knows where to speak it. Each `tell` pastes the message into the session: Claude Code queues it if the worker is in a
+  turn, or starts a new turn if it's idle. The turn it leads to is reported as `[worker <id> "<title>" done (follow-up)]`
+  with `Follow-up: <message>`. A worker that can't start, or whose Claude Code exits in a turn, reports `failed`.
+- **Background tasks**: a worker that ends its turn to wait for something it started in the background isn't done:
+  the task's notification starts its next turn. So a turn isn't reported while the session has a background task out:
+  one its transcript shows started (a Bash command run or moved into the background, an Agent run in the background,
+  another tool's `taskId`) with no notification, hand-back or `TaskStop` for it yet, or else one Claude Code's footer
+  counts (`· 1 shell`). The worker stays `running` meanwhile (`show`: "waiting on 1 background task"), and the turn
+  the notification starts is reported when it ends. A task the transcript has out that the footer doesn't show, with
+  the transcript quiet for 30 minutes, is taken as lost and the turn is reported.
+- **Statuses**: `running` (in a turn), `idle` (done, waiting for follow-ups), `failed`, `cancelled` (stopped with
+  Escape; it can still be told more), `closed` (its session has ended: `close`, `--close-after` idle, or Claude Code
+  quit). A worker whose supervisor is gone (after a restart of the Mac, say) shows as failed if it was running, and as
+  closed otherwise.
+- **Dismissing**: `dispatch work dismiss <id|label>` (or `--all-finished`), or the X on its card in the Agent tab,
+  takes a worker that isn't running (`idle`, `failed`, `cancelled`, `closed`) off the lists: `list` (unless `--all`),
+  the Agent tab and the HUD. Its session is closed first if it's still up, as `close` does. A running worker is never
+  dismissed (cancel it first). Its folder stays, marked `dismissed` in `meta.json`, so `show` still has it.
+- **Rules for the worker**: it is told nobody is watching, never to speak (only the agent that started it does), not
+  to ask questions, and to end each turn with a short summary.
+- **State**: `~/.local/state/dispatch/workers/<id>/` (meta.json, supervisor.log); the rest is the session's transcript.
+- **Limits**: there is no time limit on a turn. A report is typed into the reporting session like a voice prompt, so if
+  that session is at a trust prompt the report is not sent (`show` says so).
+- **In the web UI and the HUD**: the workers that report to an agent's folder are drawn like its sub-agents (dashed and
+  tagged `worker`): the title, the label, status and age, follow-ups, and what it did last (its latest tool call, such
+  as `Bash <command>` or `Read <file>`, or text, from its transcript), live while it runs. The service looks every 2 s
+  and sends a `workers` event when something changed; a page opened later gets every agent's sub-agents and workers
+  when it connects. In the Agent tab, tapping one shows its session's transcript with the agent's own renderer
+  (`GET /v1/workers/<id>`), and while it's open the text box under it is labelled "To the worker:" and sends a
+  follow-up (`POST /v1/workers/<id>/tell`) instead of a prompt to the agent; back returns to the agent. A worker that
+  isn't running has a small X at its card's top right (faint until hovered) that dismisses it (`POST
+  /v1/workers/<id>/dismiss`, 409 for a running one): the `workers` event goes out at once, so it leaves both the Agent
+  tab and the HUD, and if its transcript is open the conversation comes back. The HUD takes no clicks, so it only shows
+  the cards (no X).
+- **Reports in the conversation**: a worker's report, a prompt in the agent's session, isn't drawn as a speech bubble
+  but as a compact card, collapsed to one line: the `worker` tag, the title, the status (`done`, `failed` or
+  `follow-up`) and the start of the result. Clicking it shows the whole report; in the Agent tab, clicking the title
+  opens that worker's transcript as its card in the list does (a dismissed worker's too). The agent's reply after it
+  is drawn as usual. The HUD shows the card collapsed. The phone notes viewer draws the same card, and its title opens
+  the worker's transcript there (`#/agent/worker/<id>`), as its card in the Sub-agents panel does.
+- The CLI needs no service restart: `bin/dispatch` runs `dispatch/work.py` from the repo. The web UI's routes are in
+  `dispatch/web.py` and need a service restart to appear (`make restart`, not done here).
 
 ## Phone app (notes viewer)
 

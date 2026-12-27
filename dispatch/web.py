@@ -35,6 +35,7 @@ def _for_page(ev, eid):
 def _sse_line(ev):
     return f"data: {json.dumps(ev)}\n\n"
 ACTIONS_OK = ("type", "claude:", "agent:")
+TELL_MAX = 8000  # characters of a follow-up typed to a worker
 PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility"}
 
 
@@ -118,6 +119,51 @@ def check_voice(voice):
     return out, errors
 
 
+# -- the Agent panel's workers and sub-agents (GET /v1/workers, /v1/workers/{id}, POST /v1/workers/{id}/tell,
+# GET /v1/subagents/{id}/messages)
+
+def _same_dir(a, b):
+    return os.path.realpath(os.path.expanduser(str(a or ""))) == os.path.realpath(os.path.expanduser(str(b or "")))
+
+
+def _subagent_transcript(svc, directory, rid):
+    """A sub-agent's own transcript: the file Claude Code writes for each run in the session's subagents folder (the
+    service follows that session, see Subagents). Its lines are the session's format, marked as a side chain, so they
+    are read as if they weren't. LookupError if the run isn't there (finished and dropped, or not started yet)."""
+    from .voice import agent
+    d = next((k for k in svc.subagents if _same_dir(k, directory)), None)
+    sub = svc.subagents.get(d) if d else None
+    run = sub.runs.get(rid) if sub else None
+    if not run or not run.get("agent") or not sub.file:
+        raise LookupError(f"no transcript for sub-agent {rid}")
+    path = os.path.join(sub.file[:-len(".jsonl")], "subagents", f"agent-{run['agent']}.jsonl")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        raise LookupError(f"no transcript for sub-agent {rid}: {e}") from e
+    out = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            out += agent.messages({**entry, "isSidechain": False})
+    return {"status": run["status"], "description": run.get("description"), "messages": out[-agent.MAX_MESSAGES:]}
+
+
+def replay(svc, lists=False):
+    """What a new event stream starts with: the settings and the voice state, and with lists every agent's sub-agents
+    and workers, so a page opened later (the HUD in particular) has them before they next change."""
+    out = [{"channel": "voice", **svc.settings_event()}] + \
+        [{"channel": "voice", **svc.bus.last[k]} for k in ("voice", "transcript") if k in svc.bus.last]
+    if lists:
+        kept = (getattr(svc, "subagent_events", {}), getattr(svc, "worker_events", {}))
+        out += [{"channel": "voice", **ev} for evs in kept for ev in list(evs.values())]
+    return out
+
+
 def create_app(svc):
     app = FastAPI(title="dispatch", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -128,10 +174,10 @@ def create_app(svc):
             return JSONResponse({"error": f"Kokoro failed to load: {svc.tts.load_error}"}, status_code=503)
         return None
 
-    def _sse(entry, q, replay, only_voice):
+    def _sse(entry, q, first, only_voice):
         async def gen():
             try:
-                for ev in replay:
+                for ev in first:
                     yield f"data: {json.dumps(ev)}\n\n"
                 while True:
                     try:
@@ -453,6 +499,31 @@ def create_app(svc):
             logmod.get("browser").info("%s: %s%s", eid, body.get("action"), " (tap)" if body.get("tap") else "")
         return JSONResponse(out, status_code=status)
 
+    @app.get("/v1/web/{eid}/prompt")
+    def web_prompt_info(eid: str, expect: str | None = None):
+        """Where the page's text box sends: {allowed, reason, directory, session} (Service.typed_info)."""
+        return svc.typed_info(eid, expect)
+
+    @app.post("/v1/web/{eid}/prompt")
+    async def web_prompt(eid: str, request: Request):
+        """A prompt typed on the page: {text, expect?}, sent to the endpoint's agent as if said there
+        (Service.typed_prompt)."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            return JSONResponse({"error": "expected {text}"}, status_code=400)
+        try:
+            out = svc.typed_prompt(eid, body["text"], body.get("expect"))
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except PermissionError as e:
+            return JSONResponse({"error": str(e)}, status_code=403)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"sent": True, **out}
+
     @app.get("/v1/voice/settings")
     def get_voice_settings():
         return {"voice": svc.config.get()["voice"]}
@@ -535,19 +606,15 @@ def create_app(svc):
             return {"ok": False, "ignored": "voice input is off"}
         return {"ok": True}
 
-    def _replay():
-        return [{"channel": "voice", **svc.settings_event()}] + \
-            [{"channel": "voice", **svc.bus.last[k]} for k in ("voice", "transcript") if k in svc.bus.last]
-
     @app.get("/v1/voice/events")
     async def voice_events():
         q, entry = svc.bus.subscribe("voice")
-        return _sse(entry, q, _replay(), only_voice=True)
+        return _sse(entry, q, replay(svc), only_voice=True)
 
     @app.get("/v1/events")
     async def events():
         q, entry = svc.bus.subscribe(None)
-        return _sse(entry, q, _replay(), only_voice=False)
+        return _sse(entry, q, replay(svc, lists=True), only_voice=False)
 
     # -- agents (agent: wake phrases) and helpers for the web UI
 
@@ -560,6 +627,92 @@ def create_app(svc):
     def subagents():
         """Each agent's sub-agents (the Agent tool's runs in its current session), for the Agent panel."""
         return {"subagents": list(svc.subagent_events.values())}
+
+    @app.get("/v1/subagents/{rid}/messages")
+    def subagent_messages(rid: str, directory: str):
+        """A sub-agent's own transcript for the Agent panel: {status, messages} (its run in the session of directory)."""
+        try:
+            return _subagent_transcript(svc, directory, rid)
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+
+    @app.get("/v1/workers")
+    def workers(directory: str):
+        """The dispatch work workers whose report goes to the agent in directory, newest first (as the workers event
+        has them)."""
+        from . import work
+        w = work.Workers()
+        return {"workers": [w.row(m) for m in w.reporting_to(directory)][:work.ROWS_MAX]}
+
+    @app.get("/v1/workers/{wid}")
+    def worker(wid: str):
+        """A worker as a conversation: its Claude Code session's transcript, read as the front agent's is
+        (agent.Transcript), with busy while it's in a turn."""
+        from . import work
+        try:
+            w = work.Workers()
+            meta = w.status(w.store.find(wid))
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        messages, busy = w.conversation(meta)
+        return {**w.row(meta), "messages": messages, "busy": busy}
+
+    @app.post("/v1/workers/{wid}/tell")
+    async def worker_tell(wid: str, request: Request):
+        """A follow-up typed to a worker in the Agent tab: {text}, pasted into its session (dispatch work tell). 404 for
+        no such worker, 409 when its session has ended, 400 for empty or too long text."""
+        from . import work
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            return JSONResponse({"error": "expected {text}"}, status_code=400)
+        text = body["text"].strip()
+        if not text or len(text) > TELL_MAX:
+            return JSONResponse({"error": f"the message must be 1 to {TELL_MAX} characters"}, status_code=400)
+        try:
+            meta = work.Workers().tell(wid, text)
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return {"sent": True, "id": meta["id"], "status": meta["status"]}
+
+    @app.post("/v1/workers/{wid}/dismiss")
+    def worker_dismiss(wid: str):
+        """The X on a finished worker's card: dismiss it (dispatch work dismiss), so it leaves the lists, closing its
+        session if it's still up. The workers event goes out at once. 404 for no such worker, 409 while it's running."""
+        from . import work
+        try:
+            meta = work.Workers().dismiss(wid)
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        try:
+            svc.check_workers()
+        except Exception:  # noqa: BLE001 -- the next poll sends it
+            logmod.get("service").exception("publishing the workers after a dismiss")
+        return {"dismissed": True, "id": meta["id"], "status": meta["status"]}
+
+    @app.post("/v1/agents/prompt")
+    async def agent_prompt(request: Request):
+        """Text typed into the Agent panel: {directory, text}, sent to that agent's session (Service.desk_prompt)."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            return JSONResponse({"error": "expected {directory, text}"}, status_code=400)
+        try:
+            return {"sent": True, **svc.desk_prompt(body.get("directory"), body["text"])}
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except PermissionError as e:
+            return JSONResponse({"error": str(e)}, status_code=403)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.get("/v1/transcripts")
     def transcripts(endpoint: str | None = None, since: float | None = None, until: float | None = None,

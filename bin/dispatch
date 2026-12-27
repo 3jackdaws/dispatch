@@ -1,7 +1,12 @@
 #!/bin/sh
-# dispatch timer 10m tea | dispatch schedule add|list|cancel ...: Dispatch's schedule from a shell (dispatch/schedule.py,
-# which talks to the service on :8881). Stdlib only, so the system Python runs it. `make cli` links it into ~/.local/bin.
+# dispatch timer 10m tea | dispatch schedule add|list|cancel | dispatch work "task" ... | dispatch heard <id> | dispatch voices enroll <name>: Dispatch's
+# commands from a shell (dispatch/schedule.py, dispatch/work.py for workers, and dispatch/heard.py for what a spoken
+# prompt's two transcriptions were, dispatch/voices.py for the enrolled voices; they talk to the service on :8881). Stdlib only, so the system Python runs it. `make cli` links it into ~/.local/bin.
 here=$(dirname "$(readlink -f "$0")")
+if [ "$1" = work ]; then
+  shift
+  exec /usr/bin/python3 -I "$here/../dispatch/work.py" "$@"
+fi
 if [ "$1" = voices ]; then
   shift
   exec /usr/bin/python3 -I "$here/../dispatch/voices.py" "$@"

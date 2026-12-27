@@ -107,6 +107,15 @@ class FollowingATranscript(unittest.TestCase):
         self.assertEqual(self.texts(got), [("user", "[from Office] what time is it"), ("assistant", "It's ten.")])
         self.assertFalse(self.t.busy)
 
+    def test_a_task_notification_during_a_prompt_turn_does_not_hide_the_reply(self):
+        # Claude Code queues a background task's notification as a queued_command attachment while a prompt's turn is
+        # under way; it must not make the rest of that turn a notice (its reply was dropped, then, up to the next prompt)
+        self.write(user("list the files"), tool())
+        got = self.write(queued(NOTICE, mode="task-notification"), reply("Here they are."))
+        self.assertFalse(self.t.notice)
+        self.assertIn(("assistant", "Here they are."), self.texts(got))
+        self.assertFalse(self.t.busy)
+
     def test_a_queued_task_notification_still_starts_a_notice(self):
         self.write(user("hello"), reply("Hi."))
         got = self.write(queued(NOTICE, mode="task-notification"), reply("Spoken."))

@@ -41,7 +41,15 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
   `wake-toggle`, and `mute` with `on`. While voice input is off, dictation commands return `{ok: false, ignored}`.
   Settings (auto-submit, sounds, the on-wake command) are changed with `POST /v1/voice/settings`.
 - `GET /v1/agents` (each agent's directory, screen name and messages), `GET /v1/subagents` (the Agent tool's runs in
-  each agent's session).
+  each agent's session), `GET /v1/workers?directory=` (the `dispatch work` workers reporting to that agent, newest
+  first: `id`, `title`, `label`, `status`, `doing` (its latest tool call or text), `started`, `ended`, `error`, ...),
+  `GET /v1/workers/<id>` (one, with its session's transcript as `messages`, read as an agent's are, and `busy`),
+  `POST /v1/workers/<id>/tell` `{text}` (a follow-up pasted into the worker's session, as `dispatch work tell`; 404 for
+  no such worker, 409 when its session has ended, 400 for empty text or over 8000 characters),
+  `POST /v1/workers/<id>/dismiss` (the X on a finished worker's card, as `dispatch work dismiss`: it leaves the lists,
+  its session is closed if it was still up, and a `workers` event goes out at once; 404 for no such worker, 409 while
+  it's running),
+  `GET /v1/subagents/<id>/messages?directory=`. Worker statuses: `running`, `idle`, `failed`, `cancelled`, `closed`.
 - `GET /v1/transcripts?endpoint=all|<id or name>&since=<epoch>&until=<epoch>&before=<next>&limit=50&group=1`: what the
   endpoints heard, newest first. `group=1` (the default) merges phrases from one endpoint less than 10 s apart into one
   entry with its `parts`; `next` is the `before` for the next page (a group is never split across pages).
@@ -72,8 +80,8 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
 - `DELETE /v1/voices/<name>`: forget a voice; `DELETE /v1/voices/<name>/enrollments/<id>`: one recording of it (the
   voice goes with its last). 404 for no such voice or recording.
 - `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `blocked`,
-  `error`, `refused`, `home`, `agent-transcript`, `subagents`, `settings`, `history`). `GET /v1/events` adds the
-  `audio` events.
+  `error`, `refused`, `home`, `agent-transcript`, `subagents`, `workers`, `settings`, `history`). `GET /v1/events` adds
+  the `audio` and `schedule` events, and starts with the latest `subagents` and `workers` event of every agent.
 
 ## Internal
 

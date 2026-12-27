@@ -32,13 +32,15 @@ from .voice.targets import AgentRegistry, HomeTarget, Targets, origin_tag
 
 log = get("service")
 VOICE_EVENTS = {"voice", "transcript", "submitted", "auto-submit", "hold", "agent", "blocked", "error", "refused", "home",
-                "agent-transcript", "subagents", "settings", "history"}
+                "agent-transcript", "subagents", "workers", "settings", "history"}
 AGENT_POLL_SEC = 1.0  # how often the agents' transcripts are read
+WORKER_POLL_SEC = 2.0  # how often the dispatch work workers are looked at (their status and latest activity)
 AGENT_KEEP = 300  # messages kept per agent, for a page opened later
 # Commands that start or act on dictation: ignored while voice input is switched off (the dial still sends them).
 DICTATION_COMMANDS = {"listen", "toggle", "press", "release", "submit", "cancel"}
 RING_SOUND, RINGS = "Glass", 3  # a timer or alarm that's due: this chime, this many times, then what it's for
 SCHEDULE_EVENTS_KEEP = 30  # schedule events kept for the pages (GET /v1/schedule)
+TYPED_MAX = 2000  # characters of a prompt typed on a web endpoint's page (the phone app's text box)
 
 
 class Bus:
@@ -104,6 +106,7 @@ class Service:
         self.agents = {}  # agent directory -> its last agent-transcript event, with all the messages kept
         self.subagents = {}  # agent directory -> agent.Subagents, following its session
         self.subagent_events = {}  # agent directory -> its last subagents event (the sub-agents of its session)
+        self.worker_events = {}  # agent directory -> its last workers event (the dispatch work workers reporting to it)
         self.enabled_seen = {ep["id"]: ep["enabled"] for ep in self.config.get()["endpoints"]}  # for mute announcements
         # timers, alarms and scheduled requests, each run on the endpoint it was set from (schedule.py)
         self.schedule_events = deque(maxlen=SCHEDULE_EVENTS_KEEP)  # the latest schedule events, for pages opened later
@@ -161,11 +164,18 @@ class Service:
         threading.Thread(target=self._agents_thread, name="agents", daemon=True).start()
 
     def _agents_thread(self):
+        workers_at = 0.0
         while True:
             try:
                 self.check_transcripts()
             except Exception:  # noqa: BLE001 -- keep following them
                 log.exception("reading the agents' transcripts")
+            if time.monotonic() - workers_at >= WORKER_POLL_SEC:
+                workers_at = time.monotonic()
+                try:
+                    self.check_workers()
+                except Exception:  # noqa: BLE001 -- keep following them
+                    log.exception("reading the workers")
             time.sleep(AGENT_POLL_SEC)
 
     def wake_actions(self):
@@ -201,6 +211,26 @@ class Service:
                 continue
             ev = {"event": "subagents", "directory": d, "name": agent.session_name(d), "subagents": runs}
             self.subagent_events[d] = ev
+            self.bus.publish("voice", ev)
+
+    def check_workers(self, workers=None):
+        """Publish a workers event for each agent (the same folders as check_transcripts) whose dispatch work workers
+        changed: one started, finished, or did something new (doing). The Agent tab and the HUD list them with the
+        sub-agents."""
+        from . import work
+        from .voice import agent
+        # kept, so a worker's latest activity is read again only when its output grew
+        w = workers or self.__dict__.setdefault("work_reader", work.Workers())
+        metas = w.listing(limit=work.LIST_MAX)
+        for d in list(self.worker_events):
+            if d not in self.transcripts:
+                del self.worker_events[d]
+        for d in self.transcripts:
+            rows = [w.row(m) for m in metas if work.same_dir(m.get("report_to"), d)][:work.ROWS_MAX]
+            if d in self.worker_events and rows == self.worker_events[d]["workers"]:
+                continue
+            ev = {"event": "workers", "directory": d, "name": agent.session_name(d), "workers": rows}
+            self.worker_events[d] = ev
             self.bus.publish("voice", ev)
 
     # -- endpoints and voice input
@@ -462,6 +492,98 @@ class Service:
         log.info("forgot %s", f"enrollment {enrollment} of {name!r}" if enrollment else f"the voice {name!r}")
         self.settings_changed()
         return True
+
+    # -- a prompt typed on a web endpoint's page (the phone app's text box)
+
+    def typed_target(self, eid, expect=None):
+        """Where text typed on a web endpoint's page goes: the endpoint's hold-to-talk action (endpoints.talk_target),
+        which must be an agent the endpoint may use now (enabled, with the agent permission). The page can't choose
+        another session. expect: the directory that agent must run in (the notes app only sends to the notes folder's
+        agent). -> (endpoint, action, directory); LookupError for no such web endpoint, PermissionError if refused."""
+        from .voice import agent
+        ep = self.endpoint(eid)
+        if ep is None or not endpoints.is_web(ep):
+            raise LookupError(f"no web endpoint {eid!r}")
+        action = endpoints.talk_target(ep, self.config.get()["voice"]["wake_phrases"])
+        if not action or not agent.is_agent(action):
+            raise PermissionError(f"{ep['name']} has no agent to send to")
+        if not ep.get("enabled"):
+            raise PermissionError(f"{ep['name']} is muted")
+        ok, cap = endpoints.check(ep, action)
+        if not ok:
+            raise PermissionError(f"{ep['name']} may not use {cap}")
+        d = agent.directory(action)
+        if expect is not None and os.path.realpath(d) != os.path.realpath(os.path.expanduser(str(expect))):
+            raise PermissionError(f"{ep['name']}'s agent doesn't run in {expect}")
+        return ep, action, d
+
+    def typed_info(self, eid, expect=None):
+        """What the page's text box needs before sending: {allowed, reason, directory, session} (session: the agent's
+        Claude Code session id now, from its transcript, or None before it has one)."""
+        try:
+            _, _, d = self.typed_target(eid, expect)
+        except (LookupError, PermissionError) as e:
+            return {"allowed": False, "reason": str(e), "directory": None, "session": None}
+        t = self.transcripts.get(d)
+        return {"allowed": True, "reason": None, "directory": d, "session": t.session if t else None}
+
+    def typed_prompt(self, eid, text, expect=None):
+        """Send text typed on a web endpoint's page to its agent as a prompt said there would go: tagged [from <name>],
+        sent to the agent session, recorded in the endpoint's transcripts (typed), and the agent's spoken reply goes to
+        the endpoint (asked, see reply_output). -> typed_info's answer after sending. ValueError for empty or too long
+        text, and typed_target's errors."""
+        text = " ".join(str(text or "").split())
+        if not text:
+            raise ValueError("nothing to send")
+        if len(text) > TYPED_MAX:
+            raise ValueError(f"at most {TYPED_MAX} characters")
+        ep, action, d = self.typed_target(eid, expect)
+
+        def emit(ev):
+            self._emit_voice({**ev, "endpoint": ep["id"]})
+        window = float(self.config.get()["voice"]["agent_window"]) * 60
+        self.agent_targets.get(d, window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+        self.asked = (ep["id"], time.monotonic())  # the agent's spoken reply comes back here, as for a spoken prompt
+        log.info("%s: typed prompt (%d characters) sent to %s", ep["name"], len(text), action)
+        try:
+            self.history.add(ep["id"], ep["name"], {"ts": round(time.time(), 2), "outcome": "sent", "text": text,
+                                                    "wake": "", "typed": True, "action": action, "seconds": None,
+                                                    "reason": "typed", "prompt": text})
+            self._emit_voice({"event": "history", "endpoint": ep["id"], "check": None})
+        except Exception:  # noqa: BLE001 -- the history is best effort, as for a spoken one
+            log.exception("keeping a typed prompt on %s", ep["name"])
+        return self.typed_info(eid, expect)
+
+    def desk_prompt(self, d, text):
+        """Text typed into the Dispatch page's Agent panel, for the agent in directory d: sent to that session as if said
+        on the first endpoint (the Mac's own room), tagged [from <its name>]. The endpoint must be enabled and allowed
+        to use an agent, and d must be a directory an agent wake phrase runs. -> {directory, session}. ValueError for
+        empty or too long text, LookupError for no such agent, PermissionError when refused."""
+        from .voice import agent
+        from .voice.launch import in_home
+        text = " ".join(str(text or "").split())
+        if not text:
+            raise ValueError("nothing to send")
+        if len(text) > TYPED_MAX:
+            raise ValueError(f"at most {TYPED_MAX} characters")
+        d = os.path.realpath(in_home(str(d or "")))
+        known = {os.path.realpath(agent.directory(a)) for a in self.wake_actions() if agent.is_agent(a)}
+        if d not in known:
+            raise LookupError(f"no agent runs in {d}")
+        ep = self.primary()
+        if ep is None:
+            raise PermissionError("no endpoint to send from")
+        ok, cap = endpoints.check(ep, f"agent:{d}")
+        if not ok:
+            raise PermissionError(f"{ep['name']} {'is muted' if not ep.get('enabled') else f'may not use {cap}'}")
+
+        def emit(ev):
+            self._emit_voice({**ev, "endpoint": ep["id"]})
+        window = float(self.config.get()["voice"]["agent_window"]) * 60
+        self.agent_targets.get(d, window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+        log.info("%s: text from the Dispatch page (%d characters) sent to the agent in %s", ep["name"], len(text), d)
+        t = self.transcripts.get(d)
+        return {"directory": d, "session": t.session if t else None}
 
     def ignore_heard(self, hid, reason=""):
         """Mark the prompt with this heard id as dropped by its agent (transcripts.History.ignore), and have the

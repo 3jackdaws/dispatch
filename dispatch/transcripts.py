@@ -28,13 +28,15 @@ def _file_name(eid):
 def group(rows, gap=GROUP_GAP_SEC):
     """Records (any order) merged into groups, one per voice session: a record with a wake phrase starts a group, and
     an outcome in ENDS (sent, cancelled, ...) ends it, so "Computer ... cancel" is one entry. Records with no wake go
-    with the open group of their endpoint, if the last one is less than gap seconds before. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
+    with the open group of their endpoint, if the last one is less than gap seconds before; a typed prompt (the phone
+    app's text box) is a group of its own. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
     parts' texts joined), targets (the distinct actions), outcomes (outcome -> how many parts)}. The records stay as
     they are, in parts. Returns the groups oldest first."""
     open_, out = {}, []  # endpoint -> the group still open for it
     for r in sorted(rows, key=lambda r: r["ts"]):
         g = open_.get(r["endpoint"])
-        if g is not None and not r.get("wake") and r["outcome"] != "ignored" and r["ts"] - g["end"] < gap:
+        if g is not None and not r.get("wake") and not r.get("typed") and r["outcome"] != "ignored" \
+                and r["ts"] - g["end"] < gap:
             g["parts"].append(r)
             g["end"] = r["ts"]
         else:

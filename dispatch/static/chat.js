@@ -10,8 +10,11 @@
     return a != null && b != null && norm(a) === norm(b)
   }
 
+  // The end of a spoken prompt to Claude: Parakeet's agreement and the id `dispatch heard` takes (pipeline.heard_tail)
+  const HEARD = /\s*\[heard [0-9a-f]+: \d+% agree\]$/
+
   // The HUD for dictating to an agent: null (hidden) or {state, where, dir, text, partial, replies, earlier, cards,
-  // picked, busy, message}.
+  // picked, busy, session, message}. session: the agent's Claude Code session its replies are from.
   // state: "listening" (text: what's said so far, partial: the phrase being spoken), "sending" (submitted, the
   // agent not reached yet), "sent" (replies: the agent's messages since), "failed" (message: why), "notice" (only
   // schedule cards, e.g. a timer that rang). picked: the agent's transcript has had a prompt since it was sent; busy:
@@ -36,7 +39,7 @@
                   ...before.replies]
           const cards = same && before.state !== 'listening' ? before.cards || [] : []
           return { state: 'listening', where, dir: ev.agent, text: '', partial: '', replies: [], earlier, cards,
-            at: new Date().toISOString() }
+            session: same ? before.session : null, at: new Date().toISOString() }
         }
         return state === 'listening' ? null : hud // stopped without sending, or now typing into an app
       case 'transcript':
@@ -49,14 +52,21 @@
         return state === 'sending' && ev.did === 'send' ? { ...hud, state: 'sent' } : hud
       case 'agent-transcript': { // what the Agent tab shows from here on, less the prompt the HUD already has
         if ((state !== 'sending' && state !== 'sent') || !sameDir(ev.directory, hud.dir)) return hud
+        // The session the Agent tab shows: a reset brings another one (the agent was restarted, or a newer session
+        // is followed) with its messages from the start. The HUD takes only those since its prompt, and drops what
+        // it had from a session it no longer follows.
+        if (ev.reset && hud.session && ev.session !== hud.session) hud = { ...hud, replies: [], earlier: [], picked: false }
+        const since = Date.parse(hud.at) - 2000
+        const messages = ev.reset ? ev.messages.filter(m => !m.time || !(Date.parse(m.time) < since)) : ev.messages
         let own = !hud.picked && hud.text.trim() // the HUD's prompt, as the transcript has it (with its [from X] tag)
-        const replies = ev.messages.filter(m => {
-          if (m.role !== 'user' || !own || !m.text.trim().endsWith(own)) return true
+        const replies = messages.filter(m => {
+          if (m.role !== 'user' || !own || !m.text.trim().replace(HEARD, '').endsWith(own)) return true
           own = null
           return false
         })
-        const picked = !!(hud.picked || own === null || ev.messages.some(m => m.role === 'user'))
-        return { ...hud, replies: [...hud.replies, ...replies], picked, busy: ev.busy == null ? hud.busy : ev.busy }
+        const picked = !!(hud.picked || own === null || messages.some(m => m.role === 'user'))
+        return { ...hud, replies: [...hud.replies, ...replies], picked, busy: ev.busy == null ? hud.busy : ev.busy,
+          session: ev.session || hud.session }
       }
       case 'voice-error':
         return state === 'sending' ? { ...hud, state: 'failed', message: ev.message } : hud
@@ -77,6 +87,7 @@
       const keep = hud && hud.state === 'sent' && sameDir(hud.dir, ev.directory)
       return {
         state: 'sent', where, dir: ev.directory, text: e.prompt || '', partial: '', replies: [], picked: false,
+        session: keep ? hud.session : null,
         earlier: keep ? [...hud.earlier, ...(hud.text ? [{ role: 'user', text: hud.text, time: hud.at }] : []), ...hud.replies] : [],
         cards: [...(keep ? hud.cards || [] : []), card], at: new Date(card.at * 1000).toISOString()
       }
@@ -247,6 +258,40 @@
   const item = m => el('li', { className: m.role, title: m.time ? new Date(m.time).toLocaleString() : '' },
     ...(m.role === 'tool' ? [`⚙ ${m.text}`] : m.role === 'assistant' ? markdown(m.text).map(mdNode) : [m.text]))
 
+  // A worker's report as the supervisor pastes it into the agent's session (work.report_text):
+  // [from X] [worker <id> "<title>" done|failed[ (follow-up)]] <result> (Task: … Full result: dispatch work show <id>)
+  // -> {id, title, status: 'done' | 'failed' | 'follow-up', failed, from, result, text}, or null for any other prompt
+  const REPORT = /^(?:\[from ([^\]]*)\]\s*)?\[worker (\S+?)(?: "(.*)")? (done|failed)( \(follow-up\))?\]\s*([\s\S]*)$/
+  function workerReport (text) {
+    const m = REPORT.exec(String(text || ''))
+    if (!m) return null
+    const [, from, id, title, status, followUp, rest] = m
+    const tail = rest.lastIndexOf(' (Task: ')
+    return {
+      id, title: title || '', from: from || '', status: status === 'failed' ? 'failed' : followUp ? 'follow-up' : 'done',
+      failed: status === 'failed', result: (tail >= 0 ? rest.slice(0, tail) : rest).trim(), text: String(text)
+    }
+  }
+
+  // A report as a compact card, collapsed to one line (the worker tag, title, status and the result's start); a click
+  // shows all of it. openWorker(report), when given (the Agent tab, not the HUD), makes the title open the worker's
+  // transcript.
+  function reportCard (m, r, openWorker) {
+    const title = el(openWorker ? 'button' : 'span', { className: 'title' }, r.title || r.id)
+    if (openWorker) {
+      title.type = 'button'
+      title.title = 'Open the worker’s transcript'
+      title.onclick = e => { e.preventDefault(); e.stopPropagation(); openWorker(r) }
+    }
+    const details = el('details', {},
+      el('summary', {}, el('span', { className: 'tag' }, 'worker'), title,
+        el('span', { className: 'status ' + (r.failed ? 'bad' : 'ok') }, r.status),
+        el('span', { className: 'clip' }, clip(r.result, 160))),
+      el('div', { className: 'full' }, r.text))
+    return el('li', { className: 'report' + (r.failed ? ' failed' : ''), title: m.time ? new Date(m.time).toLocaleString() : '' },
+      details)
+  }
+
   const thinking = () => el('li', { className: 'assistant thinking', title: 'Working…' },
     el('span'), el('span'), el('span'))
 
@@ -263,9 +308,16 @@
     return [...out, ...rest.map(card => ({ card }))]
   }
 
-  // The conversation as list items, the same in the Agent tab and on the HUD. opts go to scheduleCard.
+  // One message as its list item: a worker's report (a user prompt) as its card, the rest as item() does.
+  // opts.openWorker(report) makes a report's title open that worker.
+  const message = (m, opts = {}) => {
+    const r = m.role === 'user' && workerReport(m.text)
+    return r ? reportCard(m, r, opts.openWorker) : item(m)
+  }
+
+  // The conversation as list items, the same in the Agent tab and on the HUD. opts go to scheduleCard and message.
   const conversation = (messages, cards = [], opts = {}) =>
-    merge(messages, cards).map(x => x.card ? scheduleCard(x.card, opts) : item(x))
+    merge(messages, cards).map(x => x.card ? scheduleCard(x.card, opts) : message(x, opts))
 
   // -- the schedule as cards: an entry (schedule.py's fields) and what happened to it
 
@@ -319,26 +371,179 @@
     for (const n of root.querySelectorAll('.sched-left[data-due]')) n.textContent = left(Number(n.dataset.due) - Date.now() / 1000)
   }
 
-  // A sub-agent of the session (the service's subagents event): the Agent tab's list and the HUD
+  // -- the sub-agents of the session (the service's subagents event) and the workers reporting to it (dispatch work,
+  // the workers event): the Agent tab's list and, while they matter to it, the HUD. Both draw the same card: a dot for
+  // the status, the title, a meta line, and what it's doing (the last tool call or text).
+
   function elapsed (ms) {
     const s = Math.max(0, Math.round(ms / 1000))
     if (s < 60) return `${s}s`
     if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`
     return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
   }
-  function subagent (s) {
+  const clip = (s, n) => {
+    s = String(s || '').replace(/\s+/g, ' ').trim()
+    return s.length > n ? s.slice(0, n - 1) + '…' : s
+  }
+
+  // What a sub-agent's card says (now: epoch ms)
+  function subagentFacts (s, now = Date.now()) {
     const running = s.status === 'running'
-    const start = Date.parse(s.started), took = isNaN(start) ? '' : elapsed((s.ended ? Date.parse(s.ended) : Date.now()) - start)
+    const start = Date.parse(s.started), took = isNaN(start) ? '' : elapsed((s.ended ? Date.parse(s.ended) : now) - start)
     const when = isNaN(start) ? '' : ' · ' + new Date(start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    return el('li', { className: 'subagent' + (running ? '' : ' finished'), title: s.description || '' },
-      el('div', { className: 'top' }, el('span', { className: 'dot ' + (running ? 'warn' : s.status === 'completed' ? 'ok' : 'bad') }),
-        el('span', {}, s.description || '(no description)')),
-      el('div', { className: 'meta' }, `${s.type}${when} · ${running ? 'running ' + took : s.status + ' after ' + took}`),
-      el('div', { className: 'doing' }, running ? (s.doing || 'starting…') : s.doing || ''))
+    return {
+      kind: 'subagent', running, dot: running ? 'warn' : s.status === 'completed' ? 'ok' : 'bad',
+      title: s.description || '(no description)', tip: s.description || '',
+      meta: `${s.type}${when} · ${running ? 'running ' + took : s.status + ' after ' + took}`,
+      doing: running ? (s.doing || 'starting…') : s.doing || '',
+      dismissable: false // Claude Code's own: they go when its session moves on
+    }
+  }
+
+  // What a worker's card says: its title (dispatch work --title, or one made from the task), its label, status and
+  // age, and its latest activity; a failed one its error. started and ended (the last turn's end) are epoch seconds.
+  // Statuses: running (in a turn), idle (done, its session up for follow-ups), failed, cancelled, closed (and done,
+  // from before workers had sessions).
+  const WORKER_OK = ['idle', 'closed', 'done']
+  // A worker that is no longer working can be dismissed (the X on its card, POST /v1/workers/{id}/dismiss)
+  const WORKER_DISMISSABLE = ['idle', 'done', 'failed', 'cancelled', 'closed']
+  function workerFacts (w, now = Date.now()) {
+    const running = w.status === 'running'
+    const started = (w.started || 0) * 1000, took = elapsed((w.ended ? w.ended * 1000 : now) - started)
+    const state = running ? `running ${took}` : w.status === 'idle' ? `idle, done after ${took}` : `${w.status} after ${took}`
+    const meta = [w.label, state, running ? null : `started ${elapsed(now - started)} ago`,
+      w.tells ? `${w.tells} follow-up${w.tells > 1 ? 's' : ''}` : null].filter(Boolean).join(' · ')
+    const doing = running ? (w.doing || 'starting…')
+      : !WORKER_OK.includes(w.status) && w.error ? clip(w.error, 200)
+        : w.delivered === false ? 'report not delivered' : w.doing || ''
+    return {
+      kind: 'worker', running, dot: running ? 'warn' : WORKER_OK.includes(w.status) ? 'ok' : 'bad',
+      title: w.title || w.label || clip(w.prompt, 60), tip: w.prompt || '', meta, doing,
+      dismissable: WORKER_DISMISSABLE.includes(w.status)
+    }
+  }
+
+  // Who the Agent tab's text box sends to: the agent shown, or the worker whose transcript is open (a follow-up, POST
+  // path); with a sub-agent's or an ended worker's open, nobody. {to: 'agent' | 'worker' | null, label, placeholder, path}
+  function sayTarget (view) {
+    if (!view) return { to: 'agent', label: '', placeholder: 'Type to this agent, then Enter' }
+    if (view.kind !== 'worker') return { to: null, label: '', placeholder: 'Back to the conversation to type to the agent' }
+    if (view.status === 'closed' || view.status === 'failed') {
+      return { to: null, label: '', placeholder: `Worker “${view.label}” is ${view.status}: it takes no follow-ups` }
+    }
+    return {
+      to: 'worker',
+      label: 'To the worker:',
+      placeholder: `Follow-up to worker “${view.label}”, then Enter`,
+      path: `/v1/workers/${encodeURIComponent(view.id)}/tell`
+    }
+  }
+
+  // A card from its facts; open (optional) makes it a button that opens the transcript, and dismiss (optional) gives a
+  // dismissable one an X at its top right
+  function entryCard (f, open, dismiss) {
+    const x = dismiss && f.dismissable && el('button', {
+      type: 'button', className: 'dismiss', title: 'Dismiss: take it off the list', ariaLabel: `Dismiss ${f.title}`,
+      onclick: e => { e.stopPropagation(); dismiss() },
+      onkeydown: e => e.stopPropagation() // Enter on the X isn't Enter on the card
+    }, '×')
+    const li = el('li', { className: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? '' : ' finished'}`, title: f.tip },
+      el('div', { className: 'top' }, el('span', { className: 'dot ' + f.dot }), el('span', { className: 'title' }, f.title),
+        ...(f.kind === 'worker' ? [el('span', { className: 'tag' }, 'worker')] : []), ...(x ? [x] : [])),
+      el('div', { className: 'meta' }, f.meta),
+      el('div', { className: 'doing' }, f.doing))
+    if (open) {
+      li.classList.add('clickable')
+      li.tabIndex = 0
+      li.onclick = open
+      li.onkeydown = e => { if (e.key === 'Enter') open() }
+    }
+    return li
+  }
+  const subagent = s => entryCard(subagentFacts(s))
+  const worker = w => entryCard(workerFacts(w))
+
+  // The transcript one opens (agentViewer): {kind, id, directory, label, status}
+  const entryView = (kind, x, directory) => kind === 'worker'
+    ? { kind, id: x.id, directory, label: workerFacts(x).title, status: x.status }
+    : { kind, id: x.id, directory, label: x.description || '(no description)', status: x.status }
+
+  // The Agent tab's list: the sub-agents (in the session's order) then the workers, as {kind, entry}
+  const agentEntries = (runs = [], workers = []) =>
+    [...runs.map(entry => ({ kind: 'subagent', entry })), ...workers.map(entry => ({ kind: 'worker', entry }))]
+
+  // What of them the HUD shows under its conversation: while the agent works, its running sub-agents; and while the
+  // conversation is up (a prompt sent), the workers that are running or finished since it started.
+  function hudEntries (hud, runs = [], workers = []) {
+    if (!hud || (hud.state !== 'sending' && hud.state !== 'sent')) return []
+    const since = Date.parse(hud.at) / 1000
+    return agentEntries(hudThinking(hud) ? runs.filter(r => r.status === 'running') : [],
+      workers.filter(w => w.status === 'running' || w.ended >= since))
+  }
+
+  // The list items for entries; opts.open(view) makes each open its transcript, and opts.dismiss(worker) gives the
+  // finished workers an X (the Agent tab: the HUD takes no clicks)
+  const entryItems = (entries, directory, opts = {}) => entries.map(({ kind, entry }) =>
+    entryCard(kind === 'worker' ? workerFacts(entry) : subagentFacts(entry),
+      opts.open && (() => opts.open(entryView(kind, entry, directory))),
+      kind === 'worker' && opts.dismiss && (() => opts.dismiss(entry))))
+
+  const dismissPath = id => `/v1/workers/${encodeURIComponent(id)}/dismiss`
+
+  // -- a sub-agent's or worker's transcript, shown in place of the agent's conversation with a back button
+  // (the Agent tab). get(path) fetches JSON; changed() is called whenever there is something new to draw.
+
+  const viewPath = v => v.kind === 'worker' ? `/v1/workers/${encodeURIComponent(v.id)}`
+    : `/v1/subagents/${encodeURIComponent(v.id)}/messages?directory=${encodeURIComponent(v.directory)}`
+
+  function agentViewer (get, changed) {
+    const self = {
+      view: null, // the transcript shown: entryView's, with data (the last answer) and status as it is now
+      open (v) {
+        self.view = { ...v, data: null }
+        changed()
+        return self.refresh()
+      },
+      close () {
+        self.view = null
+        changed()
+      },
+      dismissed (id) { // a worker was dismissed: back to the agent's conversation if its transcript is the one open
+        if (self.view && self.view.kind === 'worker' && self.view.id === id) self.close()
+      },
+      async refresh () { // again while it's open: a running one grows
+        const v = self.view
+        if (!v) return
+        let data
+        try { data = await get(viewPath(v)) } catch (e) { data = { error: e.message } }
+        if (self.view !== v) return // closed or another opened meanwhile
+        // dismissed elsewhere while open (dispatch work dismiss, another page); one already dismissed (opened from its
+        // report in the conversation) stays
+        if (data.dismissed && v.data && !v.data.dismissed) return self.close()
+        if (data.status) v.status = data.status
+        if (data.screen) v.screen = data.screen
+        v.data = data
+        changed()
+      },
+      key () { // what's drawn: unchanged, nothing need be
+        const v = self.view, d = (v && v.data) || {}
+        return v && `view:${v.kind}:${v.id}:${(d.messages || []).length}:${v.status || ''}:${v.data ? '' : 'loading'}:${d.error || ''}`
+      },
+      items () { // the head line and the messages as list items (conversation's)
+        const v = self.view, d = v.data || {}, msgs = d.messages || []
+        const body = !v.data ? [el('li', { className: 'empty' }, 'Loading…')]
+          : d.error ? [el('li', { className: 'empty' }, d.error)]
+            : msgs.length ? conversation(msgs) : [el('li', { className: 'empty' }, 'Nothing yet.')]
+        return [el('li', { className: 'viewhead' }, `${v.kind === 'worker' ? 'Worker' : 'Sub-agent'}: ${v.label}${v.status ? ' · ' + v.status : ''}`), ...body]
+      }
+    }
+    return self
   }
 
   Object.assign(exports, {
-    markdown, hudUpdate, hudThinking, hudLinger, item, thinking, merge, conversation, scheduleCard, tick, subagent,
+    markdown, hudUpdate, hudThinking, hudLinger, item, workerReport, reportCard, message, thinking, merge, conversation,
+    scheduleCard, tick, subagent, worker, subagentFacts, workerFacts, sayTarget, entryView, agentEntries, hudEntries,
+    entryItems, viewPath, dismissPath, agentViewer,
     elapsed, sameDir, left
   })
 })(typeof module !== 'undefined' ? module.exports : (window.chat = {}))
