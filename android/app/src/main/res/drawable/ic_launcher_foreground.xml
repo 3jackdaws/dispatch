@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A microphone, on the adaptive icon's 108 dp canvas (the middle 66 dp shows) -->
+<!-- Dispatch's icon (app/icon/dispatch.svg) on the adaptive icon's 108 dp canvas: the HUD's well with the voice
+     level, and the steps as tiles under it, on the glass (drawable-nodpi/ic_launcher_background.png) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#E6EDF3"
-        android:pathData="M54,30a8,8 0,0 0,-8 8v16a8,8 0,0 0,16 0V38a8,8 0,0 0,-8 -8z" />
-    <path
-        android:fillColor="#E6EDF3"
-        android:pathData="M40,52h4a10,10 0,0 0,20 0h4a14,14 0,0 1,-12 13.86V72h6v4H46v-4h6v-6.14A14,14 0,0 1,40 52z" />
+    <path android:fillColor="#F2363735" android:pathData="M36.38,29.12h35.25a9.375,9.375 0,0 1,9.375,9.375v18.75a9.375,9.375 0,0 1,-9.375,9.375h-35.25a9.375,9.375 0,0 1,-9.375,-9.375v-18.75a9.375,9.375 0,0 1,9.375,-9.375z" />
+    <path android:fillColor="#4FD1C5" android:pathData="M40.5,44.44h0a2.062,2.062 0,0 1,2.062,2.062v2.75a2.062,2.062 0,0 1,-2.062,2.062h-0a2.062,2.062 0,0 1,-2.062,-2.062v-2.75a2.062,2.062 0,0 1,2.062,-2.062zM47.25,40.5h0a2.062,2.062 0,0 1,2.062,2.062v10.62a2.062,2.062 0,0 1,-2.062,2.062h-0a2.062,2.062 0,0 1,-2.062,-2.062v-10.62a2.062,2.062 0,0 1,2.062,-2.062zM54,37.25h0a2.062,2.062 0,0 1,2.062,2.062v17.12a2.062,2.062 0,0 1,-2.062,2.062h-0a2.062,2.062 0,0 1,-2.062,-2.062v-17.12a2.062,2.062 0,0 1,2.062,-2.062zM60.75,41.31h0a2.062,2.062 0,0 1,2.062,2.062v9a2.062,2.062 0,0 1,-2.062,2.062h-0a2.062,2.062 0,0 1,-2.062,-2.062v-9a2.062,2.062 0,0 1,2.062,-2.062zM67.5,45h0a2.062,2.062 0,0 1,2.062,2.062v1.625a2.062,2.062 0,0 1,-2.062,2.062h-0a2.062,2.062 0,0 1,-2.062,-2.062v-1.625a2.062,2.062 0,0 1,2.062,-2.062z" />
+    <path android:fillColor="#14FFFFFF" android:pathData="M42.25,70.62h3.25a2.5,2.5 0,0 1,2.5,2.5v3.25a2.5,2.5 0,0 1,-2.5,2.5h-3.25a2.5,2.5 0,0 1,-2.5,-2.5v-3.25a2.5,2.5 0,0 1,2.5,-2.5zM62.5,70.62h3.25a2.5,2.5 0,0 1,2.5,2.5v3.25a2.5,2.5 0,0 1,-2.5,2.5h-3.25a2.5,2.5 0,0 1,-2.5,-2.5v-3.25a2.5,2.5 0,0 1,2.5,-2.5z" />
+    <path android:fillColor="#2EFFFFFF" android:pathData="M52.38,70.62h3.25a2.5,2.5 0,0 1,2.5,2.5v3.25a2.5,2.5 0,0 1,-2.5,2.5h-3.25a2.5,2.5 0,0 1,-2.5,-2.5v-3.25a2.5,2.5 0,0 1,2.5,-2.5z" />
+    <path android:strokeColor="#4FD1C5" android:strokeWidth="0.875" android:strokeLineCap="round" android:pathData="M54,72.5a2.25,2.25 0,1 1,-2.25,2.25" />
 </vector>
