@@ -234,9 +234,14 @@ PHONE_ENDPOINT = os.environ.get("NOTES_VIEWER_PHONE_ENDPOINT", "phone")  # the e
 PROMPT_MAX = 2000  # characters of a typed prompt (Dispatch's own limit, service.TYPED_MAX)
 
 
-def agent():
-    """(session id or None, busy, reason): the notes agent's current Claude Code session as Dispatch has it
-    (GET /v1/agents), the only session the Agent tab shows. reason says why there is none."""
+def _real(d):
+    return os.path.realpath(os.path.expanduser(d)) if isinstance(d, str) and d.strip() else None
+
+
+def agent(directory=None):
+    """(session id or None, busy, reason): the current Claude Code session of the agent in directory (the notes
+    agent's when None) as Dispatch has it (GET /v1/agents). reason says why there is none."""
+    want = _real(directory) if directory else str(files.NOTES_ROOT)
     try:
         status, body = _call("GET", "/v1/agents")
     except (OSError, ValueError):
@@ -244,11 +249,58 @@ def agent():
     if status != 200:
         return None, False, f"Dispatch: HTTP {status}"
     for a in body.get("agents") or []:
-        d = a.get("directory")
-        if isinstance(d, str) and os.path.realpath(os.path.expanduser(d)) == str(files.NOTES_ROOT):
+        if _real(a.get("directory")) == want:
             sid = a.get("session")
             return (sid if isinstance(sid, str) else None), bool(a.get("busy")), None if sid else "no session yet"
-    return None, False, "no notes agent"
+    return None, False, "no notes agent" if directory is None else "no session yet"
+
+
+def agents(local):
+    """(HTTP status, {"agents": [{directory, name, notes}], "local"}): the agents the Agent page can show. From the
+    Mac itself (local), every agent: those Dispatch has a conversation for and those an agent: wake phrase sends to;
+    from anywhere else, only the notes agent. name is its screen session (`screen -r <name>`), only for the Mac."""
+    notes = {"directory": str(files.NOTES_ROOT), "name": None, "notes": True}
+    if not local:
+        return 200, {"agents": [notes], "local": False}
+    found = {notes["directory"]: notes}
+    try:
+        status, body = _call("GET", "/v1/agents")
+        for a in body.get("agents") or [] if status == 200 else []:
+            d = _real(a.get("directory"))
+            if d:
+                found.setdefault(d, {"directory": d, "name": None, "notes": False})["name"] = a.get("name")
+        status, body = _call("GET", "/v1/voice/settings")
+        phrases = (body.get("voice") or {}).get("wake_phrases") or [] if status == 200 else []
+        for w in phrases:
+            action = w.get("action") if isinstance(w, dict) else None
+            if isinstance(action, str) and action.lower().startswith("agent:"):
+                d = _real(action.split(":", 1)[1])
+                if d:
+                    found.setdefault(d, {"directory": d, "name": None, "notes": False})
+    except (OSError, ValueError, AttributeError):
+        pass  # the notes agent is always there
+    return 200, {"agents": list(found.values()), "local": True}
+
+
+def desk_prompt(body):
+    """Text typed on the Mac to the agent in a directory: {directory, text} -> (HTTP status, {sent, session} or
+    {error}), as Dispatch's own page sent it (POST /v1/agents/prompt): from the Mac's own endpoint, never spoken on the
+    phone. Dispatch checks the directory is an agent's and the endpoint may use it. Only for a request from the Mac."""
+    if (not isinstance(body, dict) or set(body) != {"directory", "text"}
+            or not all(isinstance(body[k], str) for k in body)):
+        return 400, {"error": "expected {directory, text}"}
+    text = body["text"].strip()
+    if not text:
+        return 400, {"error": "nothing to send"}
+    if len(text) > PROMPT_MAX:
+        return 400, {"error": f"at most {PROMPT_MAX} characters"}
+    try:
+        status, reply = _call("POST", "/v1/agents/prompt", {"directory": body["directory"], "text": text}, timeout=10.0)
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status != 200:
+        return status, {"error": reply.get("error") or f"HTTP {status}"}
+    return 200, {"sent": True, "session": reply.get("session")}
 
 
 def _prompt_path():
@@ -362,10 +414,11 @@ WORKER_OUTPUT = ("command", "output", "error")  # what a Bash call shows when it
 WORKER_OPEN = ("running", "idle")  # a worker whose session takes a follow-up (work.tell refuses the rest)
 
 
-def _notes_worker(row):
-    """True for a worker whose report goes to the notes folder (the agent this app shows)."""
+def _notes_worker(row, directory=None):
+    """True for a worker whose report goes to the notes folder (the agent this app shows), or to directory (one the
+    Mac picked: server.py passes it only for a request from the Mac)."""
     to = row.get("report_to") if isinstance(row, dict) else None
-    return isinstance(to, str) and os.path.realpath(os.path.expanduser(to)) == str(files.NOTES_ROOT)
+    return _real(to) is not None and _real(to) == (_real(directory) if directory else str(files.NOTES_ROOT))
 
 
 def _worker_row(row):
@@ -375,19 +428,21 @@ def _worker_row(row):
     return out
 
 
-def workers():
-    """(HTTP status, {"workers": [...]}): the workers reporting to the notes agent, newest first, or 503."""
+def workers(directory=None):
+    """(HTTP status, {"workers": [...]}): the workers reporting to the notes agent (or to directory), newest first, or
+    503."""
     try:
-        status, body = _call("GET", f"/v1/workers?directory={urllib.parse.quote(str(files.NOTES_ROOT))}")
+        status, body = _call("GET", f"/v1/workers?directory={urllib.parse.quote(_real(directory) or str(files.NOTES_ROOT))}")
     except (OSError, ValueError):
         return 503, {"error": "Dispatch is not answering", "workers": []}
     if status != 200:
         return status, {"error": body.get("error") or f"HTTP {status}", "workers": []}
-    return 200, {"workers": [_worker_row(w) for w in body.get("workers", []) if _notes_worker(w)]}
+    return 200, {"workers": [_worker_row(w) for w in body.get("workers", []) if _notes_worker(w, directory)]}
 
 
-def _worker(wid):
-    """(HTTP status, the service's worker with its transcript) for a notes worker; 404 for an id that isn't one."""
+def _worker(wid, directory=None):
+    """(HTTP status, the service's worker with its transcript) for a notes worker (or one reporting to directory); 404
+    for an id that isn't one."""
     if not WORKER_ID.match(wid or ""):
         return 404, {"error": "no such worker"}
     try:
@@ -396,37 +451,40 @@ def _worker(wid):
         return 503, {"error": "Dispatch is not answering"}
     if status != 200:
         return status, {"error": body.get("error") or f"HTTP {status}"}
-    if body.get("id") != wid or not _notes_worker(body):  # the service also finds a label or a prefix: not here
+    if body.get("id") != wid or not _notes_worker(body, directory):  # the service also finds a label or a prefix: not here
         return 404, {"error": "no such worker"}
     return 200, body
 
 
-def worker(wid):
+def worker(wid, directory=None):
     """(HTTP status, one worker's row with busy, its messages ({role, text, time}, and a Bash call's command, output and
     error) and whether a follow-up can be typed to it (can_tell, with the reason when not)."""
-    status, body = _worker(wid)
+    status, body = _worker(wid, directory)
     if status != 200:
         return status, body
     msgs = [{"role": m.get("role"), "text": str(m.get("text") or ""), "time": m.get("time"),
              **{k: m[k] for k in WORKER_OUTPUT if k in m}}
             for m in body.get("messages") or [] if isinstance(m, dict) and m.get("role") in WORKER_ROLES]
     out = {**_worker_row(body), "busy": bool(body.get("busy")), "messages": msgs}
-    out["can_tell"], out["reason"] = _can_tell(out["status"])
+    out["can_tell"], out["reason"] = _can_tell(out["status"], directory)
     return 200, out
 
 
-def _can_tell(status):
+def _can_tell(status, directory=None):
     """(bool, reason): a follow-up goes only to a worker whose session is up, and only while the phone can type to the
-    notes agent (the same permission as the text box: prompt_info)."""
+    notes agent (the same permission as the text box: prompt_info). From the Mac (directory given), as Dispatch's own
+    page: the session being up is enough."""
     if status not in WORKER_OPEN:
         return False, f"it is {status}: it takes no follow-ups"
+    if directory:
+        return True, None
     code, info = prompt_info()
     if code != 200 or not info.get("allowed"):
         return False, info.get("reason") or "the phone can't type to the agent"
     return True, None
 
 
-def worker_tell(wid, body):
+def worker_tell(wid, body, directory=None):
     """A follow-up typed to a notes worker: {text} -> (HTTP status, {sent, status} or {error}). Only the text is passed
     on, at most PROMPT_MAX characters, and only when _can_tell allows it."""
     if not isinstance(body, dict) or set(body) != {"text"} or not isinstance(body["text"], str):
@@ -436,10 +494,10 @@ def worker_tell(wid, body):
         return 400, {"error": "nothing to send"}
     if len(text) > PROMPT_MAX:
         return 400, {"error": f"at most {PROMPT_MAX} characters"}
-    status, found = _worker(wid)
+    status, found = _worker(wid, directory)
     if status != 200:
         return status, found
-    ok, reason = _can_tell(found.get("status"))
+    ok, reason = _can_tell(found.get("status"), directory)
     if not ok:
         return 409, {"error": f"Can't send: {reason}"}
     try:

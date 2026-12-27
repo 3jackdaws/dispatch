@@ -458,3 +458,42 @@ li.subagent .sub-report { padding: 8px 0 0; font-size: 14px; cursor: auto; }
 .working .dot { animation: nv-pulse 1.2s ease-in-out infinite; }
 @keyframes nv-pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .working .dot { animation: none; } }
+
+/* the Agent page's picker (on the Mac, more than the notes agent) and its screen session */
+.agent-pick { width: auto; max-width: 32vw; padding: 4px 8px; font-size: 14px; }
+.agent-where { padding: 8px 16px 0; font-size: 12px; color: var(--muted); }
+.agent-where code { font-family: ui-monospace, Menlo, monospace; background: var(--code-bg); padding: 1px 6px; border-radius: 5px; }
+li.subagent:not(.clickable) { cursor: default; }
+
+/* on the Mac itself (server.py adds on-mac): no phone microphone, typing goes to the agent as Dispatch's page sent it */
+body.on-mac .phone-mic, body.on-mac .phone-status { display: none; }
+body.on-mac.can-type .micbar { grid-template-areas: "note note" "prompt prompt"; }
+body.on-mac.can-type .prompt:not(.has-text) .prompt-send { display: grid; }
+
+/* ---- a wide window (the Mac's, a tablet's): the menu is a sidebar, the Sub-agents panel sits beside the conversation */
+@media (min-width: 1000px) {
+  :root { --menu-w: 220px; }
+  body { padding-left: var(--menu-w); }
+  .menu {
+    transform: none; visibility: visible; transition: none; box-shadow: none; z-index: 3;
+    padding-top: 8px; width: var(--menu-w);
+  }
+  .menu-btn, .scrim { display: none; }
+  .agent-page { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
+  .agent-log { min-width: 0; }
+  .agent-log .chat, .agent-where { max-width: 900px; margin: 0 auto; }
+  .agent-log .chat { padding: 16px 24px 24px; }
+  .live-turn { max-width: 900px; margin: 0 auto 14px; padding: 0 24px; }
+  .agent-panel {
+    position: sticky; top: 0; bottom: auto; max-width: none; height: calc(100dvh - var(--top) - 96px);
+    display: flex; flex-direction: column; border-top: 0; border-left: 1px solid var(--line); background: var(--bg);
+  }
+  .agent-panel .panel-head { cursor: default; pointer-events: none; padding-top: 12px; }
+  .agent-panel .panel-chev { display: none; }
+  .agent-panel .panel-list { display: flex; max-height: none; flex: 1; min-height: 0; }
+  .micbar { padding-left: max(24px, calc((100% - 340px - 900px) / 2 + 24px)); padding-right: calc(340px + 24px); }
+  body.to-worker .micbar { padding-right: 24px; }
+  .worker-head { padding: 10px 24px; }
+  .chat { padding: 16px 24px 24px; }
+  .column { padding: 20px 24px 40px; }
+}

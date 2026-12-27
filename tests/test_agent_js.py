@@ -1,0 +1,100 @@
+"""The Agent view (dispatch/notes_viewer/static/agent.js), run in node: what a worker's and a sub-agent's cards say, how
+a worker's transcript groups its tool calls into runs, a worker's report read from a prompt, and the drawn turn of a
+conversation with a Bash call that opens to its command and output (on a stand-in document). Skipped when node isn't
+installed.
+
+Run with `make test`.
+"""
+import json
+import os
+import shutil
+import subprocess
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+AGENT = os.path.join(ROOT, "dispatch", "notes_viewer", "static", "agent.js")
+NODE = shutil.which("node")
+
+SCRIPT = r"""
+const av = require(process.argv[1])
+const now = Date.parse('2026-12-24T12:00:00Z')
+const worker = { id: 'w1', title: 'Count the errors', label: 'errors', status: 'running', prompt: 'Count the errors.',
+  started: now / 1000 - 125, ended: null, doing: 'Bash grep -c ERROR log' }
+const facts = {
+  running: av.workerFacts(worker, now),
+  done: av.workerFacts({ ...worker, status: 'done', ended: now / 1000 - 3600, started: now / 1000 - 3900 }, now),
+  failed: av.workerFacts({ ...worker, status: 'failed', ended: now / 1000, error: 'Rate limited' }, now),
+  bare: av.workerFacts({ id: '1226-1500-abcd', status: 'idle', started: now / 1000 - 60, ended: now / 1000 }, now),
+  subagent: av.subagentFacts({ description: 'Find it', type: 'Explore', status: 'running', doing: 'Read /x',
+    started: new Date(now - 30000).toISOString() }, now)
+}
+const msgs = [{ role: 'user', text: 'go' }, { role: 'tool', text: 'Read a' }, { role: 'tool', text: 'Bash ls', output: 'x' },
+  { role: 'assistant', text: 'done' }, { role: 'tool', text: 'Edit b' }]
+const grouped = av.grouped(msgs).map(m => m.run ? m.run.map(t => t.text) : m.role)
+const report = av.workerReport('[from Office] [worker 1226-1219-7295 "Count" done] There are 3. (Task: x Full result: dispatch work show 1226-1219-7295)')
+const running = av.runningCount([{ status: 'running' }, { status: 'completed' }], [{ status: 'running' }, { status: 'idle' }])
+// drawn on a stand-in document: the turn's bubble, then its tool calls folded into one run
+global.document = { createElement: tag => ({ tag, kids: [], attrs: {}, listeners: {}, setAttribute (k, v) { this.attrs[k] = v },
+  addEventListener (k, f) { this.listeners[k] = f }, append (...k) { this.kids.push(...k) } }),
+  createTextNode: t => t }
+const shape = e => typeof e === 'string' ? e : { tag: e.tag, class: e.className, open: 'open' in e.attrs, kids: e.kids.map(shape) }
+const opened = new Set(['run|t1|Read a'])
+const turn = av.turnNode({ role: 'assistant', text: 'Hi', time: 't2', calls: [{ text: 'Read a', time: 't1' },
+  { text: 'Bash ls', time: 't1', command: 'ls', output: null, error: false }] },
+  { markdown: t => ({ tag: 'md', className: 'md', attrs: {}, kids: [t] }), clock: t => 'at ' + t, opened })
+console.log(JSON.stringify({ facts, grouped, report, running, turn: shape(turn) }))
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class AgentView(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        out = subprocess.run([NODE, "-e", SCRIPT, AGENT], capture_output=True, text=True, timeout=20)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        cls.out = json.loads(out.stdout)
+
+    def test_a_workers_card(self):
+        f = self.out["facts"]
+        self.assertEqual((f["running"]["dot"], f["running"]["title"], f["running"]["doing"]),
+                         ("warn", "Count the errors", "Bash grep -c ERROR log"))
+        self.assertEqual(f["running"]["meta"], "errors · running 2m 5s")
+        self.assertEqual(f["done"]["meta"], "errors · done after 5m 0s · started 1h 5m ago")
+        self.assertEqual((f["failed"]["dot"], f["failed"]["doing"], f["failed"]["dismissable"]), ("bad", "Rate limited", True))
+        self.assertEqual((f["bare"]["title"], f["bare"]["dot"]), ("1226-1500-abcd", "ok"))  # the phone's rows: no prompt
+
+    def test_a_subagents_card(self):
+        s = self.out["facts"]["subagent"]
+        self.assertEqual((s["kind"], s["dot"], s["title"], s["doing"]), ("subagent", "warn", "Find it", "Read /x"))
+        self.assertTrue(s["meta"].startswith("Explore · ") and s["meta"].endswith(" · running 30s"), s["meta"])
+
+    def test_tool_calls_in_a_row_are_one_run(self):
+        self.assertEqual(self.out["grouped"], ["user", ["Read a", "Bash ls"], "assistant", ["Edit b"]])
+        self.assertEqual(self.out["running"], 2)
+
+    def test_a_workers_report(self):
+        r = self.out["report"]
+        self.assertEqual((r["id"], r["title"], r["status"], r["from"], r["result"]),
+                         ("1226-1219-7295", "Count", "done", "Office", "There are 3."))
+
+    def test_a_turn_folds_its_tool_calls_and_a_bash_call_opens_to_its_command_and_output(self):
+        turn = self.out["turn"]
+        self.assertEqual((turn["tag"], turn["class"]), ("div", "turn assistant"))
+        bubble, run, stamp = turn["kids"]
+        self.assertEqual(bubble["kids"][0]["kids"], ["Hi"])
+        self.assertEqual((run["tag"], run["class"], run["open"]), ("details", "tool-run", True))  # kept open
+        self.assertEqual(run["kids"][0]["kids"], ["2 tool calls", {"tag": "span", "class": "clip", "open": False,
+                                                                     "kids": [" · Bash ls"]}])
+        read, bash = run["kids"][1]["kids"]
+        self.assertEqual(read["kids"], ["Read a"])  # not a Bash call: a line
+        call = bash["kids"][0]
+        self.assertEqual((call["class"], call["open"]), ("tool-call", False))
+        box = call["kids"][1]
+        self.assertEqual([k["class"] for k in box["kids"]], ["tool-command", "tool-pending"])
+        self.assertEqual(box["kids"][0]["kids"], ["$ ls"])
+        self.assertEqual(stamp["kids"], ["at t2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

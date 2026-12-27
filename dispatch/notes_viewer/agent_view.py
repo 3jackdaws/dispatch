@@ -1,7 +1,8 @@
-"""The notes agent's current Claude Code session, reduced to the conversation: prompts and assistant text.
+"""An agent's current Claude Code session, reduced to the conversation: prompts and assistant text.
 
-Only the session Dispatch's notes agent has now is read (the server asks Dispatch which one it is); there is no list of
-sessions and no way to name another. Transcripts are JSONL files in ~/.claude/projects/<mangled cwd>/<session id>.jsonl.
+Only the session Dispatch's agent has now is read (the server asks Dispatch which one it is); there is no list of
+sessions and no way to name another. That is the notes agent's, or, for a request from the Mac itself, the agent in a
+directory Dispatch knows (server.py). Transcripts are JSONL files in ~/.claude/projects/<mangled cwd>/<session id>.jsonl.
 An assistant turn has its tool calls as Dispatch's parser labels them (voice/agent.py messages), a Bash call with its
 command and output. Parsed sessions are cached by (mtime, size), so polling is cheap. A session also lists its sub-agents
 (the Agent tool's runs), read with Dispatch's parser (voice/agent.py) and cached by the same ETag.
@@ -19,6 +20,7 @@ from ..voice import agent as voice_runs  # the sub-agent reader (stdlib only)
 
 PROJECTS_DIR = Path(os.environ.get(
     "NOTES_VIEWER_PROJECTS", os.path.expanduser("~/.claude/projects/-Users-ian-notes")))
+PROJECTS_ROOT = Path(os.path.expanduser("~/.claude/projects"))
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 _cache = {}
@@ -154,12 +156,20 @@ def _iso(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z") if epoch else None
 
 
-def current(sid):
+def projects_dir(directory=None):
+    """The folder Claude Code keeps the transcripts of an agent's directory in (every character that isn't a letter or
+    digit is -); the notes agent's is PROJECTS_DIR."""
+    if directory is None:
+        return PROJECTS_DIR
+    return PROJECTS_ROOT / re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(directory))
+
+
+def current(sid, directory=None):
     """(etag, body) for the agent's current session sid (Dispatch names it), or None when it has no transcript here or
     is a worker's. The id must look like a UUID, so nothing else can be reached."""
     if not SESSION_ID.match(sid or "") or sid in voice_runs.worker_sessions():
         return None
-    path = PROJECTS_DIR / f"{sid}.jsonl"
+    path = projects_dir(directory) / f"{sid}.jsonl"
     if not path.is_file():
         return None
     st = path.stat()

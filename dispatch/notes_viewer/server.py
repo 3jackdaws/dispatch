@@ -10,8 +10,11 @@ Routes:
   /api/raw?path=         one file, as stored (add &download=1 to force a download)
   /api/pass?path=        an HTML note's URL under /n/ and when its pass expires (passes.py)
   /n/<pass>/<path>       a file in the folder of an HTML note, for that note's relative links. GET and HEAD only
-  /api/agent             the notes agent's current session only (the one Dispatch has it in): its prompts, replies and
-                         sub-agents, and whether it's working (ETag, so polling is cheap). No other session is served
+  /api/agents            the agents the Agent page can show, and whether the request is from the Mac itself (local):
+                         only the notes agent, except from the Mac (_local), where every agent Dispatch knows
+  /api/agent[?dir=]      an agent's current session only (the one Dispatch has it in): its prompts, replies and
+                         sub-agents, and whether it's working (ETag, so polling is cheap). No other session is served.
+                         The notes agent's; ?dir= another agent's, from the Mac itself only (403 otherwise)
   /api/voice/status      Dispatch: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
   /api/voice/events      server-sent events: only Dispatch's transcription (what is being dictated), read-only
   POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.dispatch
@@ -23,6 +26,9 @@ Routes:
   /api/voice/workers     the dispatch work workers reporting to the notes agent, newest first (voice_control.py)
   /api/voice/workers/<id>                        one of them with its transcript, and whether it takes a follow-up
   POST /api/voice/workers/<id>/tell              {text}: a follow-up to that worker
+                         (each of the three takes ?dir= for another agent's workers, from the Mac itself only)
+  POST /api/voice/desk-prompt                    {directory, text}: typed on the Mac to an agent, from the Mac's own
+                         endpoint as Dispatch's own page sent it (POST /v1/agents/prompt); from the Mac itself only
   /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from Dispatch (read-only)
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
@@ -93,6 +99,14 @@ FONT_EXT = {".woff", ".woff2", ".ttf", ".otf"}  # fonts load in CORS mode, so a 
 # a notice shown in place of a note's file when its link is refused or has expired (it is shown in the frame)
 NOTICE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dispatch</title><body style="font-family:-apple-system,sans-serif;padding:24px;line-height:1.4"><p>{}</p></body>"""
+
+# From the Mac itself (Handler._local): a loopback client, addressing a loopback host name (so a page whose own host
+# name points at 127.0.0.1, DNS rebinding, is refused), and no proxy's forwarding header (a proxy or tunnel on this Mac,
+# Cloudflare's for instance, connects from loopback on behalf of someone else)
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+FORWARDING = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip", "Cf-Connecting-Ip", "Cf-Ray",
+              "True-Client-Ip", "Via")
+LOCAL_ONLY = "only from the Mac itself"
 
 BASE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -167,6 +181,26 @@ def make_handler(token: str):
                                       f"Max-Age={auth.COOKIE_MAX_AGE}{secure}"}
             return None
 
+        def _local(self):
+            """True for a request from the Mac itself: the desktop's controls (desk.py) and other agents than the
+            notes agent need it on top of the token. See LOOPBACK."""
+            host = (self.headers.get("Host") or "").strip().lower()
+            host = host[1:host.index("]")] if host.startswith("[") and "]" in host else host.rsplit(":", 1)[0]
+            peer = self.client_address[0]
+            peer = peer[len("::ffff:"):] if peer.startswith("::ffff:") else peer
+            return (peer in LOOPBACK and host in LOOPBACK
+                    and not any(self.headers.get(name) for name in FORWARDING))
+
+        def _picked_dir(self, query):
+            """The ?dir= a request names (an agent other than the notes agent), or None for the notes agent. Raises
+            PermissionError for one from anywhere but the Mac itself."""
+            d = query.get("dir", [""])[0]
+            if not d or os.path.realpath(os.path.expanduser(d)) == str(files.NOTES_ROOT):
+                return None
+            if not self._local():
+                raise PermissionError(LOCAL_ONLY)
+            return d
+
         def _dispatch(self, head):
             url = urlsplit(self.path)
             query = parse_qs(url.query, keep_blank_values=True)
@@ -215,8 +249,11 @@ def make_handler(token: str):
                                      head, extra)
                 if path == "/api/pass":
                     return self._pass_url(query.get("path", [""])[0], head, extra)
+                if path == "/api/agents":
+                    status, result = voice_control.agents(self._local())
+                    return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
                 if path == "/api/agent":
-                    return self._agent(head, extra)
+                    return self._agent(head, extra, self._picked_dir(query))
                 if path == "/api/voice/status":
                     return self._json(200, voice_control.status(), head, extra)
                 if path == "/api/voice/schedule":
@@ -226,12 +263,12 @@ def make_handler(token: str):
                     status, result = voice_control.prompt_info()
                     return self._json(status, result, head, extra)
                 if path == "/api/voice/workers":
-                    status, result = voice_control.workers()
+                    status, result = voice_control.workers(self._picked_dir(query))
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
                 if path.startswith("/api/voice/workers/"):
-                    status, result = voice_control.worker(path[len("/api/voice/workers/"):])
+                    status, result = voice_control.worker(path[len("/api/voice/workers/"):], self._picked_dir(query))
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
-            except files.Forbidden as e:
+            except (files.Forbidden, PermissionError) as e:
                 return self._json(403, {"error": str(e)}, head=head)
             except files.NotFound:
                 return self._json(404, {"error": "not found"}, head=head)
@@ -256,6 +293,8 @@ def make_handler(token: str):
             body = target.read_bytes()
             if rel == "index.html":
                 body = _versioned(body)
+                if self._local():  # the app on the Mac itself: the picker of agents, no phone microphone (app.js)
+                    body = body.replace(b"<body>", b'<body class="on-mac">', 1)
             return self._send(200, body, ctype, headers, head)
 
         def _manifest(self, head, extra):
@@ -431,11 +470,12 @@ def make_handler(token: str):
                 return self._json(404, {"error": "not found"}, headers=cookies)
             return self._json(status, result, headers=cookies)
 
-        def _agent(self, head, extra):
-            """The notes agent's current session, as the desktop's Agent tab has it: Dispatch says which session that
-            is and whether it's busy; its transcript is read here. Nothing in the request picks a session."""
-            sid, busy, reason = voice_control.agent()
-            found = agent_view.current(sid) if sid else None
+        def _agent(self, head, extra, directory=None):
+            """An agent's current session: the notes agent's, or (from the Mac only, _picked_dir) the agent in
+            directory. Dispatch says which session that is and whether it's busy; its transcript is read here. Nothing
+            in the request picks a session."""
+            sid, busy, reason = voice_control.agent(directory)
+            found = agent_view.current(sid, directory) if sid else None
             if found is None:
                 body = {"session": None, "busy": False, "reason": reason, "title": None, "turns": [], "subagents": []}
                 return self._json(200, body, head, {**extra, "Cache-Control": "no-cache"})
@@ -518,7 +558,7 @@ def make_handler(token: str):
                 return self._json(400, {"error": "bad Content-Length"})
             tell = rest.startswith("workers/") and rest.endswith("/tell")  # a follow-up: as long as a typed prompt
             limit = WEB_AUDIO_LIMIT if rest.endswith("/audio") and web else \
-                PROMPT_BODY_LIMIT if rest == "prompt" or tell else CONTROL_BODY_LIMIT
+                PROMPT_BODY_LIMIT if rest in ("prompt", "desk-prompt") or tell else CONTROL_BODY_LIMIT
             if length > limit:
                 self.close_connection = True
                 return self._json(413, {"error": "too large"})
@@ -550,9 +590,21 @@ def make_handler(token: str):
                 log.info("typed prompt from %s: %s characters -> %s", self.client_address[0],
                          len(text) if isinstance(text, str) else "?", status)
                 return self._json(status, result, headers=cookies)
+            if rest == "desk-prompt":  # typed on the Mac, to any agent, as Dispatch's own page did
+                if not self._local():
+                    return self._json(403, {"error": LOCAL_ONLY}, headers=cookies)
+                status, result = voice_control.desk_prompt(body)
+                text = body.get("text") if isinstance(body, dict) else None
+                log.info("typed prompt on the Mac: %s characters -> %s", len(text) if isinstance(text, str) else "?",
+                         status)
+                return self._json(status, result, headers=cookies)
             if tell:
                 wid = rest[len("workers/"):-len("/tell")]
-                status, result = voice_control.worker_tell(wid, body)
+                try:
+                    directory = self._picked_dir(query)
+                except PermissionError as e:
+                    return self._json(403, {"error": str(e)}, headers=cookies)
+                status, result = voice_control.worker_tell(wid, body, directory)
                 text = body.get("text") if isinstance(body, dict) else None
                 log.info("worker follow-up from %s to %s: %s characters -> %s", self.client_address[0], wid[:40],
                          len(text) if isinstance(text, str) else "?", status)

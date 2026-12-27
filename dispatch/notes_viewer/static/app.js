@@ -2,8 +2,9 @@
  * sections are in a menu that slides over from the left; the app opens on the last one used (Agent the first time).
  *   #/files/<enc folder>   folder listing (newest first)
  *   #/view/<enc file>      one file: markdown, html (full screen, in a sandboxed frame), image, pdf, text
- *   #/agent                the notes agent's current Claude Code session only, refreshed while open, with a text box to
- *                          type to the agent and the Sub-agents panel: its sub-agents, and the dispatch work workers
+ *   #/agent                an agent's current Claude Code session only (agent.js draws it), refreshed while open, with a
+ *                          text box to type to the agent and the Sub-agents panel: its sub-agents, and the dispatch work
+ *                          workers. The notes agent's; on the Mac itself (body.on-mac, server.py) a picker has the rest
  *   #/agent/worker/<id>    one worker's transcript in place of the conversation, with a box for a follow-up
  *   #/voice                Dispatch: its service (start, stop, restart) and each endpoint's mute and devices
  *   #/schedule             the timers, alarms and scheduled requests, counting down, each with a cancel button
@@ -11,6 +12,9 @@
 (() => {
   'use strict';
 
+  const AV = window.agentView; // the Agent view (agent.js): one for the phone and the Mac
+  const { h } = AV;
+  const onMac = document.body.classList.contains('on-mac'); // the server says so (server.py, _local)
   const app = document.getElementById('app');
   const titleEl = document.getElementById('title');
   const backBtn = document.getElementById('back');
@@ -41,22 +45,6 @@
   let passRenew = null; // renews it now, if it is close to running out (set while an HTML note is open)
 
   // ---- small helpers -------------------------------------------------------------------------------------
-
-  function h(tag, props, ...kids) {
-    const el = document.createElement(tag);
-    for (const [k, v] of Object.entries(props || {})) {
-      if (v == null || v === false) continue;
-      if (k === 'class') el.className = v;
-      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-      else if (k === 'html') el.innerHTML = v;
-      else el.setAttribute(k, v === true ? '' : String(v));
-    }
-    for (const c of kids.flat()) {
-      if (c == null || c === false) continue;
-      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
-    }
-    return el;
-  }
 
   const enc = (s) => encodeURIComponent(s);
   const rawUrl = (p, download) => `/api/raw?path=${enc(p)}${download ? '&download=1' : ''}`;
@@ -430,46 +418,41 @@
     app.scrollTop = 0;
   }
 
-  // ---- agent: sessions and one conversation --------------------------------------------------------------
+  // ---- agent: one agent's conversation (agent.js draws it) ---------------------------------------------------
 
-  // A worker's report to the agent (agent_view.worker_report): one line until tapped, then all of it; its title opens
-  // the worker's transcript (#/agent/worker/<id>), as its card in the Sub-agents panel does.
-  function reportNode(t, when, base) {
-    const r = t.report;
-    const name = r.title || r.id;
-    const title = base === '#/agent'
-      ? h('a', { class: 'name', href: `#/agent/worker/${enc(r.id)}`, onclick: (e) => e.stopPropagation() }, name)
-      : h('span', { class: 'name' }, name);
-    return h('div', { class: 'turn report' },
-      h('details', { class: `report-card${r.status === 'failed' ? ' failed' : ''}` },
-        h('summary', null,
-          h('span', { class: 'pill' }, 'worker'),
-          title,
-          h('span', { class: `report-status ${r.status === 'failed' ? 'bad' : 'ok'}` }, r.status),
-          h('span', { class: 'clip' }, r.result)),
-        h('div', { class: 'report-full' }, t.text)),
-      when);
+  // The agent shown: null for the notes agent; on the Mac, the directory of another one picked (kept for next time)
+  const AGENT_PICK = 'nv.agentDir';
+  let agentDir = null;
+  if (onMac) { try { agentDir = localStorage.getItem(AGENT_PICK) || null; } catch (_) { /* the notes agent */ } }
+  const dirQuery = () => (agentDir ? `?dir=${enc(agentDir)}` : '');
+
+  // an assistant's Markdown, as a note's but with every link opening outside the app
+  function replyMarkdown(text) {
+    const body = h('div', { class: 'md' });
+    body.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }));
+    for (const a of body.querySelectorAll('a[href]')) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); }
+    for (const el of body.querySelectorAll('pre code')) { try { hljs.highlightElement(el); } catch (_) { /* plain */ } }
+    return body;
   }
 
-  // opened: the tool runs and Bash calls open in this conversation (toolRun)
-  function turnNode(t, base = '#/agent', opened = new Set()) {
-    const when = t.time ? h('div', { class: 'stamp' }, fmtClock(t.time)) : null;
-    if (t.role === 'user' && t.report) return reportNode(t, when, base);
-    if (t.role === 'user') {
-      return h('div', { class: 'turn user' }, h('div', { class: 'bubble' }, t.text), when);
-    }
-    const parts = [];
-    if (t.text) {
-      const body = h('div', { class: 'md' });
-      body.innerHTML = DOMPurify.sanitize(marked.parse(t.text, { gfm: true, breaks: false }));
-      for (const a of body.querySelectorAll('a[href]')) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); }
-      for (const el of body.querySelectorAll('pre code')) { try { hljs.highlightElement(el); } catch (_) { /* plain */ } }
-      parts.push(h('div', { class: 'bubble' }, body));
-    }
-    if (t.calls && t.calls.length) parts.push(toolRun(t.calls, opened));
-    else if (t.tools) parts.push(h('div', { class: 'tools' }, `ran ${t.tools} tool${t.tools === 1 ? '' : 's'}`));
-    if (when) parts.push(when);
-    return h('div', { class: 'turn assistant' }, ...parts);
+  // what agent.js needs to draw a turn here; a worker's report links to its transcript (in the agent's conversation)
+  const turnOpts = (opened, workerLink = (wid) => `#/agent/worker/${enc(wid)}`) =>
+    ({ markdown: replyMarkdown, clock: fmtClock, opened, workerLink });
+
+  // The picker in the top bar, on the Mac when there is more than the notes agent: the agent: wake phrases' folders
+  function agentPicker(list, changed) {
+    if (!onMac || list.length < 2) return null;
+    const here = agentDir || list.find((a) => a.notes).directory;
+    return h('select', {
+      class: 'pick agent-pick', 'aria-label': 'Which agent',
+      onchange: (e) => {
+        const a = list.find((x) => x.directory === e.target.value);
+        agentDir = a && !a.notes ? a.directory : null;
+        try { localStorage.setItem(AGENT_PICK, agentDir || ''); } catch (_) { /* not remembered */ }
+        changed();
+      },
+    }, list.map((a) => h('option', { value: a.directory, selected: a.directory === here || null },
+      a.directory.replace(/^\/Users\/[^/]+/, '~'))));
   }
 
   // the status pill in the top bar, as the desktop's: no session yet, working… or waiting
@@ -478,14 +461,27 @@
     return h('span', { class: `pill agent-pill${data.busy ? ' bad' : data.session ? ' ok' : ''}` }, text);
   }
 
-  // The notes agent's conversation: only its current session (/api/agent; Dispatch says which it is, so no other
-  // session can be opened), refreshed while open, with the Sub-agents panel under it and a text box to type to the agent.
+  // An agent's conversation: only its current session (/api/agent; Dispatch says which it is, so no other session can be
+  // opened), refreshed while open, with the Sub-agents panel (under it on a phone, beside it on a wide screen) and a
+  // text box to type to the agent. The notes agent's, or on the Mac the one picked.
   async function renderAgent(id) {
     setChrome({ title: 'Agent', tab: 'agent' });
+    let agents = [];
+    if (onMac) {
+      try { agents = (await (await api('/api/agents', { cache: 'no-store' })).json()).agents || []; } catch (_) { /* the notes agent */ }
+      if (id !== renderId) return;
+      if (agentDir && !agents.some((a) => a.directory === agentDir)) agentDir = null;
+    }
+    const picker = () => agentPicker(agents, () => route());
+    const where = agentDir || (agents.find((a) => a.notes) || {}).directory || '';
+    const named = agents.find((a) => a.directory === where);
     const box = h('div', { class: 'chat' });
     const live = liveTurn();
     const panel = agentPanel(id);
-    app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, box, live), panel.node));
+    const screen = onMac && named && named.name
+      ? h('div', { class: 'agent-where' }, h('code', { title: 'Run this in a terminal to watch or take over; ctrl-a d leaves it running' }, `screen -r ${named.name}`))
+      : null;
+    app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, screen, box, live), panel.node));
     let etag = null;
     let showing = SHOW_LAST;
     let first = true;
@@ -531,11 +527,11 @@
       }, 1000);
     };
 
-    // the bubble for what's being dictated to the notes folder's agent
-    startLive(live, (dir) => /(^|\/)notes\/?$/.test(dir), { submitted: onSubmitted });
+    // the bubble for what's being dictated to the agent shown
+    startLive(live, (dir) => (where ? AV.sameDir(dir, where) : /(^|\/)notes\/?$/.test(dir)), { submitted: onSubmitted });
 
     const draw = (data) => {
-      setChrome({ title: 'Agent', tab: 'agent', actions: [agentPill(data)] });
+      setChrome({ title: 'Agent', tab: 'agent', actions: [picker(), agentPill(data)] });
       const turns = data.turns;
       const users = turns.filter((t) => t.role === 'user');
       waiting = waiting.filter((p) => Date.now() - p.at < PENDING_MS
@@ -546,7 +542,7 @@
         nodes.push(h('button', { class: 'btn more', onclick: () => { showing += SHOW_LAST; last = null; refresh(true); } },
           `Show ${Math.min(start, SHOW_LAST)} earlier`));
       }
-      for (const t of turns.slice(start)) nodes.push(turnNode(t, '#/agent', opened));
+      for (const t of turns.slice(start)) nodes.push(AV.turnNode(t, turnOpts(opened)));
       for (const p of waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
       if (!turns.length && !waiting.length) {
         nodes.push(h('p', { class: 'muted empty' }, 'Nothing yet: say the agent\'s wake phrase, a request, then the submit word, or type below.'));
@@ -558,7 +554,7 @@
     const refresh = async (force = false) => {
       if (document.hidden && !force) return;
       try {
-        const res = await api('/api/agent', { headers: etag && !force ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
+        const res = await api(`/api/agent${dirQuery()}`, { headers: etag && !force ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
         if (id !== renderId) return;
         if (res.status === 304) return;
         const data = await res.json();
@@ -581,7 +577,7 @@
       refresh(false);
       panel.workers();
     }, POLL_MS);
-    setupPrompt(id, quickPoll, (text) => {
+    setupPrompt(id, where, quickPoll, (text) => {
       // shown as it is sent; the returned function takes it back if the send fails
       const p = addPending(text);
       app.scrollTop = app.scrollHeight;
@@ -591,7 +587,8 @@
 
   // ---- the text box: typed to the notes agent as if it came by voice from the phone (POST /api/voice/prompt) ----
   // It goes to the agent's current session, the one on screen; Dispatch picks the agent and checks the phone endpoint
-  // may use it. The reply shows in the conversation, and is heard on the phone as a voice prompt's is.
+  // may use it. The reply shows in the conversation, and is heard on the phone as a voice prompt's is. On the Mac it goes
+  // as Dispatch's own page sent it (POST /api/voice/desk-prompt, from the Mac's endpoint), to the agent shown.
 
   let promptFor = null; // {id, sent, pending, url}: the conversation on screen, the notes agent's or a worker's
   let sending = false;
@@ -618,8 +615,17 @@
     promptText.style.height = `${Math.min(promptText.scrollHeight + 2, 132)}px`;
   }
 
-  async function setupPrompt(id, sent, pending) {
+  async function setupPrompt(id, directory, sent, pending) {
     promptFor = { id, sent, pending };
+    if (onMac) { // Dispatch checks the agent and the Mac's endpoint when it is sent
+      promptFor.url = '/api/voice/desk-prompt';
+      promptFor.body = (text) => ({ directory, text });
+      promptText.disabled = false;
+      promptText.placeholder = 'Type to the agent, then Enter';
+      setPromptNote(null);
+      syncPrompt();
+      return;
+    }
     let info;
     try {
       const res = await fetch('/api/voice/prompt', { credentials: 'same-origin', cache: 'no-store' });
@@ -653,7 +659,7 @@
     syncPrompt();
     const unpend = at.pending ? at.pending(text) : () => {}; // shown in the conversation at once, taken back if not sent
     try {
-      await voiceControl(at.url || '/api/voice/prompt', { text });
+      await voiceControl(at.url || '/api/voice/prompt', at.body ? at.body(text) : { text });
       promptText.value = '';
       fitPrompt();
       if (at.id === renderId) at.sent();
@@ -689,57 +695,15 @@
   promptText.addEventListener('blur', () => setTimeout(fitViewport, 50));
 
   // ---- the Sub-agents panel, and a worker's transcript --------------------------------------------------------
-  // As the desktop Agent tab has them (chat.js entryCard): the session's sub-agents, then the dispatch work workers
-  // reporting to the notes agent (/api/voice/workers), each a card with a dot for its state, its title, what it is
-  // doing, and a dashed border for a worker. A worker's card opens its transcript in place of the conversation, which a
-  // follow-up can be typed to while its session is up; a sub-agent's card opens its report.
+  // The session's sub-agents, then the dispatch work workers reporting to the agent (/api/voice/workers), each a card
+  // (agent.js entryCard). A worker's card opens its transcript in place of the conversation, which a follow-up can be
+  // typed to while its session is up; a sub-agent's card opens its report.
 
-  const WORKER_OK = ['idle', 'closed', 'done'];
   const WORKER_POLL_MS = 2000; // a worker's transcript while it is open
   const PANEL_OPEN = 'nv.agentPanel'; // localStorage: the Sub-agents panel was left open
 
-  function fmtTook(sec) {
-    sec = Math.max(0, Math.round(sec));
-    if (sec < 60) return `${sec} s`;
-    if (sec < 3600) return `${Math.floor(sec / 60)} min`;
-    return `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
-  }
-
-  // what a worker's card says (chat.js workerFacts); started and ended are epoch seconds
-  function workerFacts(w, now = Date.now() / 1000) {
-    const running = w.status === 'running';
-    const took = fmtTook((w.ended && !running ? w.ended : now) - (w.started || now));
-    const state = running ? `running ${took}` : w.status === 'idle' ? `idle, done after ${took}` : `${w.status} after ${took}`;
-    const meta = [w.label, state, running || !w.started ? null : `started ${fmtWhen(w.started)}`,
-      w.tells ? `${w.tells} follow-up${w.tells > 1 ? 's' : ''}` : null].filter(Boolean).join(' · ');
-    const doing = running ? (w.doing || 'starting…')
-      : !WORKER_OK.includes(w.status) && w.error ? w.error
-        : w.delivered === false ? 'report not delivered' : w.doing || '';
-    return { kind: 'worker', running, dot: running ? 'warn' : WORKER_OK.includes(w.status) ? 'ok' : 'bad', title: w.title || w.label || w.id, meta, doing };
-  }
-
-  // what a sub-agent's card says (chat.js subagentFacts); started and ended are ISO times
-  function subagentFacts(s, now = Date.now()) {
-    const running = s.status === 'running';
-    const start = Date.parse(s.started);
-    const took = isNaN(start) ? '' : fmtTook(((s.ended ? Date.parse(s.ended) : now) - start) / 1000);
-    const meta = [s.type, isNaN(start) ? null : fmtClock(start), running ? `running ${took}` : `${s.status} after ${took}`]
-      .filter(Boolean).join(' · ');
-    return { kind: 'subagent', running, dot: running ? 'warn' : s.status === 'completed' ? 'ok' : 'bad',
-      title: s.description || '(no description)', meta, doing: running ? (s.doing || 'starting…') : s.doing || '' };
-  }
-
-  function entryCard(f, open, extra) {
-    return h('li', { class: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? '' : ' finished'}`,
-      role: 'button', tabindex: '0', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(e); } },
-    h('div', { class: 'top' }, h('span', { class: `dot ${f.dot}` }), h('span', { class: 'title' }, f.title),
-      f.kind === 'worker' ? h('span', { class: 'tag' }, 'worker') : null),
-    h('div', { class: 'meta' }, f.meta),
-    f.doing ? h('div', { class: 'doing' }, f.doing) : null,
-    extra || null);
-  }
-
-  // The panel docked under the conversation: its head (Sub-agents, and how many run) opens and closes the cards.
+  // The panel docked under the conversation (beside it on a wide screen, where it is always open): its head
+  // (Sub-agents, and how many run) opens and closes the cards.
   // subagents(list) takes the session's, from /api/agent; workers() reads the workers again.
   function agentPanel(id) {
     let open = false;
@@ -757,7 +721,7 @@
       const key = JSON.stringify([runs, jobs, [...expanded]]) + Math.floor(Date.now() / 60_000); // the ages move on too
       if (key === shown) return;
       shown = key;
-      const running = runs.filter((r) => r.status === 'running').length + jobs.filter((w) => w.status === 'running').length;
+      const running = AV.runningCount(runs, jobs);
       count.textContent = running ? `${running} running` : runs.length + jobs.length ? 'none running' : 'none';
       count.className = `pill${running ? ' running' : ''}`;
       const cards = [
@@ -766,13 +730,13 @@
           const report = expanded.has(key)
             ? h('div', { class: 'sub-report' }, r.report ? renderMarkdown(r.report, '') : h('p', { class: 'meta' }, r.status === 'running' ? 'Still running.' : 'No report.'))
             : null;
-          return entryCard(subagentFacts(r), (e) => {
+          return AV.entryCard(AV.subagentFacts(r), (e) => {
             if (e && e.target.closest && e.target.closest('.sub-report')) return;
             if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
             draw();
           }, report);
         }),
-        ...jobs.map((w) => entryCard(workerFacts(w), () => { location.hash = `#/agent/worker/${enc(w.id)}`; })),
+        ...jobs.map((w) => AV.entryCard(AV.workerFacts(w), () => { location.hash = `#/agent/worker/${enc(w.id)}`; })),
       ];
       list.replaceChildren(...(cards.length ? cards
         : [h('li', { class: 'empty' }, 'None yet: the sub-agents Claude Code starts in this session show here, and the workers dispatch work starts for it.')]));
@@ -793,49 +757,7 @@
     return { node, workers, subagents: (list) => { runs = list; draw(); } };
   }
 
-  const workersJson = async () => (await (await api('/api/voice/workers', { cache: 'no-store' })).json()).workers || [];
-
-  // A Bash call (it has an output, null until its result is in): its line opens to the command and what it printed.
-  // opened holds the keys of the open ones, so a redraw (the transcript is polled) keeps them open.
-  function toolCall(t, opened) {
-    if (!('output' in t)) return h('li', null, t.text);
-    const key = `${t.time}|${t.text}`;
-    return h('li', null, h('details', {
-      class: 'tool-call', open: opened.has(key),
-      ontoggle: (e) => { if (e.target.open) opened.add(key); else opened.delete(key); },
-    }, h('summary', null, t.text), h('div', { class: 'tool-box' },
-      t.command ? h('pre', { class: 'tool-command' }, `$ ${t.command}`) : null,
-      t.output == null ? h('div', { class: 'tool-pending' }, 'No output yet.')
-        : h('pre', { class: `tool-output${t.error ? ' bad' : ''}` }, t.output || '(no output)'))));
-  }
-
-  // tool calls in a row, folded into one line ("3 tool calls · the last one") that opens to the list of them;
-  // opened: the runs and Bash calls that are open, kept open when they are drawn again
-  function toolRun(run, opened) {
-    const key = `run|${run[0].time}|${run[0].text}`;
-    return h('details', {
-      class: 'tool-run', open: opened.has(key),
-      ontoggle: (e) => { if (e.target.open) opened.add(key); else opened.delete(key); },
-    },
-    h('summary', null, `${run.length} tool call${run.length === 1 ? '' : 's'}`, h('span', { class: 'clip' }, ` · ${run[run.length - 1].text}`)),
-    h('ul', null, run.map((t) => toolCall(t, opened))));
-  }
-
-  // a worker's transcript: prompts and replies as a conversation's, and its tool calls folded into one line per run
-  function workerTurns(msgs, opened = new Set()) {
-    const nodes = [];
-    for (let i = 0; i < msgs.length; i++) {
-      const m = msgs[i];
-      if (m.role === 'tool') {
-        const run = [m];
-        while (i + 1 < msgs.length && msgs[i + 1].role === 'tool') run.push(msgs[++i]);
-        nodes.push(toolRun(run, opened));
-      } else {
-        nodes.push(turnNode({ role: m.role, text: m.text, time: m.time, tools: 0 }, '#/agent/worker'));
-      }
-    }
-    return nodes;
-  }
+  const workersJson = async () => (await (await api(`/api/voice/workers${dirQuery()}`, { cache: 'no-store' })).json()).workers || [];
 
   // A worker's transcript in place of the conversation (the desktop's viewer): "Worker: title · status" at the top,
   // back to the conversation, and the text box to the worker while it takes a follow-up.
@@ -851,7 +773,7 @@
     let last = null;
     const opened = new Set(); // the tool runs and Bash calls open, kept open as the transcript is redrawn
     const draw = (w) => {
-      const f = workerFacts(w);
+      const f = AV.workerFacts(w);
       head.replaceChildren(...[
         h('div', { class: 'viewhead' }, h('span', { class: `dot ${f.dot}`, title: w.status }),
           h('span', { class: 'clip' }, `Worker: ${f.title} · ${w.status}`)),
@@ -859,7 +781,7 @@
         f.doing && !w.busy ? h('div', { class: `doing${f.dot === 'bad' ? ' bad' : ''}` }, f.doing) : null].filter(Boolean));
       const users = w.messages.filter((m) => m.role === 'user').map((m) => m.text).join('\n');
       pending = pending.filter((p) => Date.now() - p.at < 120_000 && !users.includes(p.text));
-      const nodes = workerTurns(w.messages, opened);
+      const nodes = AV.workerTurns(w.messages, turnOpts(opened));
       if (!w.messages.length) nodes.push(h('p', { class: 'muted' }, 'Nothing yet.'));
       for (const p of pending) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
       if (w.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'dot warn' }), w.doing ? `Working: ${w.doing}` : 'Working…'));
@@ -874,7 +796,7 @@
       if (document.hidden && !force) return;
       let w;
       try {
-        w = await (await api(`/api/voice/workers/${enc(wid)}`, { cache: 'no-store' })).json();
+        w = await (await api(`/api/voice/workers/${enc(wid)}${dirQuery()}`, { cache: 'no-store' })).json();
       } catch (e) {
         if (id === renderId && !last) throw e;
         return;
@@ -890,7 +812,7 @@
       first = false;
     };
     promptFor = {
-      id, url: `/api/voice/workers/${enc(wid)}/tell`, note: true,
+      id, url: `/api/voice/workers/${enc(wid)}/tell${dirQuery()}`, note: true,
       sent: () => refresh(true),
       pending: (text) => {
         const p = { text, at: Date.now() };

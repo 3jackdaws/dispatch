@@ -345,16 +345,16 @@ class Http(unittest.TestCase):
                 self.assertEqual(self.request("/api/raw?path=doc.md", method=method, headers=self.cookie())[0], 405)
 
     def test_the_agent_page_serves_the_current_session_only(self):
-        with mock.patch.object(voice_control, "agent", lambda: (SID, False, None)):
+        with mock.patch.object(voice_control, "agent", lambda directory=None: (SID, False, None)):
             status, headers, body = self.request("/api/agent", headers=self.cookie())
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(body)["session"], SID)
             status, _, _ = self.request("/api/agent", headers={**self.cookie(), "If-None-Match": headers["ETag"]})
             self.assertEqual(status, 304)
-        with mock.patch.object(voice_control, "agent", lambda: (SID, True, None)):  # it started working: a new ETag
+        with mock.patch.object(voice_control, "agent", lambda directory=None: (SID, True, None)):  # it started working: a new ETag
             status, _, body = self.request("/api/agent", headers={**self.cookie(), "If-None-Match": headers["ETag"]})
             self.assertEqual((status, json.loads(body)["busy"]), (200, True))
-        with mock.patch.object(voice_control, "agent", lambda: (None, False, "no session yet")):
+        with mock.patch.object(voice_control, "agent", lambda directory=None: (None, False, "no session yet")):
             status, _, body = self.request("/api/agent", headers=self.cookie())
             self.assertEqual(json.loads(body), {"session": None, "busy": False, "reason": "no session yet",
                                                 "title": None, "turns": [], "subagents": []})
@@ -365,7 +365,7 @@ class Http(unittest.TestCase):
                      f"/api/agent/{SID}"):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path, headers=self.cookie())[0], 404)
-        with mock.patch.object(voice_control, "agent", lambda: (None, False, "no session yet")):
+        with mock.patch.object(voice_control, "agent", lambda directory=None: (None, False, "no session yet")):
             _, _, body = self.request(f"/api/agent?session={SID}&source=house", headers=self.cookie())
             self.assertIsNone(json.loads(body)["session"])
 
@@ -445,6 +445,10 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             return self._send({"agents": [
                 {"directory": "/elsewhere", "session": "99999999-1111-2222-3333-444444444444", "busy": True},
                 {"directory": str(files.NOTES_ROOT) + "/", "session": SID, "busy": True, "messages": []}]})
+        if self.path == "/v1/voice/settings":
+            return self._send({"voice": {"wake_phrases": [{"phrase": "hey notes", "action": "agent:" + str(NOTES)},
+                                                          {"phrase": "hey there", "action": "agent:/Users/x/elsewhere"},
+                                                          {"phrase": "type", "action": "type"}]}})
         if self.path.startswith("/v1/web/iphone/said?since="):
             since = int(self.path.split("=", 1)[1])
             said = [{"seq": 1, "text": "first"}, {"seq": 2, "text": "second"}]
@@ -491,6 +495,8 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             return self._send({"sent": True, "allowed": True, "directory": body.get("expect"), "session": "s-1"})
         if self.path.startswith("/v1/workers/") and self.path.endswith("/tell"):
             return self._send({"sent": True, "id": self.path.split("/")[3], "status": "running"})
+        if self.path == "/v1/agents/prompt":
+            return self._send({"sent": True, "directory": body.get("directory"), "session": "s-2"})
         self._send({"errors": ["no"]}, 404)
 
 
@@ -1039,6 +1045,89 @@ class Workers(_Relay):
             self.assertEqual(voice_control.workers()[0], 503)
             self.assertEqual(voice_control.worker("1226-1500-abcd")[0], 503)
             self.assertEqual(voice_control.worker_tell("1226-1500-abcd", {"text": "hi"})[0], 503)
+
+
+class FromTheMac(_Relay):
+    """Other agents than the notes agent, and typing as Dispatch's own page did: only for a request from the Mac itself
+    (a loopback client addressing a loopback name, with no proxy's forwarding header), on top of the token."""
+    ELSEWHERE = "/Users/x/elsewhere"
+    REMOTE = ({"Host": "notes.isogen.net"}, {"X-Forwarded-For": "203.0.113.9"}, {"Cf-Connecting-Ip": "203.0.113.9"},
+              {"Host": "mac.local:8890"}, {"Forwarded": "for=203.0.113.9"})
+
+    def get(self, path, headers=None):
+        status, body = self.call(path, method="GET", headers={"Cookie": f"nv_auth={self.token}", **(headers or {})})
+        return status, json.loads(body)
+
+    def test_the_agents_listed_from_the_mac_and_from_elsewhere(self):
+        status, body = self.get("/api/agents")
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["local"])
+        dirs = [a["directory"] for a in body["agents"]]
+        self.assertEqual(dirs[0], str(files.NOTES_ROOT))  # the notes agent first, once
+        self.assertEqual(sorted(dirs[1:]), ["/Users/x/elsewhere", "/elsewhere"])
+        for headers in self.REMOTE:
+            with self.subTest(headers=headers):
+                status, body = self.get("/api/agents", headers)
+                self.assertEqual(body, {"agents": [{"directory": str(files.NOTES_ROOT), "name": None, "notes": True}],
+                                        "local": False})
+        self.assertEqual(self.call("/api/agents", method="GET")[0], 401)  # the Mac still needs the token
+
+    def test_the_page_knows_it_is_on_the_mac(self):
+        cookie = {"Cookie": f"nv_auth={self.token}"}
+        _, page = self.call("/", method="GET", headers=cookie)
+        self.assertIn(b'<body class="on-mac">', page)
+        self.assertIn(b'src="/static/agent.js?v=', page)  # the Agent view, before app.js
+        self.assertLess(page.index(b"/static/agent.js"), page.index(b"/static/app.js"))
+        for headers in self.REMOTE:
+            with self.subTest(headers=headers):
+                _, page = self.call("/", method="GET", headers={**cookie, **headers})
+                self.assertIn(b"<body>", page)
+                self.assertNotIn(b"on-mac", page)
+
+    def test_another_agents_conversation_only_from_the_mac(self):
+        status, body = self.get("/api/agent?dir=/elsewhere")
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(body["session"])  # Dispatch has one, but no transcript is here: nothing else is read
+        for headers in self.REMOTE:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.get("/api/agent?dir=/elsewhere", headers)[0], 403)
+        # the notes folder by name is the notes agent: anyone with the token
+        self.assertEqual(self.get(f"/api/agent?dir={urllib.parse.quote(str(NOTES))}", self.REMOTE[0])[0], 200)
+
+    def test_another_agents_workers_only_from_the_mac(self):
+        q = "?dir=" + urllib.parse.quote(self.ELSEWHERE)
+        status, body = self.get("/api/voice/workers" + q)
+        self.assertEqual([w["id"] for w in body["workers"]], ["1226-1300-cafe"])
+        status, w = self.get("/api/voice/workers/1226-1300-cafe" + q)
+        self.assertEqual((status, w["can_tell"]), (200, True))
+        self.assertEqual(self.get("/api/voice/workers/1226-1300-cafe")[0], 404)  # without the dir: the notes agent's
+        self.assertEqual(self.get("/api/voice/workers/1226-1500-abcd" + q)[0], 404)  # a notes worker isn't elsewhere's
+        status, _ = self.call("/api/voice/workers/1226-1300-cafe/tell" + q, headers=self.ok_headers(), body={"text": "go"})
+        self.assertEqual(status, 200)
+        for headers in self.REMOTE:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.get("/api/voice/workers" + q, headers)[0], 403)
+                self.assertEqual(self.get("/api/voice/workers/1226-1300-cafe" + q, headers)[0], 403)
+                status, _ = self.call("/api/voice/workers/1226-1300-cafe/tell" + q,
+                                      headers={**self.ok_headers(), **headers}, body={"text": "go"})
+                self.assertEqual(status, 403)
+
+    def test_typing_as_dispatchs_own_page_only_from_the_mac(self):
+        FakeService.seen.clear()
+        body = {"directory": self.ELSEWHERE, "text": " hello "}
+        status, raw = self.call("/api/voice/desk-prompt", headers=self.ok_headers(), body=body)
+        self.assertEqual((status, json.loads(raw)), (200, {"sent": True, "session": "s-2"}))
+        self.assertEqual(FakeService.seen, [("/v1/agents/prompt", {"directory": self.ELSEWHERE, "text": "hello"})])
+        for headers in self.REMOTE:
+            with self.subTest(headers=headers):
+                status, _ = self.call("/api/voice/desk-prompt", headers={**self.ok_headers(), **headers}, body=body)
+                self.assertEqual(status, 403)
+        self.assertEqual(self.call("/api/voice/desk-prompt", headers={"X-Notes-Viewer": "1"}, body=body)[0], 401)
+        self.assertEqual(self.call("/api/voice/desk-prompt", headers={**self.ok_headers(), "X-Notes-Viewer": "0"},
+                                   body=body)[0], 403)
+        for bad in ({"text": "x"}, {"directory": self.ELSEWHERE, "text": ""}, {**body, "endpoint": "office"}):
+            self.assertEqual(self.call("/api/voice/desk-prompt", headers=self.ok_headers(), body=bad)[0], 400)
+        self.assertEqual(len(FakeService.seen), 1)
 
 
 class Passes(unittest.TestCase):
