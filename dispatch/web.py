@@ -37,6 +37,18 @@ def _sse_line(ev):
 ACTIONS_OK = ("type", "claude:", "agent:")
 TELL_MAX = 8000  # characters of a follow-up typed to a worker
 PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility"}
+NOTES_SITE = os.environ.get("NOTES_VIEWER_PUBLIC", "https://notes.isogen.net")  # what the phone opens (the app's setup QR)
+# The notes viewer's token (notes_viewer/auth.py), named here: Dispatch.app's copy of the code has no notes_viewer
+NOTES_TOKEN = Path(os.environ.get("NOTES_VIEWER_TOKEN_FILE", os.path.expanduser("~/ai/dispatch/notes-viewer.token")))
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def local_page(request):
+    """Whether a request comes from this Mac's own browser: from loopback, and addressed to a loopback name, so a web
+    page that points its own host name at 127.0.0.1 (DNS rebinding) is refused even though the browser lets it read."""
+    host = (request.headers.get("host") or "").strip()
+    host = host[1:host.index("]")] if host.startswith("[") and "]" in host else host.split(":")[0]
+    return bool(request.client) and request.client.host in LOOPBACK and host in LOOPBACK
 
 
 def action_error(action):
@@ -210,6 +222,20 @@ def create_app(svc):
         if not re.fullmatch(r"[\w-]+\.(js|css)", name) or not path.is_file():
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/v1/phone-setup")
+    def phone_setup(request: Request):
+        """The notes site's link with its token, for the Status tab's QR code that the Android app scans to set itself
+        up. Only for a page on this Mac (local_page): the notes viewer never serves it."""
+        if not local_page(request):
+            return JSONResponse({"error": "only from this Mac"}, status_code=403)
+        try:
+            token = NOTES_TOKEN.read_text().strip()
+        except OSError:
+            token = ""
+        if not token:
+            return JSONResponse({"error": "the notes viewer has no token yet (start it once)"}, status_code=404)
+        return JSONResponse({"link": f"{NOTES_SITE.rstrip('/')}/?token={token}"}, headers={"Cache-Control": "no-store"})
 
     @app.get("/health")
     def health():

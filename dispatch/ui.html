@@ -150,6 +150,8 @@
   .statusDetail { color:var(--muted); word-break:break-word; }
   .statusLine { font:12px ui-monospace, Menlo, monospace; color:var(--muted); padding:0 0 2px 22px; white-space:pre-wrap; word-break:break-all; }
   @media (max-width: 560px) { .statusRow { grid-template-columns:12px 1fr; } .statusDetail { grid-column:2; } }
+  /* the phone setup QR: dark modules on white in either theme, so a camera reads it */
+  #phoneQr svg { display:block; width:220px; height:220px; margin-top:10px; background:#fff; border-radius:6px; }
 </style>
 </head>
 <body>
@@ -376,6 +378,14 @@
   </section>
 
   <section class="wide" data-tab="status">
+    <h2>Phone setup</h2>
+    <div class="msg">The Android app (Dispatch on the side button) scans this to set itself up: it holds the notes site's
+      link with its token, so show it only to your own phone.</div>
+    <div class="row" style="margin-top:8px"><button id="phoneQrShow">Show the QR code</button></div>
+    <div id="phoneQr"></div>
+  </section>
+
+  <section class="wide" data-tab="status">
     <h2>Status</h2>
     <div class="msg" id="statusSummary">checking&hellip;</div>
     <div id="statusList"></div>
@@ -383,6 +393,7 @@
 </main>
 
 <script src="/static/chat.js"></script>
+<script src="/static/qrcode.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -1463,6 +1474,20 @@ async function loadStatus() {
   }
 }
 setInterval(loadStatus, 5000);
+
+// Phone setup: the notes site's link as a QR code (GET /v1/phone-setup, this Mac only), drawn here (static/qrcode.js)
+$("phoneQrShow").onclick = async () => {
+  const box = $("phoneQr");
+  if (box.childElementCount) { box.replaceChildren(); $("phoneQrShow").textContent = "Show the QR code"; return; }
+  const r = await fetch("/v1/phone-setup", { cache: "no-store" });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) { box.replaceChildren(el("div", { className: "msg" }, body.error || `HTTP ${r.status}`)); return; }
+  const qr = qrcode(0, "M");
+  qr.addData(body.link);
+  qr.make();
+  box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true });
+  $("phoneQrShow").textContent = "Hide the QR code";
+};
 document.querySelectorAll("nav button").forEach(b => { b.onclick = () => { history.replaceState(null, "", "#" + b.dataset.tab); showTab(); }; });
 window.addEventListener("hashchange", showTab);
 showTab();
