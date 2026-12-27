@@ -444,7 +444,7 @@ class ListenActivity : Activity() {
     private fun showReply(n: Int, body: JSONObject): Boolean {
         if (n != exchange || !alive) return true
         val arr = body.optJSONArray("turns") ?: return false
-        val turns = (0 until arr.length()).map { arr.getJSONObject(it).let { t -> t.optString("role") to t.optString("text") } }
+        val turns = (0 until arr.length()).map { arr.getJSONObject(it).let { t -> Turn(t.optString("role"), t.optString("text"), t.optString("endpoint")) } }
         val from = if (baseTurns != null && body.optString("session") == baseSession) baseTurns else if (baseTurns != null) 0 else null
         val reply = Reply.find(turns, from)
         agentBusy = body.optBoolean("busy")

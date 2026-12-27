@@ -30,6 +30,7 @@ os.environ["NOTES_VIEWER_ROOT"] = str(NOTES)
 os.environ["NOTES_VIEWER_PROJECTS"] = str(PROJECTS)
 
 from dispatch.notes_viewer import agent_view, auth, files, passes, server, shortcut, voice_control  # noqa: E402
+from dispatch import prompt_meta  # noqa: E402
 
 
 def make_tree():
@@ -175,6 +176,24 @@ class Transcripts(unittest.TestCase):
             _, body = agent_view.current(sid)
             self.assertEqual([(t["role"], t["text"]) for t in body["turns"]],
                              [("user", "first"), ("user", "[from Phone] and then"), ("assistant", "Done.")])
+        finally:
+            path.unlink()
+
+    def test_the_endpoint_a_prompt_came_from(self):
+        # from the UserPromptSubmit hook's context after it (prompt_meta), or the tag an older prompt was typed with
+        sid = "55555555-5555-4555-8555-555555555555"
+        path = PROJECTS / f"{sid}.jsonl"
+        lines = [{"type": "user", "message": {"role": "user", "content": "what time is it"}},
+                 {"type": "attachment", "attachment": {"type": "hook_additional_context", "hookEvent": "UserPromptSubmit",
+                                                       "content": ["Dispatch: from iPhone · heard 4c26f5 · 94% agree"]}},
+                 {"type": "user", "message": {"role": "user", "content": "[from Phone] and the date"}},
+                 {"type": "user", "message": {"role": "user", "content": "typed"}},
+                 {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": ["other context"]}}]
+        path.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        try:
+            _, body = agent_view.current(sid)
+            self.assertEqual([(t["text"], t.get("endpoint")) for t in body["turns"]],
+                             [("what time is it", "iPhone"), ("[from Phone] and the date", "Phone"), ("typed", None)])
         finally:
             path.unlink()
 
@@ -821,7 +840,12 @@ class ShortcutReply(unittest.TestCase):
     """shortcut.ask: the reply to this prompt, read from the notes agent's transcript once it's done."""
 
     def turns(self, *pairs):
-        return [{"role": r, "text": t} for r, t in pairs]
+        """("user", "[from iPhone] words") is the user turn agent_view makes of words sent from the iPhone endpoint."""
+        out = []
+        for r, t in pairs:
+            words, meta = prompt_meta.split(t)
+            out.append({"role": r, "text": words, **({"endpoint": meta["endpoint"]} if meta else {})})
+        return out
 
     def run_ask(self, states, sent="what time is it", wait=10, said=()):
         """states: (session, busy, turns) as the agent is on each read; the first is before the recording. said: what

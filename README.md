@@ -51,7 +51,13 @@ A wake phrase counts at the start of what you say, not in the middle of a senten
 | `agent:<dir>` | The prompt goes to a Claude Code session running in the background (`screen -r` to watch it). It keeps its context for 30 minutes between wakes |
 | `home` | A Claude agent that can only use Home Assistant handles it, and speaks the reply. Falls back to Home Assistant's Assist if the agent fails |
 
-A prompt to a Claude Code session (`claude:`, `agent:`) starts with the endpoint it was said on, such as `[from Kitchen] turn on the lights`, and the house agent is told the same. Typed dictation (`type`) is only the words, and Assist gets the words as they were said.
+A prompt to an agent session (`agent:`) is only the words said. Where it was said reaches Claude as context from a
+Claude Code `UserPromptSubmit` hook (`dispatch hook prompt`, `dispatch/prompt_meta.py`, installed in
+`~/.claude/settings.json`), such as `Dispatch: from Kitchen · heard 3fa9c2 · 94% agree`: Dispatch keeps the endpoint
+and agreement for the prompt just before typing it, and the hook hands them over once, for that prompt in that folder.
+A prompt typed at the keyboard gets none. A new Claude Code window (`claude:`) has the tags typed in, as
+`[from Kitchen] turn on the lights [heard 3fa9c2: 94% agree]`, and the house agent is told `[from Kitchen]` too.
+Typed dictation (`type`) is only the words, and Assist gets the words as they were said.
 
 Dictation is sent when you say the submit word (`submit`), or by itself after a pause (`auto_submit`: `smart`, a
 number of seconds, or `off`).
@@ -84,7 +90,9 @@ login.
 http://127.0.0.1:8881/, also opened from the menu bar.
 
 - **Agent**: the Claude Code session that voice prompts go to, and its sub-agents and workers (below). A text box under
-  the conversation types to it as if said on the Mac's first endpoint (`[from Office]`). Tapping a sub-agent or a worker
+  the conversation types to it as if said on the Mac's first endpoint (Office). Under each prompt Dispatch sent, a
+  small caption says where from and how far Parakeet agreed, such as `Office · 96% agree` (`unchecked`: not checked in
+  time; nothing: typed at the keyboard). Tapping a sub-agent or a worker
   shows its transcript in its place, live while it runs, with a back button; the box is off then for a sub-agent, and
   sends a follow-up to a worker ("To the worker:").
 - **Transcripts**: what each endpoint heard and what became of it. A second model (Parakeet) checks each phrase, and
@@ -143,16 +151,17 @@ endpoint's speaker, and a later request runs as if it was said there, with its r
 
 ## What was heard
 
-A spoken prompt to Claude (an agent session, or a window opened for Claude Code) ends with Parakeet's agreement with
-what Canary-Qwen heard, and an id for looking closer:
+A spoken prompt to Claude comes with Parakeet's agreement with what Canary-Qwen heard, and an id for looking closer:
+in the hook's context for an agent session (above), typed onto the end in a window opened for Claude Code:
 
 ```text
+Dispatch: from Kitchen · heard 3fa9c2 · 18% agree
 [from Kitchen] Unlock the front door. [heard 3fa9c2: 18% agree]
 ```
 
 The agreement is over all the prompt's phrases, wake phrase included. Before sending, Dispatch waits up to a second for
-Parakeet's checks (59 ms typically, 150 ms at the 95th percentile). If none is in by then, or Parakeet isn't loaded, the
-tail is left off. Typed prompts, typing into apps, and Home Assistant requests get no tail. Parakeet's text is never
+Parakeet's checks (59 ms typically, 150 ms at the 95th percentile). If none is in by then, or Parakeet isn't loaded, it
+says `unchecked`. Typed prompts, typing into apps, and Home Assistant requests get neither. Parakeet's text is never
 added to the prompt; the agent fetches it when the number is low:
 
 ```sh
@@ -262,8 +271,8 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
   reports it): run `claude` there once and trust it, then start the worker again.
 - **Turns and reports**: the supervisor follows the transcript. When a turn ends and the transcript then stays quiet
   for 3 s (nothing queued starts another turn) with no background task out, the worker is `idle` and its last reply is pasted into the reporting session as one line,
-  `[from Office] [worker <id> "<title>" done] <reply> (Task: ... Full result: dispatch work show <id>)`, so the agent
-  knows where to speak it. Each `tell` pastes the message into the session: Claude Code queues it if the worker is in a
+  `[worker <id> "<title>" done] <reply> (Task: ... Full result: dispatch work show <id>)`, with `from Office` in its
+  hook context, so the agent knows where to speak it. Each `tell` pastes the message into the session: Claude Code queues it if the worker is in a
   turn, or starts a new turn if it's idle. The turn it leads to is reported as `[worker <id> "<title>" done (follow-up)]`
   with `Follow-up: <message>`. A worker that can't start, or whose Claude Code exits in a turn, reports `failed`.
 - **Background tasks**: a worker that ends its turn to wait for something it started in the background isn't done:
@@ -329,7 +338,7 @@ Dispatch.
   <status>`, with `← Conversation` to go back. Old links (`#/agent/<session>`, `#/agent/list`, `#/house`, `#/workers`)
   go to the agent page.
 - **Text box**: under the agent's conversation, next to the mic button. Enter (or Send) sends what you typed to the
-  notes agent's current session as if it were said on the phone endpoint: Dispatch tags it `[from Phone]`, checks the
+  notes agent's current session as if it were said on the phone endpoint: Dispatch sends it from Phone (the hook context says so), checks the
   endpoint (not muted, allowed to use the agent), records it in the transcripts as typed, and the spoken reply plays
   on the phone as for a voice prompt. It goes to the phone's hold-to-talk agent only, which must be the notes folder's
   agent. At most 2000 characters. While a worker's transcript is open the box is labelled "To the worker:" and sends a

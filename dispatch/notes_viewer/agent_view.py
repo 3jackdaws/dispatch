@@ -13,6 +13,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import prompt_meta
 from ..voice import agent as voice_runs  # the sub-agent reader (stdlib only)
 
 PROJECTS_DIR = Path(os.environ.get(
@@ -83,6 +84,10 @@ def _parse(path):
             # is only resumed or titled, and those lines have no timestamp)
             active = _iso_to_epoch(d.get("timestamp")) or active
             kind = d.get("type")
+            ctx = voice_runs.hook_context(d)  # the endpoint Dispatch sent the prompt before it from (prompt_meta)
+            if ctx and turns and turns[-1]["role"] == "user":
+                turns[-1]["endpoint"] = prompt_meta.parse(ctx)["endpoint"]
+                continue
             if kind == "ai-title" and d.get("aiTitle"):
                 title = d["aiTitle"]
                 continue
@@ -94,7 +99,9 @@ def _parse(path):
             if kind == "user":
                 text = _human_text(content)
                 if text:
-                    turns.append({"role": "user", "text": text, "time": when, "tools": 0})
+                    _, meta = prompt_meta.split(text)  # an older prompt, with the tags typed in
+                    turns.append({"role": "user", "text": text, "time": when, "tools": 0,
+                                  **({"endpoint": meta["endpoint"]} if meta else {})})
                     count += 1
             else:
                 if not isinstance(content, list):
@@ -154,7 +161,8 @@ def current(sid):
     etag = _etag(path)
     data = _load(path)
     turns = [
-        {"role": t["role"], "text": t["text"], "tools": t["tools"], "time": _iso(t["time"])}
+        {"role": t["role"], "text": t["text"], "tools": t["tools"], "time": _iso(t["time"]),
+         **({"endpoint": t["endpoint"]} if t.get("endpoint") else {})}  # endpoint: where Dispatch sent it from
         for t in data["turns"]
     ]
     for t in turns:  # a worker's report: drawn as its collapsed card

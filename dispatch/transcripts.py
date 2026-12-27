@@ -64,7 +64,7 @@ def group(rows, gap=GROUP_GAP_SEC):
 
 def heard(g):
     """A group (see group) as an agent reads it back (`dispatch heard`, GET /v1/transcripts/heard): its id (the one in
-    the prompt's [heard <id>: N% agree] tail, pipeline.heard_tail; "" for a prompt without one), when, where, the
+    the prompt's heard id, pipeline.heard_tail; "" for a prompt without one), when, where, the
     outcome, what was sent, what Canary-Qwen heard (the text that was used) and what Parakeet heard, their agreement,
     the sentences that agree less than WEAK, each with both texts, ignored: the agent's note when it dropped the
     prompt (History.ignore), else None, and voices: each phrase's speaker match ({voice, score, enrolled, cut}), in
@@ -166,7 +166,7 @@ class History:
 
     def heard(self, endpoint=None, limit=5, everything=False, hid=None):
         """The latest voice sessions (groups), newest first, as heard() gives them: only the ones that sent a prompt,
-        unless everything. hid: only the one whose prompt has that id (the [heard <id>: ...] tail), on any endpoint."""
+        unless everything. hid: only the one whose prompt has that heard id, on any endpoint."""
         with self.lock:
             rows = list(self._rows(endpoint))
         groups = [g for g in group(rows) if everything or hid or "sent" in g["outcomes"]]

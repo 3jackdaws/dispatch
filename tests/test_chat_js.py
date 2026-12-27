@@ -85,7 +85,17 @@ const drawn = {
   card: shape(card), opened,
   hud: shape(chat.message({ role: 'user', text: '[worker 1 "Errors" failed] No.' })).kids[0].kids[0].kids[1].tag,
   bubble: shape(chat.message({ role: 'user', text: 'hello' })),
-  reply: chat.message({ role: 'assistant', text: '[worker 1 "x" done] y' }).className
+  reply: chat.message({ role: 'assistant', text: '[worker 1 "x" done] y' }).className,
+  // a prompt's caption: from the hook's context after it, or the tags an older prompt was typed with
+  captions: chat.conversation([
+    { role: 'user', text: 'what time is it' }, { role: 'context', text: 'Dispatch: from Office · heard 4c26f5 · 96% agree' },
+    { role: 'assistant', text: 'Ten.' },
+    { role: 'user', text: 'and the date' }, { role: 'context', text: 'Dispatch: from Kitchen · unchecked' },
+    { role: 'user', text: '[from Office] lights off [heard 3fa9c2: 64% agree]' },
+    { role: 'user', text: '[from Phone] typed on the phone' },
+    { role: 'user', text: 'typed at the Mac' }, { role: 'context', text: 'some other hook' },
+    { role: 'user', text: '[from Office] [worker 1 "x" done] y' }
+  ]).map(e => e.className === 'from' ? 'caption: ' + e.kids[0] : e.className === 'user' ? 'user: ' + e.kids[0] : e.className)
 }
 delete global.document
 // the viewer: open, a fetch, close; and one opened then closed before its answer
@@ -168,12 +178,25 @@ class HudStateTest(unittest.TestCase):
             # 9: the prompt as sent ends with Parakeet's [heard <id>: N% agree]: still the HUD's own, left out
             [WAKE, SAID, SENT, transcript(("user", "[from Office] what time is it [heard 3fa9c2: 64% agree]"),
                                           ("assistant", "Ten."), busy=False)],
+            # 10: the prompt as typed now (its words only) and its hook context: the context is no reply
+            [WAKE, SAID, SENT, transcript(("user", "what time is it"),
+                                          ("context", "Dispatch: from Office · heard 3fa9c2 · 64% agree"),
+                                          ("assistant", "Ten."), busy=False)],
+            # 11: the context alone, in a later event than its prompt: still thinking
+            [WAKE, SAID, SENT, transcript(("user", "what time is it"), busy=True),
+             transcript(("context", "Dispatch: from Office · unchecked"), busy=True)],
         ]
         got = subprocess.run([NODE, "-e", SCRIPT, CHAT, json.dumps(cases)], capture_output=True, text=True, check=True)
         cls.got = json.loads(got.stdout)
 
     def test_the_heard_tail_on_the_prompt_does_not_make_it_a_reply(self):
         self.assertEqual(self.got["out"][9]["replies"], ["Ten."])
+
+    def test_the_hook_context_is_neither_the_prompt_nor_a_reply(self):
+        self.assertEqual(self.got["out"][10]["replies"], ["Ten."])
+        self.assertFalse(self.got["out"][10]["thinking"])
+        self.assertEqual(self.got["out"][11]["replies"], [])
+        self.assertTrue(self.got["out"][11]["thinking"])
 
     def test_thinking_while_the_agent_works_without_a_reply(self):
         h = self.got["out"][0]
@@ -296,6 +319,17 @@ class AgentListTest(unittest.TestCase):
         self.assertEqual(d["hud"], "span")  # no openWorker (the HUD): the title is only text
         self.assertEqual((d["bubble"]["className"], d["bubble"]["kids"]), ("user", ["hello"]))
         self.assertEqual(d["reply"], "assistant")  # the agent's reply after it stays as it is
+
+    def test_a_prompt_dispatch_sent_has_a_caption_saying_where_from(self):
+        self.assertEqual(self.got["drawn"]["captions"], [
+            "user: what time is it", "caption: Office · 96% agree",
+            "assistant",
+            "user: and the date", "caption: Kitchen · unchecked",
+            "user: lights off", "caption: Office · 64% agree",  # an older prompt: its tags off the bubble
+            "user: typed on the phone", "caption: Phone",  # typed on an endpoint's page: no agreement
+            "user: typed at the Mac",  # typed at the keyboard: no caption
+            "report",  # a worker's report is its card, with none
+        ])
 
     def test_a_worker_from_before_titles_shows_its_task(self):
         self.assertEqual(self.got["facts"]["untitled"]["title"], "Count the errors.")

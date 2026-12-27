@@ -1,5 +1,6 @@
 #!/bin/sh
-# dispatch timer 10m tea | dispatch schedule add|list|cancel | dispatch work "task" ... | dispatch heard <id> | dispatch voices enroll <name>: Dispatch's
+# dispatch timer 10m tea | dispatch schedule add|list|cancel | dispatch work "task" ... | dispatch heard <id> | dispatch voices enroll <name>
+# | dispatch hook prompt (Claude Code's UserPromptSubmit hook, dispatch/prompt_meta.py): Dispatch's
 # commands from a shell (dispatch/schedule.py, dispatch/work.py for workers, and dispatch/heard.py for what a spoken
 # prompt's two transcriptions were, dispatch/voices.py for the enrolled voices; they talk to the service on :8881). Stdlib only, so the system Python runs it. `make cli` links it into ~/.local/bin.
 here=$(dirname "$(readlink -f "$0")")
@@ -10,6 +11,10 @@ fi
 if [ "$1" = voices ]; then
   shift
   exec /usr/bin/python3 -I "$here/../dispatch/voices.py" "$@"
+fi
+if [ "$1" = hook ] && [ "$2" = prompt ]; then
+  # Claude Code's UserPromptSubmit hook (~/.claude/settings.json): where a prompt Dispatch sent came from
+  exec /usr/bin/python3 -I "$here/../dispatch/prompt_meta.py" hook
 fi
 if [ "$1" = heard ]; then
   shift

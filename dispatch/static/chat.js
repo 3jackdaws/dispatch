@@ -10,8 +10,57 @@
     return a != null && b != null && norm(a) === norm(b)
   }
 
-  // The end of a spoken prompt to Claude: Parakeet's agreement and the id `dispatch heard` takes (pipeline.heard_tail)
-  const HEARD = /\s*\[heard [0-9a-f]+: \d+% agree\]$/
+  // Where a prompt came from. Dispatch tells Claude in the UserPromptSubmit hook's context (prompt_meta.py), which the
+  // transcript has after the prompt and agent.messages passes on as a "context" message:
+  // "Dispatch: from Office · heard 4c26f5 · 94% agree" ("· unchecked": spoken, but Parakeet didn't check it in time).
+  // Older prompts had it typed in: "[from Office] what time is it [heard 4c26f5: 94% agree]".
+  const CONTEXT = /^Dispatch: from (.+?)(?: · (?:heard [0-9a-f]+ · (\d+)% agree|(unchecked)))?$/
+  const FROM = /^\s*\[from ([^\]]+)\]\s*/
+  const HEARD = /\s*\[heard (?:[0-9a-f]+: (\d+)% agree|unchecked)\]\s*$/
+
+  // A context line -> {endpoint, agree (percent or null), spoken}, or null
+  function promptFrom (line) {
+    const m = CONTEXT.exec(String(line || '').trim())
+    return m && { endpoint: m[1], agree: m[2] ? Number(m[2]) : null, spoken: !!(m[2] || m[3]) }
+  }
+
+  // A prompt's text -> {text: its words, from: promptFrom's or null}, the old inline tags taken off
+  function promptTags (text) {
+    text = String(text || '')
+    const f = FROM.exec(text)
+    if (!f) return { text, from: null }
+    const rest = text.slice(f[0].length), h = HEARD.exec(rest)
+    return {
+      text: h ? rest.slice(0, h.index) : rest,
+      from: { endpoint: f[1].trim(), agree: h && h[1] ? Number(h[1]) : null, spoken: !!h }
+    }
+  }
+
+  // Messages with each context message folded into the user message before it (as from), and the old tags taken off
+  // user messages; a context message with no user message before it is dropped
+  function withFrom (messages) {
+    const out = []
+    for (const m of messages) {
+      if (m.role === 'context') {
+        const last = out[out.length - 1], from = promptFrom(m.text)
+        if (from && last && last.role === 'user') out[out.length - 1] = { ...last, from }
+      } else if (m.role === 'user' && !m.from) {
+        const { text, from } = promptTags(m.text)
+        out.push(from ? { ...m, text, from } : m)
+      } else {
+        out.push(m)
+      }
+    }
+    return out
+  }
+
+  // The caption under a prompt's bubble: "Office · 96% agree", "Office · unchecked", "Office" (typed on an
+  // endpoint's page); "" when Dispatch didn't send it (typed at the keyboard)
+  function fromCaption (from) {
+    if (!from || !from.endpoint) return ''
+    return [from.endpoint, from.agree != null ? `${from.agree}% agree` : from.spoken ? 'unchecked' : null]
+      .filter(Boolean).join(' · ')
+  }
 
   // The HUD for dictating to an agent: null (hidden) or {state, where, dir, text, partial, replies, earlier, cards,
   // picked, busy, session, message}. session: the agent's Claude Code session its replies are from.
@@ -58,9 +107,10 @@
         if (ev.reset && hud.session && ev.session !== hud.session) hud = { ...hud, replies: [], earlier: [], picked: false }
         const since = Date.parse(hud.at) - 2000
         const messages = ev.reset ? ev.messages.filter(m => !m.time || !(Date.parse(m.time) < since)) : ev.messages
-        let own = !hud.picked && hud.text.trim() // the HUD's prompt, as the transcript has it (with its [from X] tag)
+        let own = !hud.picked && hud.text.trim() // the HUD's prompt, as the transcript has it (older ones with tags)
         const replies = messages.filter(m => {
-          if (m.role !== 'user' || !own || !m.text.trim().replace(HEARD, '').endsWith(own)) return true
+          if (m.role === 'context') return false // the prompt's hook context: what the Agent tab captions it with
+          if (m.role !== 'user' || !own || !promptTags(m.text.trim()).text.trim().endsWith(own)) return true
           own = null
           return false
         })
@@ -315,9 +365,14 @@
     return r ? reportCard(m, r, opts.openWorker) : item(m)
   }
 
-  // The conversation as list items, the same in the Agent tab and on the HUD. opts go to scheduleCard and message.
+  // The conversation as list items, the same in the Agent tab and on the HUD: a prompt Dispatch sent has a caption
+  // under its bubble saying where it came from (fromCaption). opts go to scheduleCard and message.
   const conversation = (messages, cards = [], opts = {}) =>
-    merge(messages, cards).map(x => x.card ? scheduleCard(x.card, opts) : message(x, opts))
+    merge(withFrom(messages), cards).flatMap(x => {
+      if (x.card) return [scheduleCard(x.card, opts)]
+      const caption = x.role === 'user' && !workerReport(x.text) && fromCaption(x.from) // a report's card has none
+      return caption ? [message(x, opts), el('li', { className: 'from' }, caption)] : [message(x, opts)]
+    })
 
   // -- the schedule as cards: an entry (schedule.py's fields) and what happened to it
 
@@ -542,6 +597,7 @@
 
   Object.assign(exports, {
     markdown, hudUpdate, hudThinking, hudLinger, item, workerReport, reportCard, message, thinking, merge, conversation,
+    promptFrom, promptTags, withFrom, fromCaption,
     scheduleCard, tick, subagent, worker, subagentFacts, workerFacts, sayTarget, entryView, agentEntries, hudEntries,
     entryItems, viewPath, dismissPath, agentViewer,
     elapsed, sameDir, left

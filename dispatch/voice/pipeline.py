@@ -608,13 +608,14 @@ class VoiceInput:
 
     def heard_tail(self):
         """The end of a prompt to Claude, and its id: Parakeet's agreement with what Canary heard over the prompt's
-        phrases, and the id `dispatch heard <id>` shows both texts by (kept on the "sent" record). ("", None) when it
-        doesn't go to Claude or no phrase was checked in time."""
-        if not self.target.prefix() or not self.checks:
+        phrases, and the id `dispatch heard <id>` shows both texts by (kept on the "sent" record); " [heard unchecked]"
+        when no phrase was checked in time, ("", None) when it doesn't go to Claude. Agent.send takes it off the prompt
+        for the hook context (prompt_meta)."""
+        if not self.target.prefix():
             return "", None
-        score = compare.prompt_agreement(self.checks, CHECK_WAIT_SEC)
+        score = compare.prompt_agreement(self.checks, CHECK_WAIT_SEC) if self.checks else None
         if score is None:
-            return "", None
+            return " [heard unchecked]", None
         hid = secrets.token_hex(3)
         return f" [heard {hid}: {round(score * 100)}% agree]", hid
 

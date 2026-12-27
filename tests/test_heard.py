@@ -103,19 +103,19 @@ class Tail(unittest.TestCase):
         self.assertLess(int(TAIL.search(self.vi.target.text).group(2)), 30)
         self.assertEqual(len(fake.calls), 2)  # both phrases, each checked once
 
-    def test_no_tail_when_parakeet_is_too_slow_or_missing(self):
+    def test_unchecked_when_parakeet_is_too_slow_or_missing(self):
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.vi.checker = Checker(lambda: FakeParakeet("x", gate))
         with mock.patch.object(pipeline, "CHECK_WAIT_SEC", 0.05):
             self.say("Computer turn off the lights submit")
-        self.assertEqual(self.vi.target.text, "[from Kitchen] turn off the lights")
+        self.assertEqual(self.vi.target.text, "[from Kitchen] turn off the lights [heard unchecked]")
         gate.set()
         self.assertNotIn("heard", self.sent())
 
-    def test_without_a_checker_no_tail(self):
+    def test_without_a_checker_unchecked(self):
         self.say("Computer turn off the lights submit")
-        self.assertEqual(self.vi.target.text, "[from Kitchen] turn off the lights")
+        self.assertEqual(self.vi.target.text, "[from Kitchen] turn off the lights [heard unchecked]")
 
     def test_typing_into_an_app_gets_no_tail(self):
         vi = make_vi()

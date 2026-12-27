@@ -57,7 +57,10 @@ get the same score over their own columns.
 Parakeet changes nothing that is woken, and only one thing that is sent. A prompt to Claude waits up to
 `CHECK_WAIT_SEC` (1 s) for the checks of its phrases (each `check.Pending`, started as the phrase is recorded; the
 submit phrase's own check starts before sending). If any are in by then, it ends with `[heard <id>: N% agree]`
-(`pipeline.heard_tail`): the agreement over the prompt's phrases, and a random id kept as `heard` on its `sent` record.
+(`pipeline.heard_tail`; `[heard unchecked]` if not): the agreement over the prompt's phrases, and a random id kept as
+`heard` on its `sent` record. For an agent session, `Agent.send` takes that and the `[from X]` tag off before typing the
+words, and keeps them for Claude Code's `UserPromptSubmit` hook (`dispatch/prompt_meta.py`), which gives them to Claude
+as `Dispatch: from X · heard <id> · N% agree`.
 `dispatch heard <id>` (`dispatch/heard.py`, `GET /v1/transcripts/heard`, `transcripts.heard`) shows both texts by that
 id, and `dispatch heard ignore <id>` marks the record `ignored` when the agent drops the prompt as not really said
 (`History.ignore`, rewriting the file in place). The HUD strips the tail when it matches its prompt in the agent's

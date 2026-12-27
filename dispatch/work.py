@@ -9,7 +9,7 @@ A supervisor (a detached process per worker, so it outlives the turn that starte
 task in, and follows the transcript (agent.Transcript, pinned to the worker's session). Each time a turn ends with
 nothing queued and no background task still out (Background: a Bash or Agent run in the background whose notification
 hasn't come, or the count in Claude Code's footer), it pastes a report into the notes agent's session (`report_to`, default ~/notes) with agent.Agent,
-tagged [from <endpoint>] when one was given. The session then stays up for follow-ups (`dispatch work tell`), each
+for <endpoint> when one was given (Claude gets it as hook context). The session then stays up for follow-ups (`dispatch work tell`), each
 reported the same way, until it's closed: `dispatch work close`, or after `close_after` seconds idle (default 2 hours).
 
 Statuses: running (in a turn), idle (done, waiting for follow-ups), failed (didn't start, or Claude Code exited in a
@@ -146,7 +146,7 @@ def sentence(text):
 def report_text(meta, status, result, follow_up=False):
     """What the supervisor pastes into the notes session: the status, the result (clipped), the task (and the last
     follow-up), and where the full result is, on one line. The [from X] tag comes first when an endpoint was given, as
-    for voice prompts."""
+    for voice prompts: Agent.send passes it to Claude as hook context (prompt_meta), not in the text."""
     wid, name = meta["id"], meta.get("title") or meta.get("label")
     what = f"{status} (follow-up)" if follow_up else status
     head = f'[worker {wid} "{name}" {what}]' if name else f"[worker {wid} {what}]"

@@ -28,7 +28,7 @@
   endpoint, isn't muted and has the agent permission, and only if that agent runs in the notes folder. So typing
   reaches the same agent session that holding the phone's mic button reaches, never another session, folder, endpoint,
   the terminal or the house agent; a phone whose endpoint can't use the agent by voice can't by typing either. The
-  prompt is tagged `[from Phone]`, the agent's reply is spoken on the phone as for a voice prompt, and Dispatch records
+  prompt is sent from Phone (the hook context says so), the agent's reply is spoken on the phone as for a voice prompt, and Dispatch records
   it in the phone's transcripts as typed (with its text). The notes viewer logs each one with the client address, its
   length and the status, not the text. `GET /api/voice/prompt` returns only `{allowed, reason, session}` (whether the
   box can send, and the agent's current session id). Why only the notes agent: the app shows the notes agent's
@@ -72,7 +72,7 @@
   `expect`, and Dispatch (`POST /v1/web/iphone/recording`) checks it as for a typed prompt (a web endpoint, not muted,
   with the agent permission, its talk action the notes folder's agent), refuses it while a page has that endpoint's
   session, and feeds it to the endpoint's pipeline as a held talk button (the voice gate off, the Parakeet check on). So
-  it reaches the same agent as the text box, tagged `[from iPhone]`. The answer is plain text: what the agent said on
+  it reaches the same agent as the text box, sent from iPhone. The answer is plain text: what the agent said on
   the iPhone endpoint (`GET /v1/web/iphone/said`: the text of speech sent to that endpoint, kept 10 minutes) and its
   written reply after that prompt, read from the notes agent's current session as `GET /api/agent` reads it. It waits
   up to 55 s (`NOTES_VIEWER_SHORTCUT_WAIT`) and then answers with what is there; `?wait=<seconds>` waits less, and

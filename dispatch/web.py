@@ -791,7 +791,7 @@ def create_app(svc):
     @app.get("/v1/transcripts/heard")
     def transcripts_heard(id: str | None = None, endpoint: str | None = None, limit: int = 5, all: int = 0):
         """What Canary-Qwen and Parakeet each heard in the latest prompts, for an agent checking one (`dispatch heard`,
-        transcripts.heard). id: the prompt with that id (its [heard <id>: N% agree] tail), on any endpoint. endpoint:
+        transcripts.heard). id: the prompt with that heard id (in its hook context), on any endpoint. endpoint:
         an id or name, or "all" (the default). limit: 1 to 50. all=1: every voice session, not just the ones that sent
         a prompt."""
         eid = None

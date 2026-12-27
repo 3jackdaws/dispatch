@@ -5,7 +5,7 @@ The Shortcut (Action button: Record Audio, then Get Contents of URL) sends what 
 decoded here with afconvert to 16 kHz 16-bit mono PCM, and at most RECORDING_MAX_SEC of it is passed to Dispatch, which
 says it on the iPhone endpoint as if its talk button were held while it played (voice_control.recording,
 browser.py's Browser.recording): the voice pipeline transcribes it as it does the phone's talk button (no voice gate),
-and sends it to the endpoint's agent, the notes agent, tagged [from iPhone].
+and sends it to the endpoint's agent, the notes agent, from the iPhone endpoint (its hook context says so).
 
 The answer is what the agent says aloud on the iPhone endpoint (`speak -e iPhone`; Dispatch keeps its text, and the
 audio plays nowhere, since the endpoint has no page), then its written reply: the assistant's text after that prompt in
@@ -105,11 +105,11 @@ class Limiter:
             self.busy = False
 
 
-def find_reply(turns, start, tag):
-    """(whether the prompt is there, the reply so far): the last user turn from start on that begins with tag (the
-    endpoint's [from <name>]), and the assistant's text after it, up to the next prompt."""
+def find_reply(turns, start, name):
+    """(whether the prompt is there, the reply so far): the last user turn from start on sent from the endpoint name
+    (its endpoint, agent_view), and the assistant's text after it, up to the next prompt."""
     at = next((i for i in range(len(turns) - 1, start - 1, -1)
-               if turns[i]["role"] == "user" and turns[i]["text"].startswith(tag)), None)
+               if turns[i]["role"] == "user" and turns[i].get("endpoint") == name), None)
     if at is None:
         return False, ""
     texts = []
@@ -157,13 +157,13 @@ def ask(pcm, wait=WAIT, poll=POLL, clock=time.monotonic, sleep=time.sleep):
         return "", "Nothing was heard."
     if wait <= 0:
         return heard, f"Sent: “{heard}”"
-    tag = f"[from {out.get('name') or 'iPhone'}]"
+    name = out.get("name") or "iPhone"
     spoken = []
     while True:
         texts, seq = voice_control.said(seq)
         spoken += texts
         sid, busy, _ = voice_control.agent()
-        seen, reply = find_reply(_turns(sid), start if sid == sid0 else 0, tag)
+        seen, reply = find_reply(_turns(sid), start if sid == sid0 else 0, name)
         if (seen and (reply or spoken) and not busy) or (spoken and not seen):  # (not seen: the house agent answered)
             return heard, answer(spoken, reply)
         if clock() >= deadline:

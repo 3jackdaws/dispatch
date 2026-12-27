@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import time
 
+from .. import prompt_meta
 from .launch import in_home
 
 PREFIX = "agent:"
@@ -161,7 +162,9 @@ class Agent:
             pass
 
     def send(self, text):
-        """Send a prompt, starting Claude Code if it isn't running, or clearing it if it has been idle."""
+        """Send a prompt, starting Claude Code if it isn't running, or clearing it if it has been idle. Its [from X]
+        and [heard ...] tags aren't typed: they go to the UserPromptSubmit hook (prompt_meta), which tells Claude."""
+        text, meta = prompt_meta.split(text)
         if not self.running():
             self.start()
             self.check_trusted()
@@ -170,6 +173,11 @@ class Agent:
             last = self.last_prompt()
             if last is not None and self.clock() - last > self.window:
                 self.type("/clear")
+        if meta:
+            try:
+                prompt_meta.write(text, meta, self.path)
+            except OSError:
+                pass  # the prompt still goes, without its context
         self.type(text)
         os.makedirs(os.path.dirname(self.stamp), exist_ok=True)
         with open(self.stamp, "w"):
@@ -248,10 +256,25 @@ def tool_label(block):
     return _clip(f"{block.get('name', 'tool')} {arg}".strip())
 
 
+def hook_context(entry):
+    """The Dispatch context the UserPromptSubmit hook gave a prompt (prompt_meta.hook), from its attachment line (it
+    follows the prompt's user line): "Dispatch: from Office · heard 4c26f5 · 94% agree"; None for any other line."""
+    a = entry.get("attachment") if entry.get("type") == "attachment" else None
+    if not isinstance(a, dict) or a.get("type") != "hook_additional_context" or entry.get("isSidechain"):
+        return None
+    content = a.get("content")
+    lines = content if isinstance(content, list) else [content]
+    return next((x.strip() for x in lines if isinstance(x, str) and prompt_meta.parse(x)), None)
+
+
 def messages(entry):
-    """One transcript line -> messages for the app: {"role": "user" | "assistant" | "tool" | "command", "text",
-    "time"}. Leaves out thinking, tool results, and what Claude Code adds to the conversation itself."""
+    """One transcript line -> messages for the app: {"role": "user" | "assistant" | "tool" | "command" | "context",
+    "text", "time"}. Leaves out thinking, tool results, and what Claude Code adds to the conversation itself.
+    "context": the hook's Dispatch context for the user message before it (chat.js shows it under that one)."""
     kind, msg = entry.get("type"), entry.get("message") or {}
+    ctx = hook_context(entry)
+    if ctx:
+        return [{"role": "context", "text": ctx, "time": entry.get("timestamp")}]
     if kind not in ("user", "assistant") or entry.get("isMeta") or entry.get("isSidechain"):
         return []
     content = msg.get("content")

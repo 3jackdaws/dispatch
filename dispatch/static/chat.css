@@ -23,6 +23,8 @@
 .conversation li.assistant table { border-collapse: collapse; }
 .conversation li.assistant :is(th, td) { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
 .conversation li.assistant a { color: var(--accent); }
+/* under a prompt's bubble: where Dispatch sent it from, e.g. "Office · 96% agree" (chat.js fromCaption) */
+.conversation li.from { align-self: flex-end; margin: -6px 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.2; }
 .conversation li.tool { align-self: flex-start; color: var(--muted); font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
 .conversation li.command { align-self: center; color: var(--muted); font-size: 11px; }
 .conversation li.empty { align-self: center; color: var(--muted); }

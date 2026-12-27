@@ -1,7 +1,7 @@
 """What was heard: Canary-Qwen's and Parakeet's texts of a spoken prompt, side by side, for the agent it went to.
 
-A spoken prompt to Claude ends with [heard <id>: N% agree] (pipeline.heard_tail): Parakeet's agreement with what
-Canary-Qwen heard. When it's low, the agent looks closer with this command, and drops the prompt if it wasn't really said
+A spoken prompt to Claude comes with "heard <id> · N% agree" in its hook context (pipeline.heard_tail, prompt_meta):
+Parakeet's agreement with what Canary-Qwen heard. When it's low, the agent looks closer with this command, and drops the prompt if it wasn't really said
 (a false wake, or words Canary invented from noise).
 
   dispatch heard <id>                    that prompt
@@ -74,7 +74,7 @@ def cli(argv=None):
         print(f"ignored {a.id}")
         return 0
     p = argparse.ArgumentParser(prog="dispatch heard", description="What Canary-Qwen and Parakeet each heard in a "
-                                "spoken prompt: by its id (the [heard <id>: N% agree] at its end), or the latest.")
+                                "spoken prompt: by its id (the heard <id> in its context), or the latest.")
     p.add_argument("id", nargs="?", help="the prompt's id")
     p.add_argument("--endpoint", "-e", help="the endpoint (room) by name or id (default: all)")
     p.add_argument("-n", "--limit", type=int, default=1, help="how many of the latest (default 1)")

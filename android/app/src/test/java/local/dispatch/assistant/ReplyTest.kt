@@ -5,6 +5,9 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ReplyTest {
+    private infix fun String.to(text: String) = Turn(this, text)
+    private fun phone(text: String) = Turn("user", text, "Phone") // a prompt with the hook context
+
     private val before = listOf(
         "user" to "[from Phone] How many cats do I have?",
         "assistant" to "Two, by your notes.",
@@ -13,7 +16,7 @@ class ReplyTest {
     @Test
     fun theReplyAfterThePromptFromWhereTheTalkingBegan() {
         val turns = before + listOf(
-            "user" to "[from Phone] Show me a table [heard ab12cd: 95% agree]",
+            phone("Show me a table"),
             "assistant" to "| a | b |\n|---|---|\n| 1 | 2 |",
             "assistant" to "Done.",
             "user" to "typed at the Mac",
@@ -36,7 +39,7 @@ class ReplyTest {
 
     @Test
     fun withoutWhereItBeganTheLastPhonePrompt() {
-        val turns = before + listOf("user" to "[from Phone] And dogs?", "assistant" to "None.")
+        val turns = before + listOf(phone("And dogs?"), "assistant" to "None.")
         assertEquals("None.", Reply.find(turns, null))
         assertEquals("None.", Reply.find(turns, turns.size + 3)) // a new, shorter session
     }
