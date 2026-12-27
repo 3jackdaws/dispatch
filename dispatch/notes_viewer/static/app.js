@@ -546,15 +546,17 @@
         h('div', { class: 'file-path' }, h('span', null, path),
           h('span', null, [`Edited ${fmtWhen(entry.mtime)}`, entry.size != null ? fmtSize(entry.size) : null].filter(Boolean).join(' · '))),
         body);
-      show(wide.matches ? h('div', { class: 'with-outline' }, note, noteSide(body, path, id)) : note);
+      if (wide.matches) show(h('div', { class: 'with-outline' }, note, noteSide(body, path, id)));
+      else { note.append(noteSide(body, path, id, true)); show(note); }
     } else {
       show(h('pre', { class: 'text-view' }, text));
     }
     app.scrollTop = 0;
   }
 
-  // Beside a note on a wide screen: its headings, the one being read marked, and the notes that link to it
-  function noteSide(body, path, id) {
+  // Beside a note on a wide screen: its headings, the one being read marked, and the notes that link to it; on a phone
+  // (below) under the note, the headings folded away until opened
+  function noteSide(body, path, id, below = false) {
     const heads = [...body.querySelectorAll('h1, h2, h3')];
     const links = heads.map((el, i) => {
       if (!el.id) el.id = `h-${i}`;
@@ -564,10 +566,12 @@
       }, el.textContent);
     });
     const linked = h('div', { class: 'linked' });
-    const side = h('aside', { class: 'outline' },
-      links.length > 1 ? [h('p', { class: 'ohead' }, 'On this page'), h('nav', null, links)] : null,
+    const side = h('aside', { class: below ? 'outline below' : 'outline' },
+      links.length < 2 ? null
+        : below ? h('details', null, h('summary', { class: 'ohead' }, `On this page · ${links.length}`), h('nav', null, links))
+        : [h('p', { class: 'ohead' }, 'On this page'), h('nav', null, links)],
       linked);
-    if (links.length > 1) {
+    if (links.length > 1 && !below) {
       const seen = new Set();
       const spy = new IntersectionObserver((list) => {
         for (const e of list) (e.isIntersecting ? seen.add(e.target) : seen.delete(e.target));

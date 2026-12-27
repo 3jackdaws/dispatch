@@ -292,6 +292,13 @@ body.in-session .app, body.to-worker .app { padding-bottom: calc(var(--tab-h) + 
 .outline nav a:hover { color: var(--ink); }
 .outline nav a.on { color: var(--teal); background: var(--teal-soft); font-weight: 600; }
 .outline .blink { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); color: var(--ink); }
+.outline.below { position: static; max-height: none; overflow: visible; padding: 18px 0 8px; margin-top: 26px; border-top: 1px solid var(--rim); }
+.outline.below:not(:has(nav, .blink)) { display: none; }
+.outline.below summary { cursor: pointer; padding: 6px 8px; margin-bottom: 4px; list-style: none; }
+.outline.below summary::-webkit-details-marker { display: none; }
+.outline.below summary::after { content: " ▸"; }
+.outline.below details[open] summary::after { content: " ▾"; }
+.outline.below nav a { padding: 7px 8px; white-space: normal; }
 .outline .blink span { color: var(--ink-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
 /* rendered markdown */
