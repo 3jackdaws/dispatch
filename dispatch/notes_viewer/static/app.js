@@ -32,6 +32,7 @@
   const promptNote = document.getElementById('prompt-note');
 
   const POLL_MS = 4000;
+  const wide = matchMedia('(min-width: 1000px)'); // the menu is a sidebar, and a file opens beside its folder
   const PASS_RENEW_MS = 5 * 60_000; // an HTML note's pass is renewed this long before it runs out (server.py)
   // an HTML note runs in a sandbox with no allow-same-origin (server.py, NOTE_SANDBOX): no cookie, no storage, no /api
   const NOTE_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
@@ -282,15 +283,18 @@
 
   // ---- folders -------------------------------------------------------------------------------------------
 
+  // the folders down to this one, each a link but the last, which is where you are
   function crumbs(path) {
     const parts = path.split('/').filter(Boolean);
-    const nodes = [h('a', { href: '#/files/' }, 'Notes')];
+    const here = (label) => h('b', { 'aria-current': 'page' }, label);
+    const nodes = [parts.length ? h('a', { href: '#/files/' }, 'Notes') : here('Notes')];
     let acc = '';
-    for (const p of parts) {
+    parts.forEach((p, i) => {
       acc = acc ? `${acc}/${p}` : p;
-      nodes.push(' / ', h('a', { href: `#/files/${enc(acc)}` }, p));
-    }
-    return h('div', { class: 'crumbs' }, ...nodes);
+      nodes.push(h('span', { class: 'sep' }, AV.icon('right')),
+        i === parts.length - 1 ? here(p) : h('a', { href: `#/files/${enc(acc)}` }, p));
+    });
+    return h('nav', { class: 'crumbs', 'aria-label': 'Folders' }, ...nodes);
   }
 
   async function renderFolder(path, id) {
@@ -301,9 +305,16 @@
     });
     const data = await (await api(`/api/list?path=${enc(path)}`)).json();
     if (id !== renderId) return;
-    const rows = data.entries.map((e) => h('a', {
-      class: 'row',
+    app.replaceChildren(h('div', { class: 'column' }, crumbs(path), folderList(data.entries)));
+    app.scrollTop = 0;
+  }
+
+  // a folder's entries as one well, a row each; the file open beside it (on a wide screen) is marked
+  function folderList(entries, open = null) {
+    const rows = entries.map((e) => h('a', {
+      class: `row${e.path === open ? ' on' : ''}`,
       href: e.type === 'dir' ? `#/files/${enc(e.path)}` : `#/view/${enc(e.path)}`,
+      'aria-current': e.path === open ? 'page' : null,
     },
       h('span', { class: `ftile ${e.kind}`, title: KIND_LABEL[e.kind] || 'File' }, AV.icon(FILE_ICON[e.kind] || 'file')),
       h('span', { class: 'main' },
@@ -313,10 +324,19 @@
           [e.title ? e.name : KIND_LABEL[e.kind] || 'File', e.size != null ? fmtSize(e.size) : null, fmtWhen(e.mtime)]
             .filter(Boolean).join(' · '))),
       h('span', { class: 'chev' }, '›')));
-    app.replaceChildren(h('div', { class: 'column' },
-      crumbs(path),
-      rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'muted' }, 'Nothing here yet.')));
-    app.scrollTop = 0;
+    return rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'muted' }, 'Nothing here yet.');
+  }
+
+  // On a wide screen a file opens beside its folder's list, as a preview; on a phone it has the page to itself.
+  // HTML and PDF fill the page either way.
+  function besideFolder(parent, entries, path, view) {
+    if (!wide.matches) return view;
+    const list = h('aside', { class: 'fcol' }, crumbs(parent), folderList(entries, path));
+    requestAnimationFrame(() => {
+      const on = list.querySelector('.row.on');
+      if (on) on.scrollIntoView({ block: 'nearest' });
+    });
+    return h('div', { class: 'split' }, list, h('div', { class: 'preview' }, view));
   }
 
   // ---- one file ------------------------------------------------------------------------------------------
@@ -401,8 +421,9 @@
     }
     app.classList.remove('full');
 
+    const show = (view) => app.replaceChildren(besideFolder(parent, listing.entries, path, view));
     if (entry.kind === 'image') {
-      app.replaceChildren(h('div', { class: 'column' }, h('img', { class: 'image-view', src: rawUrl(path), alt: name })));
+      show(h('div', { class: 'column' }, h('img', { class: 'image-view', src: rawUrl(path), alt: name })));
       return;
     }
     if (entry.kind === 'pdf') {
@@ -411,7 +432,7 @@
       return;
     }
     if (entry.kind === 'binary' || (entry.size != null && entry.size > TEXT_LIMIT)) {
-      app.replaceChildren(h('div', { class: 'center' },
+      show(h('div', { class: 'center' },
         h('p', null, entry.kind === 'binary' ? 'This file type cannot be shown here.' : 'This file is too large to show here.'),
         h('a', { class: 'btn primary', href: rawUrl(path, true) }, `Download ${fmtSize(entry.size)}`)));
       return;
@@ -420,11 +441,13 @@
     const text = await (await api(rawUrl(path))).text();
     if (id !== renderId) return;
     if (entry.kind === 'markdown') {
-      app.replaceChildren(h('div', { class: 'column' },
-        entry.title ? h('div', { class: 'file-path' }, path) : null, // the title is in the top bar; where it is, here
+      // the title is in the top bar; where it is and when it changed, here
+      show(h('div', { class: 'column reader' },
+        h('div', { class: 'file-path' }, h('span', null, path),
+          h('span', null, [`Edited ${fmtWhen(entry.mtime)}`, entry.size != null ? fmtSize(entry.size) : null].filter(Boolean).join(' · '))),
         renderMarkdown(text, parent)));
     } else {
-      app.replaceChildren(h('pre', { class: 'text-view' }, text));
+      show(h('pre', { class: 'text-view' }, text));
     }
     app.scrollTop = 0;
   }
@@ -1203,6 +1226,7 @@
   }
 
   window.addEventListener('hashchange', route);
+  wide.addEventListener('change', () => { if (location.hash.startsWith('#/view/')) route(); }); // beside its folder, or not
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && /^#\/agent(\/|$)/.test(location.hash)) {
       route();
