@@ -1,64 +1,202 @@
-/* The HUD (hud.html, in the menu bar app's panel) on macOS's dark "hud" vibrancy: the chat bubbles in dark colours. */
+/* The HUD (hud.html, in the menu bar app's panel) as a glass slab on macOS's dark "hud" vibrancy: the panel is a
+   see-through slab with a bright hairline, holding a near-solid well with what was said in it (large, with a teal
+   caret while it's being said), a status row under the well, then the steps as icon tiles, the answer straight on the
+   glass, and the sub-agents and workers as tiles side by side. Dark only: the panel's material always is. */
 :root {
   color-scheme: dark;
-  --text: #f5f5f7;
-  --muted: rgba(245, 245, 247, 0.6);
-  --accent: #0a84ff;
-  --bg: #1c1c1e;
-  --panel: #2c2c2e;
-  --line: #3a3a3c;
-  --bad: #ff6369;
-  --ok: #30d158;
-  --warn: #ffd60a;
+  --slab: rgba(26, 28, 27, 0.46);
+  --slab-rim: rgba(255, 255, 255, 0.16);
+  --well: rgba(52, 53, 51, 0.92);
+  --well-rim: rgba(255, 255, 255, 0.1);
+  --ink: #f2f2ef;
+  --ink-2: rgba(242, 242, 239, 0.62);
+  --ink-3: rgba(242, 242, 239, 0.38);
+  --on-slab: #eef1ee;
+  --on-slab-2: rgba(238, 241, 238, 0.64);
+  --tile: rgba(255, 255, 255, 0.06);
+  --tile-on: rgba(255, 255, 255, 0.14);
+  --teal: #4fd1c5;
+  --ok: #4cd38a;
+  --bad: #ff6b61;
+  --warn: #f0b75a;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* chat.css's names */
+  --text: var(--on-slab);
+  --muted: var(--on-slab-2);
+  --accent: var(--teal);
+  --bg: var(--tile);
+  --panel: var(--tile);
+  --line: var(--slab-rim);
 }
 
 * { box-sizing: border-box; }
 html { height: 100%; }
 body {
   margin: 0;
-  padding: 10px 14px 12px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
-  color: var(--text);
-  background: transparent;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  color: var(--on-slab);
+  background: var(--slab);
+  border-radius: 30px; /* the panel's (menubar.py HUD_RADIUS) */
+  box-shadow: inset 0 0 0 1px var(--slab-rim);
   overflow: hidden;
   cursor: default;
   user-select: none;
 }
+.sprite { position: absolute; width: 0; height: 0; }
+svg.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round;
+  stroke-linejoin: round; display: block; }
+code, .mono { font-family: var(--mono); }
+@keyframes sp { to { transform: rotate(1turn); } }
+.spin { display: inline-block; flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor;
+  border-right-color: transparent; animation: sp 0.8s linear infinite; }
 
-#head {
-  flex: none;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  font-weight: 600;
-  white-space: nowrap;
-  padding-right: 60px; /* room for the Done button the menu bar app puts here (menubar.py) */
-}
-#title { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-#status { color: var(--muted); font-weight: 400; font-size: 12px; }
-#icon:empty { display: none; }
-.listening #icon {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #ff3b30;
-  box-shadow: 0 0 6px rgba(255, 59, 48, 0.8);
-  animation: pulse 1.2s ease-in-out infinite;
-}
-.failed #icon { color: var(--bad); }
-@keyframes pulse { 50% { opacity: 0.35; } }
+/* The earlier prompts and replies, one line each, above the well */
+#earlier { flex: none; list-style: none; margin: 0; padding: 4px 10px 8px; display: grid; gap: 3px; font-size: 12px;
+  color: var(--on-slab-2); }
+#earlier:empty { display: none; }
+#earlier li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#earlier b { font-weight: 600; color: var(--on-slab); }
 
-/* Auto-submit's countdown: a bar that drains as it's about to send. */
-#countdown { display: none; flex: none; height: 3px; margin-top: 8px; border-radius: 2px; background: var(--accent);
-  transform-origin: left; }
-#countdown.on { display: block; animation: drain var(--secs, 1s) linear forwards; }
-@keyframes drain { to { transform: scaleX(0); } }
+/* The well: what's said, big while it's said; the Done button the menu bar app puts at its top right (menubar.py,
+   placed where hud.js says) has its room */
+#well { flex: none; display: flex; gap: 12px; align-items: flex-start; padding: 15px 76px 15px 16px; border-radius: 23px;
+  background: var(--well); color: var(--ink); box-shadow: inset 0 1px 0 var(--well-rim), 0 1px 3px rgba(0, 0, 0, 0.08);
+  position: relative; }
+#glyph { flex: none; margin-top: 2px; color: var(--ink-2); }
+#glyph svg.i { width: 22px; height: 22px; }
+#glyph.ok { color: var(--ok); }
+#glyph.bad { color: var(--bad); }
+#glyph.off { color: var(--ink-3); }
+#words { flex: 1; min-width: 0; font-size: 17px; line-height: 1.38; letter-spacing: -0.005em; white-space: pre-wrap;
+  overflow-wrap: anywhere; }
+#words .partial { color: var(--ink-3); }
+#words .hint { color: var(--ink-3); }
+body:not(.listening) #words { font-size: 14.5px; color: var(--ink-2); padding-top: 2px; }
+body.notice #words { font-size: 17px; color: var(--ink); padding-top: 0; }
+.caret { display: inline-block; width: 2px; height: 1.1em; margin-left: 2px; vertical-align: -3px; border-radius: 1px;
+  background: var(--teal); animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+body.failed #well { box-shadow: inset 0 0 0 1.5px var(--bad), 0 1px 3px rgba(0, 0, 0, 0.08); }
+#trail { flex: none; align-self: center; display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 12px; }
+#trail:empty { display: none; }
+/* auto-submit's countdown: a ring that drains (--p: the share still to go, hud.js) */
+.ring { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  background: conic-gradient(var(--teal) calc(var(--p, 1) * 1turn), color-mix(in srgb, var(--teal) 18%, transparent) 0); }
+.ring::after { content: ""; width: 22px; height: 22px; border-radius: 50%; background: rgb(52, 53, 51); }
+.pill { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 8px;
+  border-radius: 999px; color: var(--teal); background: color-mix(in srgb, var(--teal) 14%, transparent); }
+.pill.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.pill.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.pill.off { color: var(--ink-2); background: var(--tile-on); }
 
-/* The newest messages: when it's all too tall, the oldest go off the top. */
-#log { flex: 0 1 auto; min-height: 0; overflow: hidden; margin-top: 8px; }
+/* The status row under the well */
+#bar { flex: none; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 12px 4px;
+  font-size: 12.5px; color: var(--on-slab-2); white-space: nowrap; min-width: 0; }
+#bar:empty { display: none; }
+#bar b { color: var(--on-slab); font-weight: 600; flex: none; }
+#bar .sep { flex: none; width: 1px; height: 16px; background: var(--slab-rim); }
+#bar .part { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#bar .part:last-child { flex: 0 1 auto; }
+#bar .spin, #bar .check { color: var(--teal); }
+#bar .check { color: var(--ok); font-weight: 700; }
+body.failed #bar b { color: var(--bad); }
+body.failed #bar .part { white-space: normal; }
+/* the voice level: five bars, moving by themselves until a level comes in */
+.wave { flex: none; display: flex; gap: 3px; align-items: center; height: 18px; color: var(--teal); }
+.wave i { width: 2.5px; border-radius: 2px; background: currentColor; height: 6px; animation: wv 0.9s ease-in-out infinite;
+  transition: height 0.08s linear; }
+.wave i:nth-child(2) { animation-delay: -0.3s; }
+.wave i:nth-child(3) { animation-delay: -0.55s; }
+.wave i:nth-child(4) { animation-delay: -0.15s; }
+.wave i:nth-child(5) { animation-delay: -0.7s; }
+.wave.live i { animation: none; height: var(--h, 3px); }
+@keyframes wv { 50% { height: 17px; } }
+
+/* What's under it: the newest always shows, when it's all too tall the oldest go off the top */
+#body { flex: 0 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 6px 4px 4px; }
+#body:has(#log:empty):has(#tiles:empty) { display: none; }
+#log { flex: none; gap: 4px; }
 #log:empty { display: none; }
-#log li.user .partial { opacity: 0.65; }
-#log li.error { align-self: flex-start; color: var(--bad); }
+#log li { max-width: none; }
+
+/* a step: an icon tile, what it did, and a check (or a spinner, lifted, for the one it's on) */
+#log li.step { align-self: stretch; display: flex; align-items: center; gap: 10px; padding: 4px; border-radius: 12px;
+  font: 12.5px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; color: var(--on-slab-2); white-space: nowrap;
+  min-width: 0; }
+li.step .t { flex: none; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--tile);
+  color: var(--on-slab); }
+li.step .t svg.i { width: 16px; height: 16px; }
+li.step .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+li.step .l code { font-size: 11.5px; color: var(--on-slab); }
+li.step .s { flex: none; font-size: 11px; padding-right: 6px; }
+li.step .s.ok { color: var(--ok); }
+li.step .s.bad { color: var(--bad); }
+#log li.step.now { background: var(--tile); color: var(--on-slab); }
+li.step.now .t { background: var(--tile-on); color: var(--teal); }
+li.step.now .s { color: var(--teal); }
+li.step.now .s .spin { width: 12px; height: 12px; }
+
+/* the answer, straight off the glass */
+#log li.assistant { align-self: stretch; background: none; padding: 6px 8px; border-radius: 0; font-size: 14.5px; line-height: 1.52;
+  color: var(--on-slab); }
+#log li.assistant :is(p, ul, ol, pre, blockquote, table) { margin: 0 0 8px; }
+#log li.assistant :is(ul, ol) { padding-left: 18px; }
+#log li.assistant ul { list-style: disc; }
+#log li.assistant code { background: var(--tile-on); padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+#log li.assistant pre { padding: 8px 10px; border-radius: 12px; background: var(--tile); font: 11.5px/1.45 var(--mono); }
+#log li.assistant pre code { background: none; padding: 0; font-size: inherit; }
+#log li.assistant :is(h1, h2, h3, h4, h5, h6) { font-size: 14.5px; }
+#log li.step + li.assistant, #log li.schedule + li.assistant { margin-top: 4px; }
+/* another prompt in the conversation (said or typed elsewhere): a small well */
+#log li.user { align-self: stretch; background: var(--tile-on); color: var(--on-slab); padding: 8px 12px; border-radius: 14px;
+  font-size: 13.5px; margin-top: 6px; }
+#log li.from { align-self: flex-end; margin: -2px 8px 2px 0; color: var(--on-slab-2); }
+#log li.command { color: var(--on-slab-2); }
+
+/* a schedule card: a tile with the kind's icon, its title and state, and the time left big */
+#log li.schedule { border: 0; border-radius: 16px; background: var(--tile); padding: 10px 12px; box-shadow: inset 0 0 0 0.5px var(--slab-rim);
+  margin: 4px 0; }
+li.schedule .sched-head { gap: 10px; }
+li.schedule .sched-icon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--tile-on);
+  color: var(--on-slab); }
+li.schedule .sched-icon svg.i { width: 16px; height: 16px; }
+li.schedule.rang .sched-icon, li.schedule.ran .sched-icon { color: var(--ok); }
+li.schedule.missed .sched-icon, li.schedule.refused .sched-icon { color: var(--bad); }
+li.schedule .sched-state { border: 0; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; padding: 2px 8px;
+  background: color-mix(in srgb, var(--teal) 14%, transparent); color: var(--teal); }
+li.schedule .sched-state:is(.rang, .ran) { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+li.schedule .sched-state:is(.missed, .refused) { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+li.schedule .sched-state.cancelled { color: var(--ink-2); background: var(--tile-on); }
+li.schedule .sched-meta, li.schedule .sched-prompt { margin-left: 40px; font-size: 12.5px; color: var(--on-slab-2); }
+li.schedule .sched-row { margin: 4px 0 0 40px; justify-content: flex-start; }
+li.schedule .sched-left { font: 600 34px/1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+/* the HUD is that card's notice: its title and state are in the well, the rest straight on the glass */
+#log li.schedule.solo { background: none; box-shadow: none; padding: 2px 6px; margin: 0; }
+li.schedule.solo .sched-head { display: none; }
+li.schedule.solo :is(.sched-meta, .sched-prompt, .sched-row) { margin-left: 0; }
+li.schedule.solo .sched-row { margin-top: 4px; }
+
+/* a worker's report: a step with the worker's tile, its title and how it went */
+li.step.report .l b { color: var(--on-slab); font-weight: 600; }
+
+/* the sub-agents and workers: tiles side by side */
+#tiles { flex: none; list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+#tiles:empty { display: none; }
+#log:empty + #tiles { margin-top: 2px; }
+#tiles li.subagent { padding: 10px 12px; border: 0; border-radius: 16px; background: var(--tile); font-size: 12px; min-width: 0;
+  box-shadow: inset 0 0 0 0.5px var(--slab-rim); }
+#tiles li.subagent.worker { background: transparent; border: 1px dashed var(--slab-rim); box-shadow: none; }
+#tiles li.subagent.finished { opacity: 0.7; }
+#tiles li.subagent .top { gap: 7px; color: var(--on-slab); white-space: nowrap; }
+#tiles li.subagent .title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#tiles li.subagent .dot { width: 7px; height: 7px; }
+#tiles li.subagent .tag { border: 0; padding: 0; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; font-size: 9.5px; }
+#tiles li.subagent .meta { color: var(--on-slab-2); margin-top: 2px; font-size: 11.5px; }
+#tiles li.subagent .doing { margin-top: 6px; font: 11px/1.35 var(--mono); color: var(--on-slab-2); -webkit-line-clamp: 2;
+  display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+#tiles li.subagent .doing:empty { display: none; }

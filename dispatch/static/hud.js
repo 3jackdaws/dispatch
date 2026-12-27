@@ -1,21 +1,38 @@
-// The HUD (/hud, shown by the menu bar app in a click-through panel at the top right of the screen): your prompt to
-// an agent as it's said, then the agent's conversation from there as the Agent tab shows it (chat.conversation's
-// pieces: the same messages, tool calls and Markdown), its running sub-agents and its workers (drawn as the Agent tab
-// draws them, chat.hudEntries), and schedule cards (a timer set, an alarm that rang, a scheduled request that ran). After the earlier prompts and replies when the agent was woken
-// again soon after. It follows the service's events itself (chat.hudUpdate) and tells the panel whether to show and
-// how tall it is. Opened in a browser, it just renders.
+// The HUD (/hud, shown by the menu bar app in a click-through panel at the top right of the screen): a glass slab with
+// your prompt to an agent in its well as it's said, a status row under it, then the agent's conversation from there:
+// its tool calls as steps with icon tiles (a run of them it's moved on from folded into one), its replies (chat.js
+// Markdown), schedule cards (a timer set, an alarm that rang, a scheduled request that ran), and its running sub-agents
+// and its workers as tiles side by side (chat.hudEntries). Above the well, the earlier prompts and replies when the
+// agent was woken again soon after, a line each. It follows the service's events itself (chat.hudUpdate) and tells
+// the panel whether to show, how tall it is and where its Done button goes. Opened in a browser, it just renders.
 'use strict'
 const $ = sel => document.querySelector(sel)
-const STATUS = { listening: 'listening', sending: 'sending…', failed: 'not sent', notice: '' }
 const CONTINUE_MS = 5 * 60 * 1000 // woken again within this long, the HUD carries on its conversation
+const LEVEL_MS = 80 // how often the microphone's level is read while listening
+const DONE_Y = 28 // the Done button's centre below the well's top: on the well's first line (hud.css)
 
 let hud = null, closed = null // closed: {hud, at}, the HUD that went away last
 let settings = { enabled: true, height: 50 } // the service's "hud" settings
+let endpoints = [] // the service's endpoints (settings), for the name of the one the prompt is said in
 const subagents = {} // agent directory -> its sub-agents (the service's subagents events)
 const workers = {} // agent directory -> the dispatch work workers reporting to it (the service's workers events)
 // (the event stream starts with both lists for every agent, so a HUD opened later has them before they change)
 
 const panel = msg => { try { window.webkit.messageHandlers.hud.postMessage(msg) } catch (e) {} }
+const el = (tag, className, ...kids) => {
+  const e = Object.assign(document.createElement(tag), { className })
+  e.append(...kids)
+  return e
+}
+const SVG = 'http://www.w3.org/2000/svg'
+// One of hud.html's symbols
+function icon (name) {
+  const svg = document.createElementNS(SVG, 'svg'), use = document.createElementNS(SVG, 'use')
+  svg.setAttribute('class', 'i')
+  use.setAttribute('href', `#${name}`)
+  svg.append(use)
+  return svg
+}
 
 function setHud (next) {
   if (hud && !next) closed = { hud, at: Date.now() }
@@ -31,21 +48,137 @@ function update (ev) {
 }
 
 // Done (the menu bar app calls this) and the linger timeout (the menu bar app's timer, see menubar.py): the HUD goes
-// away, and the next wake may still continue it. The timer is native: WebKit doesn't run a page's timers for the panel.
+// away, and the next wake may still continue it.
 function dismiss () {
   setHud(null)
   render()
 }
 
-// The newest messages always show: when it's all too tall, the oldest go off the top.
-const toBottom = () => { $('#log').scrollTop = $('#log').scrollHeight }
+// The newest always shows: when it's all too tall, the oldest go off the top.
+const toBottom = () => { $('#body').scrollTop = $('#body').scrollHeight }
 window.addEventListener('resize', toBottom) // (the panel is sized after each render)
 
-// What's being said, as the user's bubble
-function prompt () {
-  const partial = Object.assign(document.createElement('span'), { className: 'partial', textContent: hud.partial })
-  const li = Object.assign(document.createElement('li'), { className: 'user' })
-  li.append(hud.text + (hud.text && hud.partial ? ' ' : ''), partial)
+// -- the voice level: five bars in the status row, moving by themselves until a level comes in
+
+const wave = el('span', 'wave', ...Array.from({ length: 5 }, () => el('i', '')))
+const SHAPE = [0.6, 0.85, 1, 0.8, 0.65] // the bars' heights at full level
+
+function level (v) {
+  wave.classList.add('live')
+  ;[...wave.children].forEach((bar, i) =>
+    bar.style.setProperty('--h', `${Math.round(3 + 14 * v * SHAPE[i] * (0.75 + Math.random() * 0.5))}px`))
+}
+
+// While listening: the level of the endpoint it's said in, read again and again (and the countdown in the status row)
+let reading = false
+async function readLevels () {
+  if (reading) return
+  reading = true
+  while (hud && hud.state === 'listening') {
+    if (hud.endpoint) {
+      try {
+        const r = await fetch(`/v1/audio/level?endpoint=${encodeURIComponent(hud.endpoint)}`)
+        if (r.ok && hud && hud.state === 'listening') level(window.chat.meterLevel((await r.json()).rms))
+      } catch (e) {}
+    }
+    if (hud && hud.sendAt != null) { status(); drain() }
+    await new Promise(resolve => setTimeout(resolve, LEVEL_MS))
+  }
+  reading = false
+  wave.classList.remove('live')
+}
+
+// -- the well and the status row
+
+const endpointName = id => (endpoints.find(e => e.id === id) || {}).name || ''
+const of = lists => (Object.entries(lists).find(([d]) => window.chat.sameDir(d, hud.dir)) || [])[1] || []
+const STATE = { refused: 'not run' } // a card's state as its pill says it, if not its event
+
+// The well's icon and the status row, from chat.hudBar (again each second: the time it's been working)
+function status () {
+  const workerCount = window.chat.hudEntries(hud, [], of(workers)).length
+  const b = window.chat.hudBar(hud, { place: endpointName(hud.endpoint), workers: workerCount })
+  const glyph = $('#glyph')
+  if (glyph.dataset.icon !== b.icon) { glyph.dataset.icon = b.icon; glyph.replaceChildren(icon(b.icon)) }
+  glyph.className = b.tone
+  const bar = $('#bar')
+  if (b.lead == null) return bar.replaceChildren()
+  const live = { wave, spin: el('span', 'spin'), ok: el('span', 'check', '✓') }[b.live]
+  const parts = b.parts.flatMap(p => [el('span', 'sep'), el('span', 'part', p)])
+  bar.replaceChildren(...(live ? [live] : []), el('b', '', b.lead), ...parts)
+}
+
+// What's said in the well: big with a caret while it's being said; a notice's title
+function words () {
+  const w = $('#words'), cards = hud.cards || []
+  if (hud.state === 'listening') {
+    w.replaceChildren(hud.text + (hud.text && hud.partial ? ' ' : ''), el('span', 'partial', hud.partial), el('span', 'caret'))
+  } else if (hud.state === 'notice') {
+    const e = cards.length === 1 ? cards[0].entry || {} : null
+    w.textContent = e ? e.label || (e.kind === 'action' ? e.prompt : null) || { timer: 'Timer', alarm: 'Alarm' }[e.kind] || 'Schedule'
+      : `${hud.where} · ${cards.length} notices`
+  } else {
+    w.textContent = hud.text
+  }
+}
+
+// At the well's end: auto-submit's countdown ring (drained as the level is read), or a notice's state
+function trail (counting) {
+  const t = $('#trail'), cards = hud.cards || []
+  if (counting) {
+    if (!t.querySelector('.ring')) t.replaceChildren(el('span', 'ring'))
+    return drain()
+  }
+  if (hud.state === 'notice' && cards.length === 1) {
+    const ev = cards[0], tone = window.chat.cardTone(ev)
+    return t.replaceChildren(el('span', `pill ${tone}`, STATE[ev.event] || ev.event))
+  }
+  t.replaceChildren()
+}
+
+// The ring's share of the countdown still to go
+function drain () {
+  const ring = $('#trail .ring')
+  if (!ring || !hud || hud.sendAt == null || !hud.sendIn) return
+  ring.style.setProperty('--p', Math.min(1, Math.max(0, (hud.sendAt - Date.now()) / (hud.sendIn * 1000))).toFixed(3))
+}
+
+// The earlier prompts and replies, a line each
+function earlier () {
+  $('#earlier').replaceChildren(...window.chat.hudEarlier(hud.earlier, hud.where)
+    .map(x => el('li', '', el('b', '', x.who), ` · ${x.text}`)))
+}
+
+// -- the conversation under it
+
+// A step: an icon tile, what it says, and how it went ("✓", "✕", or a spinner for the one the agent is on)
+function step (name, label, mark = '✓', className = '') {
+  const s = el('span', 's' + (mark === '✓' ? ' ok' : mark === '✕' ? ' bad' : ''), mark)
+  return el('li', `step ${className}`.trim(), el('span', 't', icon(name)), el('span', 'l', ...label), s)
+}
+
+// A tool call: its name, then what it was called on in mono ("Read dispatch/static/hud.css")
+function toolStep (m) {
+  const text = String(m.text || ''), cut = text.indexOf(' ')
+  const name = (cut < 0 ? text : text.slice(0, cut)).split('__').pop() // an MCP tool's own name
+  const li = step(window.chat.toolIcon(text), [name, ...(cut < 0 ? [] : [' ', el('code', '', text.slice(cut + 1))])],
+    m.error ? '✕' : '✓', 'tool')
+  li.title = m.time ? new Date(m.time).toLocaleString() : ''
+  return li
+}
+
+const foldStep = run => step('steps', [`${run.length} steps`, ' · ', el('code', '', run[run.length - 1].text)], '✓', 'fold')
+
+// A worker's report to the agent: the worker's tile, its title, how it went and the start of what it said
+const reportStep = r => step('worker', [el('b', '', r.title || r.id), ` ${r.status} · `, r.result.replace(/\s+/g, ' ')],
+  r.failed ? '✕' : '✓', 'report')
+
+// A schedule card with its kind's icon; solo: the HUD is that card's notice, its title and state in the well
+function card (ev, solo) {
+  const li = window.chat.scheduleCard(ev)
+  const i = li.querySelector('.sched-icon')
+  if (i) i.replaceChildren(icon(window.chat.cardIcon(ev)))
+  if (solo) li.classList.add('solo')
   return li
 }
 
@@ -57,38 +190,58 @@ function render (listsOnly = false) {
   if (!hud || !settings.enabled) return panel({ show: false })
   const chat = window.chat
   const thinking = chat.hudThinking(hud)
-  document.body.className = hud.state
+  const counting = hud.state === 'listening' && hud.sendAt != null
+  document.body.className = [hud.state, thinking && 'thinking', counting && 'counting'].filter(Boolean).join(' ')
   document.body.style.maxHeight = `${Math.round(window.screen.availHeight * settings.height / 100)}px`
-  $('#icon').textContent = hud.state === 'failed' ? '✕' : '' // listening: a red recording light (hud.css)
-  $('#title').textContent = hud.where
-  const counting = hud.state === 'listening' && hud.sendIn != null
-  $('#status').textContent = counting ? 'sending…' : hud.state in STATUS ? STATUS[hud.state] : thinking ? 'working…' : 'done'
-  const bar = $('#countdown') // drains until auto-submit sends; restarts only for a new countdown
-  if (counting && !bar.classList.contains('on')) bar.style.setProperty('--secs', `${hud.sendIn}s`)
-  bar.classList.toggle('on', counting)
-  // earlier prompts and replies, this prompt, the replies since, and the schedule cards among them by time
-  const own = { role: 'prompt', time: hud.at }
-  const items = chat.merge([...hud.earlier, own, ...hud.replies], hud.cards || [])
-    .map(x => x === own ? (hud.text || hud.partial ? prompt() : null) : x.card ? chat.scheduleCard(x.card) : chat.message(x))
-    .filter(Boolean)
-  const of = lists => (Object.entries(lists).find(([d]) => chat.sameDir(d, hud.dir)) || [])[1] || []
-  items.push(...chat.entryItems(chat.hudEntries(hud, of(subagents), of(workers)))) // no clicks on the HUD
-  if (thinking) items.push(chat.thinking())
-  if (hud.state === 'failed') items.push(Object.assign(document.createElement('li'), { className: 'error', textContent: hud.message }))
+  earlier()
+  words()
+  trail(counting)
+  status()
+  if (hud.state === 'listening') readLevels()
+  // the replies since the prompt and the schedule cards among them by time, the tool calls as steps
+  const cards = hud.cards || []
+  const solo = hud.state === 'notice' && cards.length === 1
+  const xs = chat.hudSteps(chat.merge(chat.withFrom(hud.replies), cards))
+  const items = []
+  for (const x of xs) {
+    if (x.card) { items.push(card(x.card, solo)); continue }
+    if (x.fold) { items.push(foldStep(x.fold)); continue }
+    if (x.role === 'tool') { items.push(toolStep(x)); continue }
+    const r = x.role === 'user' && chat.workerReport(x.text)
+    if (r) { items.push(reportStep(r)); continue }
+    items.push(chat.message(x))
+    const caption = x.role === 'user' && chat.fromCaption(x.from)
+    if (caption) items.push(el('li', 'from', caption))
+  }
+  // the agent at it: the tool call it's in is the step now, else a step saying it's thinking
+  const last = xs[xs.length - 1], current = items[items.length - 1]
+  if (thinking && last && last.role === 'tool' && current) {
+    current.classList.add('now')
+    current.querySelector('.s').replaceChildren(el('span', 'spin'))
+    current.querySelector('.s').className = 's'
+  } else if (thinking && hud.state === 'sent') {
+    items.push(step('dots', ['Thinking…'], '', 'now waiting'))
+    items[items.length - 1].querySelector('.s').append(el('span', 'spin'))
+  }
   $('#log').replaceChildren(...items)
+  $('#tiles').replaceChildren(...chat.entryItems(chat.hudEntries(hud, of(subagents), of(workers)))) // no clicks on the HUD
   toBottom()
   if (!listsOnly || !lingered) lingered = { ms: chat.hudLinger(hud), at: Date.now() }
   const linger = lingered.ms == null ? null : Math.max(1, lingered.ms - (Date.now() - lingered.at))
-  panel({ show: true, height: Math.ceil(document.body.getBoundingClientRect().height), linger })
+  const done = Math.round($('#well').getBoundingClientRect().top + DONE_Y)
+  panel({ show: true, height: Math.ceil(document.body.getBoundingClientRect().height), linger, done })
 }
 
-setInterval(() => window.chat.tick($('#log')), 1000) // the cards' countdowns, where the page's timers run
+setInterval(() => { // the cards' countdowns and the time the agent's been working, where the page's timers run
+  window.chat.tick($('#log'))
+  if (hud) status()
+}, 1000)
 
 const es = new EventSource('/v1/events')
 es.onmessage = m => {
   let ev
   try { ev = JSON.parse(m.data) } catch (e) { return }
-  if (ev.event === 'settings') { settings = ev.config.hud; return render() }
+  if (ev.event === 'settings') { settings = ev.config.hud; endpoints = ev.config.endpoints || []; return render() }
   if (ev.channel === 'schedule') return update(ev)
   if (ev.channel !== 'voice') return
   if (ev.event === 'subagents' || ev.event === 'workers') {

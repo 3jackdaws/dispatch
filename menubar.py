@@ -22,7 +22,7 @@ import urllib.request
 import objc
 import rumps
 from AppKit import (NSBackingStoreBuffered, NSBezelStyleRounded, NSButton, NSColor, NSControlSizeSmall, NSEvent,
-                    NSMakeRect, NSPanel, NSPointInRect, NSScreen, NSScreenSaverWindowLevel, NSViewHeightSizable,
+                    NSMakePoint, NSMakeRect, NSPanel, NSPointInRect, NSScreen, NSScreenSaverWindowLevel, NSViewHeightSizable,
                     NSViewMinXMargin, NSViewMinYMargin, NSViewWidthSizable, NSVisualEffectView,
                     NSWindowCollectionBehaviorCanJoinAllSpaces, NSWindowCollectionBehaviorFullScreenAuxiliary,
                     NSWindowCollectionBehaviorStationary, NSWindowStyleMaskBorderless,
@@ -47,12 +47,15 @@ DOWN_AFTER = 3  # failed polls in a row before the service counts as down
 LINGER_TICK = 0.25  # seconds between checks of the HUD's linger time (see Hud.linger)
 HUD_WIDTH = 560
 HUD_MARGIN = 12
-HUD_DONE_W, HUD_DONE_H = 52, 20  # the Done button, at the right of the page's head row (hud.css leaves it room)
+HUD_RADIUS = 30  # the panel's corners: the page's slab (hud.css)
+HUD_DONE_W, HUD_DONE_H = 52, 20  # the Done button, at the top right of the page's well (hud.css leaves it room)
+HUD_DONE_RIGHT = 24  # its right edge in from the panel's: the slab's padding and the well's
+HUD_DONE_Y = 36  # its centre below the panel's top until the page says where the well's first line is
 NSVisualEffectMaterialHUDWindow, NSVisualEffectStateActive = 13, 1
 
 
 class HudMessages(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandler")]):
-    """Receives the HUD page's window.webkit.messageHandlers.hud.postMessage({show, height})."""
+    """Receives the HUD page's window.webkit.messageHandlers.hud.postMessage({show, height, linger, done})."""
 
     def initWithHud_(self, hud):
         self = objc.super(HudMessages, self).init()
@@ -61,7 +64,7 @@ class HudMessages(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandle
 
     def userContentController_didReceiveScriptMessage_(self, controller, message):
         body = message.body()
-        self.hud.message(bool(body.get("show")), int(body.get("height") or 0), body.get("linger"))
+        self.hud.message(bool(body.get("show")), int(body.get("height") or 0), body.get("linger"), body.get("done"))
 
 
 class HudDone(NSObject):
@@ -99,7 +102,7 @@ class Hud:
         effect.setState_(NSVisualEffectStateActive)
         effect.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
         effect.setWantsLayer_(True)
-        effect.layer().setCornerRadius_(12)
+        effect.layer().setCornerRadius_(HUD_RADIUS)
         effect.layer().setMasksToBounds_(True)
         self.handler = HudMessages.alloc().initWithHud_(self)
         controller = WKUserContentController.alloc().init()
@@ -115,8 +118,9 @@ class Hud:
         self.web.setValue_forKey_(False, "drawsBackground")
         self.web.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
         effect.addSubview_(self.web)
-        # Top right of the head row: 14 px in from the right, centred 19 px down (the page's padding and line height).
-        self.done = NSButton.alloc().initWithFrame_(NSMakeRect(HUD_WIDTH - 14 - HUD_DONE_W, 100 - 29, HUD_DONE_W, HUD_DONE_H))
+        # Top right of the page's well, centred on its first line: placed again as the page says (message).
+        self.done = NSButton.alloc().initWithFrame_(NSMakeRect(HUD_WIDTH - HUD_DONE_RIGHT - HUD_DONE_W,
+                                                               100 - HUD_DONE_Y - HUD_DONE_H / 2, HUD_DONE_W, HUD_DONE_H))
         self.done.setTitle_("Done")
         self.done.setBezelStyle_(NSBezelStyleRounded)
         self.done.setControlSize_(NSControlSizeSmall)
@@ -184,7 +188,7 @@ class Hud:
         self.loaded = False
         self.hide()
 
-    def message(self, show, height, linger=None):
+    def message(self, show, height, linger=None, done=None):
         if not self.loaded or show != self.panel.isVisible():
             log.info("HUD: page says show=%s height=%d", show, height)
         self.loaded = True
@@ -204,6 +208,9 @@ class Hud:
         height = max(40, min(height, area.size.height - 2 * HUD_MARGIN))
         x = area.origin.x + area.size.width - HUD_WIDTH - HUD_MARGIN
         self.panel.setFrame_display_(NSMakeRect(x, top - height, HUD_WIDTH, height), True)
+        # Done on the well's first line: done is its centre below the page's top (the well moves down under earlier lines)
+        centre = HUD_DONE_Y if done is None else float(done)
+        self.done.setFrameOrigin_(NSMakePoint(HUD_WIDTH - HUD_DONE_RIGHT - HUD_DONE_W, height - centre - HUD_DONE_H / 2))
         self.panel.orderFrontRegardless()
         self.tracker.start()
         log.info("HUD: shown at %s, visible=%s", self.panel.frame(), self.panel.isVisible())

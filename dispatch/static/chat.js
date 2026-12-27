@@ -62,9 +62,12 @@
       .filter(Boolean).join(' · ')
   }
 
-  // The HUD for dictating to an agent: null (hidden) or {state, where, dir, text, partial, replies, earlier, cards,
-  // picked, busy, session, message}. session: the agent's Claude Code session its replies are from.
-  // state: "listening" (text: what's said so far, partial: the phrase being spoken), "sending" (submitted, the
+  // The HUD for dictating to an agent: null (hidden) or {state, where, dir, endpoint, text, partial, sendAt, from,
+  // replies, earlier, cards, picked, busy, session, message}. session: the agent's Claude Code session its replies are
+  // from; endpoint: the id of the endpoint (room) it's said in, whose voice level the HUD shows; from: where the
+  // agent's transcript says the prompt came from (promptFrom).
+  // state: "listening" (text: what's said so far, partial: the phrase being spoken, sendAt: when auto-submit sends it,
+  // epoch ms, or null), "sending" (submitted, the
   // agent not reached yet), "sent" (replies: the agent's messages since), "failed" (message: why), "notice" (only
   // schedule cards, e.g. a timer that rang). picked: the agent's transcript has had a prompt since it was sent; busy:
   // whether Claude was still in its turn at the last transcript event. cards: schedule events (scheduleCard).
@@ -72,7 +75,7 @@
   // channel's) gives the next one.
   // closed: the HUD that went away a moment ago (hud.js), if any. Woken again for the same agent while it's up or
   // within that moment, the new prompt goes on the end of its conversation (earlier) instead of starting over.
-  function hudUpdate (hud, ev, closed = null) {
+  function hudUpdate (hud, ev, closed = null, now = Date.now()) {
     const state = hud && hud.state
     if (ev.channel === 'schedule') return hudSchedule(hud, ev)
     switch (ev.event) {
@@ -87,14 +90,14 @@
               : [...before.earlier, ...(before.text ? [{ role: 'user', text: before.text, time: before.at }] : []),
                   ...before.replies]
           const cards = same && before.state !== 'listening' ? before.cards || [] : []
-          return { state: 'listening', where, dir: ev.agent, text: '', partial: '', replies: [], earlier, cards,
-            session: same ? before.session : null, at: new Date().toISOString() }
+          return { state: 'listening', where, dir: ev.agent, endpoint: ev.endpoint || null, text: '', partial: '', replies: [],
+            earlier, cards, session: same ? before.session : null, at: new Date(now).toISOString() }
         }
         return state === 'listening' ? null : hud // stopped without sending, or now typing into an app
       case 'transcript':
         return state === 'listening' ? { ...hud, text: ev.text, partial: ev.partial } : hud
       case 'auto-submit': // in: seconds until it's sent by itself, or null: talking stopped that
-        return state === 'listening' ? { ...hud, sendIn: ev.in } : hud
+        return state === 'listening' ? { ...hud, sendIn: ev.in, sendAt: ev.in == null ? null : now + ev.in * 1000 } : hud
       case 'submitted':
         return state === 'listening' ? { ...hud, state: 'sending', text: ev.text, partial: '' } : hud
       case 'agent':
@@ -108,15 +111,22 @@
         const since = Date.parse(hud.at) - 2000
         const messages = ev.reset ? ev.messages.filter(m => !m.time || !(Date.parse(m.time) < since)) : ev.messages
         let own = !hud.picked && hud.text.trim() // the HUD's prompt, as the transcript has it (older ones with tags)
+        let from = hud.from || null, mine = false // mine: the last message was the HUD's prompt
         const replies = messages.filter(m => {
-          if (m.role === 'context') return false // the prompt's hook context: what the Agent tab captions it with
+          if (m.role === 'context') { // the prompt's hook context: what the Agent tab captions it with
+            if (mine) from = promptFrom(m.text) || from
+            mine = false
+            return false
+          }
+          mine = false
           if (m.role !== 'user' || !own || !promptTags(m.text.trim()).text.trim().endsWith(own)) return true
           own = null
+          mine = true
           return false
         })
         const picked = !!(hud.picked || own === null || messages.some(m => m.role === 'user'))
         return { ...hud, replies: [...hud.replies, ...replies], picked, busy: ev.busy == null ? hud.busy : ev.busy,
-          session: ev.session || hud.session }
+          session: ev.session || hud.session, from }
       }
       case 'voice-error':
         return state === 'sending' ? { ...hud, state: 'failed', message: ev.message } : hud
@@ -169,6 +179,78 @@
     const last = [...hud.replies].reverse().find(m => m.role === 'assistant')
     return Math.max(card, Math.min(30000, 4000 + 40 * (last ? last.text.length : 0)))
   }
+
+  // -- how the HUD draws it (hud.js): a well with the prompt in it, a status row under it, the steps as icon tiles
+
+  // The well's icon and tone and the status row under it: {icon, tone ("ok", "bad" or ""), live ("wave": the voice
+  // level, "spin": working, "ok": a check, "" none), lead (in bold), parts (after it)}. lead null: no status row (a
+  // notice, whose cards say it). opts: now (epoch ms), place (the endpoint's name), workers (how many it shows).
+  function hudBar (hud, opts = {}) {
+    const now = opts.now == null ? Date.now() : opts.now, at = Date.parse(hud.at)
+    const bar = (icon, lead, parts = [], more = {}) => ({ icon, tone: '', live: '', lead, parts: parts.filter(Boolean), ...more })
+    if (hud.state === 'listening') {
+      if (hud.sendAt == null) return bar('mic', 'Listening', [`to ${hud.where}`, opts.place && `${opts.place} mic`], { live: 'wave' })
+      return bar('mic', `Sending in ${(Math.max(0, hud.sendAt - now) / 1000).toFixed(1)}s`, [`to ${hud.where}`, 'keep talking to add more'])
+    }
+    if (hud.state === 'sending') return bar('go', 'Sending', [`to ${hud.where}`, opts.place], { live: 'spin' })
+    if (hud.state === 'failed') return bar('x', 'Not sent', [hud.message], { tone: 'bad' })
+    if (hud.state === 'notice') {
+      const cards = hud.cards || [], card = cards[cards.length - 1] || {}
+      return bar(cardIcon(card), null, [], { tone: cardTone(card) })
+    }
+    const caption = fromCaption(hud.from) || opts.place
+    if (hudThinking(hud)) {
+      return bar('go', `${hud.where} is working`, [caption, isNaN(at) ? null : left(Math.max(0, now - at) / 1000)], { live: 'spin' })
+    }
+    const n = hud.replies.filter(m => m.role === 'tool').length, w = opts.workers || 0
+    const counts = [n ? `${n} step${n === 1 ? '' : 's'}` : null, w ? `${w} worker${w === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ')
+    const last = hud.replies[hud.replies.length - 1], end = last && last.time ? Date.parse(last.time) : NaN
+    return bar('go', 'Done', [caption, counts, isNaN(end) || isNaN(at) || end < at ? null : elapsed(end - at)], { tone: 'ok', live: 'ok' })
+  }
+
+  // A schedule card's icon (hud.html's symbols) and tone ("ok": it rang or ran, "bad": missed or not run, "off":
+  // cancelled, "": set)
+  const cardIcon = ev => ({ action: 'repeat', alarm: 'alarm' }[(ev.entry || {}).kind] || 'timer')
+  const cardTone = ev => ({ rang: 'ok', ran: 'ok', missed: 'bad', refused: 'bad', cancelled: 'off' }[ev.event] || '')
+
+  // A tool call's icon by the tool's name (its message's first word)
+  const TOOL_ICONS = [[/^(Read|NotebookRead)$/, 'doc'], [/^(Grep|Glob|LS|ToolSearch)$/, 'find'],
+    [/^(Edit|MultiEdit|Write|NotebookEdit)$/, 'pen'], [/^(Bash|BashOutput|KillShell|Monitor)$/, 'term'],
+    [/^(WebSearch|WebFetch)$/, 'globe'], [/^(Task|Agent|SendMessage)$/, 'agent'], [/^(TodoWrite|TaskCreate|TaskUpdate)$/, 'list']]
+  const toolIcon = text => {
+    const name = String(text || '').split(/\s/)[0]
+    return (TOOL_ICONS.find(([re]) => re.test(name)) || [null, 'tool'])[1]
+  }
+
+  // The HUD's messages (merged with cards) with the tool calls as steps: a run of them that the agent has moved on
+  // from (a reply or a prompt after it) folds into one {fold: [the calls]}; the run it's still in stays, one per call.
+  function hudSteps (xs) {
+    const out = []
+    for (let i = 0; i < xs.length; i++) {
+      if (xs[i].role !== 'tool') { out.push(xs[i]); continue }
+      const run = [xs[i]]
+      while (i + 1 < xs.length && xs[i + 1].role === 'tool') run.push(xs[++i])
+      const after = xs.slice(i + 1).find(x => !x.card)
+      if (after && run.length > 1) out.push({ fold: run })
+      else out.push(...run)
+    }
+    return out
+  }
+
+  // The earlier prompts and replies as the one-liners above the well, the last n: [{who, text}] (a worker's report as
+  // "worker"; tool calls left out)
+  function hudEarlier (earlier, where, n = 4) {
+    const plain = s => String(s || '').replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim()
+    return earlier.map(m => {
+      if (m.role === 'assistant') return { who: where, text: plain(m.text) }
+      if (m.role !== 'user') return null
+      const r = workerReport(m.text)
+      return r ? { who: 'worker', text: `${r.title || r.id} ${r.status}` } : { who: 'You', text: plain(promptTags(m.text).text) }
+    }).filter(x => x && x.text).slice(-n)
+  }
+
+  // A microphone's level (rms, 0 to 1) as the HUD shows it, 0 to 1: -52 dB (a quiet room) to -16 dB (speaking up)
+  const meterLevel = rms => rms > 0 ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 52) / 36)) : 0
 
   // Markdown (what Claude writes) -> a tree of [tag, props, ...children] and strings, for the Agent panel and the HUD.
   // Never HTML: the text stays text. Covers what Claude uses: headings, paragraphs, lists (nested), code
@@ -554,6 +636,6 @@
     markdown, hudUpdate, hudThinking, hudLinger, item, toolCall, toolRun, withOutputs, drawnKey, workerReport, reportCard, message, thinking, merge, conversation,
     promptFrom, promptTags, withFrom, fromCaption,
     scheduleCard, tick, subagentFacts, workerFacts, agentEntries, hudEntries, entryItems,
-    elapsed, sameDir, left
+    elapsed, sameDir, left, hudBar, cardIcon, cardTone, toolIcon, hudSteps, hudEarlier, meterLevel
   })
 })(typeof module !== 'undefined' ? module.exports : (window.chat = {}))

@@ -363,5 +363,108 @@ class AgentListTest(unittest.TestCase):
         self.assertEqual(e["panel"], ["subagent:s1", "subagent:s2", "worker:run", "worker:new", "worker:old"])
 
 
+# How the HUD draws its state (hud.js): the well's icon and the status row in each state, the tool calls as steps,
+# the earlier exchange above the well, and the voice level
+LOOK = r"""
+const chat = require(process.argv[1])
+const at = Date.parse('2026-12-24T10:00:00Z'), iso = s => new Date(at + s * 1000).toISOString()
+let hud = null
+for (const ev of [{ event: 'voice', state: 'listening', agent: '~/notes', endpoint: 'ep1' },
+  { event: 'transcript', text: 'what', partial: 'time' }]) hud = chat.hudUpdate(hud, ev, null, at)
+const counting = chat.hudUpdate(hud, { event: 'auto-submit', in: 2 }, null, at)
+const stopped = chat.hudUpdate(counting, { event: 'auto-submit', in: null }, null, at)
+const sent = { ...hud, state: 'sent', text: 'what time', partial: '', replies: [], picked: true, busy: true }
+const heard = chat.hudUpdate({ ...sent, picked: false }, { event: 'agent-transcript', directory: '/Users/me/notes', busy: true,
+  messages: [{ role: 'user', text: 'what time', time: iso(1) },
+    { role: 'context', text: 'Dispatch: from Office · heard 4c26f5 · 96% agree', time: iso(1) },
+    { role: 'context', text: 'Dispatch: from Kitchen', time: iso(2) }] }, null, at)
+const tool = (text, s) => ({ role: 'tool', text, time: iso(s) })
+const reply = { role: 'assistant', text: 'Ten.', time: iso(48) }
+const card = (event, entry) => ({ event, at: at / 1000 + 300, entry })
+const bar = (h, opts = {}) => { const b = chat.hudBar(h, { now: at + 31000, place: 'Office', ...opts }); return [b.icon, b.tone, b.live, b.lead, ...b.parts] }
+const steps = xs => chat.hudSteps(xs).map(x => x.fold ? 'fold:' + x.fold.length : x.card ? 'card' : x.role)
+console.log(JSON.stringify({
+  endpoint: hud.endpoint,
+  sendAt: [counting.sendAt - at, stopped.sendAt],
+  from: heard.from, replies: heard.replies.length,
+  bar: {
+    listening: bar(hud), counting: bar(counting), stopped: bar(stopped), nowhere: bar(hud, { place: '' }),
+    sending: bar({ ...hud, state: 'sending' }),
+    working: bar({ ...sent, replies: [tool('Bash ls', 1)] }),
+    heard: bar({ ...heard, replies: [tool('Bash ls', 1)] }),
+    done: bar({ ...sent, busy: false, replies: [tool('Bash ls', 1), tool('Read a', 2), reply] }, { workers: 1 }),
+    failed: bar({ ...hud, state: 'failed', message: 'no' }),
+    notice: bar({ state: 'notice', where: 'Schedule', replies: [], cards: [card('missed', { kind: 'alarm' })] })
+  },
+  cards: ['rang', 'ran', 'missed', 'refused', 'cancelled', 'set'].map(e => chat.cardTone({ event: e })),
+  icons: [{ kind: 'timer' }, { kind: 'alarm' }, { kind: 'action' }, {}].map(entry => chat.cardIcon({ entry })),
+  tools: ['Read a', 'Grep x', 'Edit a', 'Bash ls', 'WebSearch q', 'Task go', 'mcp__schedule__timer_set 8m', 'Bash'].map(chat.toolIcon),
+  steps: {
+    answered: steps([{ role: 'user' }, tool('a', 1), tool('b', 2), tool('c', 3), reply]),
+    running: steps([{ role: 'user' }, tool('a', 1), tool('b', 2)]),
+    one: steps([tool('a', 1), reply]),
+    card: steps([tool('a', 1), tool('b', 2), { card: {} }])
+  },
+  earlier: chat.hudEarlier([{ role: 'user', text: '[from Office] what **time**' }, tool('Bash ls', 1), reply,
+    { role: 'user', text: '[worker w1 "Count" done] 3 (Task: x Full result: y)' }, { role: 'command', text: '/clear' }], 'notes'),
+  last: chat.hudEarlier([1, 2, 3, 4, 5, 6].map(n => ({ role: 'user', text: String(n) })), 'notes').map(x => x.text),
+  levels: [0, 0.0025, 0.01, 0.0158, 0.158, 1].map(r => Math.round(chat.meterLevel(r) * 100) / 100)
+}))
+"""
+
+
+@unittest.skipUnless(NODE, "node isn't installed")
+class HudLookTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        out = subprocess.run([NODE, "-e", LOOK, CHAT], capture_output=True, text=True, check=True).stdout
+        cls.got = json.loads(out)
+
+    def test_the_hud_keeps_the_endpoint_and_when_it_sends(self):
+        self.assertEqual(self.got["endpoint"], "ep1")
+        self.assertEqual(self.got["sendAt"], [2000, None])
+
+    def test_where_the_prompt_came_from_is_its_own_context_line(self):
+        # the context right after the HUD's prompt, not a later one; neither is a reply
+        self.assertEqual(self.got["from"], {"endpoint": "Office", "agree": 96, "spoken": True})
+        self.assertEqual(self.got["replies"], 0)
+
+    def test_the_status_row_in_each_state(self):
+        b = self.got["bar"]
+        self.assertEqual(b["listening"], ["mic", "", "wave", "Listening", "to notes", "Office mic"])
+        self.assertEqual(b["nowhere"], ["mic", "", "wave", "Listening", "to notes"])
+        # the countdown at 31 s: long gone, so it says 0
+        self.assertEqual(b["counting"], ["mic", "", "", "Sending in 0.0s", "to notes", "keep talking to add more"])
+        self.assertEqual(b["stopped"], b["listening"])
+        self.assertEqual(b["sending"], ["go", "", "spin", "Sending", "to notes", "Office"])
+        self.assertEqual(b["working"], ["go", "", "spin", "notes is working", "Office", "0:31"])
+        self.assertEqual(b["heard"], ["go", "", "spin", "notes is working", "Office · 96% agree", "0:31"])
+        self.assertEqual(b["done"], ["go", "ok", "ok", "Done", "Office", "2 steps · 1 worker", "48s"])
+        self.assertEqual(b["failed"], ["x", "bad", "", "Not sent", "no"])
+        self.assertEqual(b["notice"], ["alarm", "bad", "", None])  # no row: its cards say it
+
+    def test_a_cards_icon_and_tone(self):
+        self.assertEqual(self.got["cards"], ["ok", "ok", "bad", "bad", "off", ""])
+        self.assertEqual(self.got["icons"], ["timer", "alarm", "repeat", "timer"])
+
+    def test_a_tool_calls_icon(self):
+        self.assertEqual(self.got["tools"], ["doc", "find", "pen", "term", "globe", "agent", "tool", "term"])
+
+    def test_tool_calls_the_agent_moved_on_from_fold(self):
+        s = self.got["steps"]
+        self.assertEqual(s["answered"], ["user", "fold:3", "assistant"])
+        self.assertEqual(s["running"], ["user", "tool", "tool"])
+        self.assertEqual(s["one"], ["tool", "assistant"])
+        self.assertEqual(s["card"], ["tool", "tool", "card"])  # a card isn't the agent moving on
+
+    def test_the_earlier_exchange_a_line_each(self):
+        self.assertEqual(self.got["earlier"], [{"who": "You", "text": "what time"}, {"who": "notes", "text": "Ten."},
+                                               {"who": "worker", "text": "Count done"}])
+        self.assertEqual(self.got["last"], ["3", "4", "5", "6"])
+
+    def test_the_voice_level(self):
+        self.assertEqual(self.got["levels"], [0, 0, 0.33, 0.44, 1, 1])
+
+
 if __name__ == "__main__":
     unittest.main()
