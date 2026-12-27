@@ -111,6 +111,22 @@ def status():
     return out
 
 
+def levels():
+    """(HTTP status, {"levels": {endpoint id: {"rms", "peak", "age"}}}): each microphone's level as Dispatch last heard
+    it, for the Voice page's level bars. Reading it opens no microphone; an age over a second or so means it is closed."""
+    try:
+        status, body = _call("GET", "/v1/audio/levels", timeout=1.0)
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering", "levels": {}}
+    if status != 200:
+        return status, {"error": body.get("error") or f"HTTP {status}", "levels": {}}
+    out = {}
+    for eid, lv in (body.get("levels") or {}).items():
+        if isinstance(lv, dict):
+            out[str(eid)] = {k: lv.get(k) if isinstance(lv.get(k), (int, float)) else None for k in ("rms", "peak", "age")}
+    return 200, {"levels": out}
+
+
 def service_action(action):
     """start, stop or restart the LaunchAgent. Returns {ok, action, output}. Stop unloads it (it stays down until start
     or the next login); start loads it again, or restarts it if it is loaded but not running."""
@@ -373,7 +389,8 @@ def said(since=0):
 
 def transcripts():
     """Dispatch's transcription, as it changes: {"event": "transcript", "text", "partial"}, with what the dictation
-    bubble needs to follow it: {"event": "voice", "state", "agent"} (an agent wake starts it, stopping drops it),
+    bubble needs to follow it: {"event": "voice", "state", "agent", "endpoint"} (an agent wake starts it, stopping drops
+    it; endpoint is the one listening, or ""),
     {"event": "submitted", "text"} and {"event": "error"}. Only those events are passed on from its stream.
     {"event": "offline"} when it doesn't answer or its stream ends, and None for a keepalive."""
     req = urllib.request.Request(VOICE_URL + "/v1/voice/events", headers={"Accept": "text/event-stream"})
@@ -394,7 +411,8 @@ def transcripts():
                 if kind == "transcript":
                     yield {"event": "transcript", "text": str(ev.get("text") or ""), "partial": str(ev.get("partial") or "")}
                 elif kind == "voice":
-                    yield {"event": "voice", "state": str(ev.get("state") or ""), "agent": str(ev.get("agent") or "")}
+                    yield {"event": "voice", "state": str(ev.get("state") or ""), "agent": str(ev.get("agent") or ""),
+                           "endpoint": str(ev.get("endpoint") or "")}
                 elif kind == "submitted":
                     yield {"event": "submitted", "text": str(ev.get("text") or "")}
                 elif kind == "error":

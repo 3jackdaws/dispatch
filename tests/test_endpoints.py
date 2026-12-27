@@ -423,6 +423,13 @@ class EndpointsApi(unittest.TestCase):
         self.assertEqual(self.client.get("/v1/audio/level?endpoint=nobody").status_code, 404)
         self.assertEqual(self.client.get("/v1/audio/level").status_code, 200)
 
+    def test_levels_are_read_without_opening_a_microphone(self):
+        before = time.monotonic()
+        levels = self.client.get("/v1/audio/levels").json()["levels"]
+        self.assertEqual(set(levels), {e["id"] for e in self.svc.config.get()["endpoints"]})
+        self.assertTrue(all(set(lv) == {"rms", "peak", "age"} for lv in levels.values()))
+        self.assertTrue(all(self.svc.audio.mic(eid).level_until < before for eid in levels))
+
     def test_status_carries_the_endpoints(self):
         status = self.client.get("/status").json()
         self.assertEqual(status["endpoints"][0]["name"], "Office")

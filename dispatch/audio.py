@@ -465,6 +465,12 @@ class AudioEngine:
         return {"rms": round(lv["rms"], 4), "peak": round(lv["peak"], 4),
                 "age": round(now - lv["at"], 2) if lv["at"] else None}
 
+    def levels(self):
+        """Each endpoint's microphone level as it last was, {id: {rms, peak, age}}: read only, so no microphone is opened
+        for it (a closed one's age keeps growing)."""
+        now = time.monotonic()
+        return {ep["id"]: self._level(ep["id"], now) for ep in self.config.get()["endpoints"]}
+
     def status(self):
         now = time.monotonic()
         with self.pa:  # the watchdog may be changing these

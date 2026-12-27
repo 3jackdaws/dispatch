@@ -47,6 +47,7 @@
   for (const section of Object.keys(DESK)) SECTION_HOME[section] = `#/${section}`;
 
   let pollTimer = null;
+  let levelTimer = null; // the Voice page's level bars (followLevels)
   let renderId = 0; // guards against an old async render finishing after a newer route
   let passTimer = null; // renews the pass of the HTML note on screen
   let passExpires = 0; // unix seconds
@@ -227,6 +228,8 @@
   function stopPolling() {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = null;
+    clearInterval(levelTimer);
+    levelTimer = null;
     clearTimeout(passTimer);
     passTimer = null;
     passRenew = null;
@@ -977,6 +980,7 @@
   // ---- voice: Dispatch's service, and each audio endpoint's mute and devices -----------------------
 
   const VOICE_POLL_MS = 5000;
+  const LEVEL_MS = 150; // the level bars: how often they follow the microphones
   const SYSTEM_DEFAULT = 'System default';
   const CONTROL_HEADERS = { 'Content-Type': 'application/json', 'X-Notes-Viewer': '1' };
   const DONE = {
@@ -1052,7 +1056,7 @@
       h('div', { class: 'ep-top' },
         h('span', { class: 'tile' }, AV.icon(ico)),
         h('div', { class: 'ep-name' }, h('b', null, ep.name), h('span', null, what)),
-        cls === 'listening' ? wave() : null,
+        cls === 'listening' ? levelWave(ep.id) : null,
         h('span', { class: `pill ${tone}` }, word)),
       h('div', { class: 'ep-fields' },
         ep.kind === 'web'
@@ -1072,6 +1076,9 @@
 
   // the HUD's level bars, moving on their own (the page doesn't follow an endpoint's level)
   const wave = () => h('span', { class: 'wave', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i'), h('i'));
+
+  // a microphone's level (RMS) as 0..1 on a -52..-16 dB scale, as the HUD's meter (dispatch/static/chat.js meterLevel)
+  const meterLevel = (rms) => (rms > 0 ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 52) / 36)) : 0);
 
   // ---- schedule: a row per timer, alarm or scheduled request, counting down here between polls (each row's due time
   // is the moment of the poll plus what the service reported was left, so the phone's own clock doesn't matter) -----
@@ -1163,10 +1170,94 @@
 
   // ---- voice: the service and the endpoints ---------------------------------------------------------------
 
-  function voiceView(data, busy, note, act, change) {
+  // level bars that follow one endpoint's microphone: its last five levels, newest last (renderVoice fills them)
+  const levelWave = (eid) => h('span', { class: 'wave lv', 'data-ep': eid, 'aria-hidden': 'true' },
+    h('i'), h('i'), h('i'), h('i'), h('i'));
+
+  // what is being said, as it is heard: the words in a well, under it whether Dispatch is listening, to which agent and
+  // on which endpoint's microphone, with that microphone's level (the Voice page's top, as the HUD shows it)
+  function liveWell() {
+    const glyph = h('span', { class: 'glyph' }, AV.icon('mic'));
+    const words = h('div', { class: 'words ph' });
+    const bar = h('div', { class: 'cbar' });
+    const el = h('div', { class: 'live', 'aria-live': 'polite' }, h('div', { class: 'cwell' }, glyph, words), bar);
+    let said = null; // {text, partial} while listening
+    let st = { state: '', agent: '', endpoint: '' };
+    let names = {}; // endpoint id -> name
+    let offline = false;
+    const draw = () => {
+      const listening = st.state === 'listening' && !offline;
+      el.classList.toggle('listening', listening);
+      if (listening && said && (said.text || said.partial)) {
+        words.className = 'words';
+        words.replaceChildren(said.text, said.text && said.partial ? ' ' : '', h('span', { class: 'partial' }, said.partial),
+          h('span', { class: 'caret' }));
+      } else {
+        words.className = 'words ph';
+        words.textContent = offline ? 'Dispatch is not answering.' : listening ? 'Listening…'
+          : 'Say a wake word, and the words show here as they are heard.';
+      }
+      const who = st.agent ? st.agent.replace(/\/+$/, '').split('/').pop() : '';
+      const where = names[st.endpoint];
+      const parts = [h('b', null, offline ? 'Offline' : listening ? 'Listening' : st.state === 'off' ? 'Off' : 'Waiting for a wake word')];
+      if (listening && who) parts.push(h('span', { class: 'sep' }), h('span', null, `to ${who}`));
+      if (listening && where) parts.push(h('span', { class: 'sep' }), h('span', null, `${where} mic`));
+      if (listening && st.endpoint) parts.push(levelWave(st.endpoint));
+      bar.replaceChildren(...parts);
+    };
+    draw();
+    return {
+      el,
+      names(eps) { names = Object.fromEntries(eps.map((e) => [e.id, e.name])); draw(); },
+      event(ev) {
+        if (ev.event === 'voice') {
+          offline = false;
+          st = { state: ev.state || '', agent: ev.agent || '', endpoint: ev.endpoint || '' };
+          if (st.state !== 'listening') said = null;
+        } else if (ev.event === 'transcript') {
+          said = { text: ev.text || '', partial: ev.partial || '' };
+        } else if (ev.event === 'submitted' || ev.event === 'error') {
+          said = null;
+        } else if (ev.event === 'offline') {
+          offline = true;
+          said = null;
+        } else return;
+        draw();
+      },
+    };
+  }
+
+  // every level wave on the page, from /api/voice/levels: a level older than a second is a closed microphone, flat
+  function followLevels(id) {
+    const hist = {}; // endpoint id -> its last five levels, 0..1
+    let busy = false;
+    const tick = async () => {
+      const waves = app.querySelectorAll('.wave.lv');
+      if (busy || document.hidden || !waves.length) return;
+      busy = true;
+      try {
+        const data = await (await api('/api/voice/levels', { cache: 'no-store' })).json();
+        if (id !== renderId) return;
+        for (const [eid, lv] of Object.entries(data.levels || {})) {
+          const fresh = lv.age != null && lv.age < 1;
+          const v = fresh ? meterLevel(lv.rms || 0) : 0;
+          hist[eid] = [...(hist[eid] || [0, 0, 0, 0, 0]).slice(1), v];
+        }
+      } catch (_) { /* the bars stay as they are */ }
+      busy = false;
+      for (const w of app.querySelectorAll('.wave.lv')) {
+        const levels = hist[w.dataset.ep] || [0, 0, 0, 0, 0];
+        [...w.children].forEach((bar, i) => { bar.style.height = `${4 + Math.round(levels[i] * 14)}px`; });
+      }
+    };
+    return setInterval(tick, LEVEL_MS);
+  }
+
+  function voiceView(data, busy, note, act, change, live) {
     const on = data.service.answering;
     const devices = data.devices || { inputs: [], outputs: [] };
     return h('div', { class: 'column' },
+      on ? live.el : null,
       serviceCard(data, busy, act),
       note ? h('p', { class: 'note small' }, note) : null,
       h('h2', { class: 'section' }, 'Endpoints'),
@@ -1184,9 +1275,12 @@
     let shown = null; // its JSON, so an unchanged poll doesn't redraw the page
     let note = ''; // what the last action said
     let busy = false; // a service action is in flight
+    const live = liveWell();
 
     const draw = () => {
-      if (last) app.replaceChildren(voiceView(last, busy, note, act, change));
+      if (!last) return;
+      live.names(last.endpoints);
+      app.replaceChildren(voiceView(last, busy, note, act, change, live));
     };
 
     const load = async (force = false) => {
@@ -1233,6 +1327,12 @@
     await load(true);
     stopPolling();
     pollTimer = setInterval(() => load(false), VOICE_POLL_MS);
+    levelTimer = followLevels(id);
+    stopLive();
+    liveSrc = new EventSource('/api/voice/events'); // closed with the page (route, stopLive)
+    liveSrc.onmessage = (m) => {
+      try { live.event(JSON.parse(m.data)); } catch (_) { /* not an event */ }
+    };
   }
 
   // ---- router --------------------------------------------------------------------------------------------

@@ -18,6 +18,7 @@ Routes:
                          sub-agents, and whether it's working (ETag, so polling is cheap). No other session is served.
                          The notes agent's; ?dir= another agent's, from the Mac itself only (403 otherwise)
   /api/voice/status      Dispatch: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
+  /api/voice/levels      each endpoint's microphone level as Dispatch last heard it (opens no microphone)
   /api/voice/events      server-sent events: only Dispatch's transcription (what is being dictated), read-only
   POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.dispatch
   POST /api/voice/endpoints/<id>                 an endpoint's enabled (the mute), input and output, and nothing else
@@ -273,6 +274,9 @@ def make_handler(token: str):
                     return self._agent(head, extra, self._picked_dir(query))
                 if path == "/api/voice/status":
                     return self._json(200, voice_control.status(), head, extra)
+                if path == "/api/voice/levels":
+                    status, result = voice_control.levels()
+                    return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
                 if path == "/api/voice/schedule":
                     status, result = voice_control.schedule()
                     return self._json(status, result, head, extra)

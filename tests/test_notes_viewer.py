@@ -490,6 +490,9 @@ class FakeService(http.server.BaseHTTPRequestHandler):
                                               "voice": {"state": "idle"},
                                               "state": {"input": {"message": "listening on Mic"}}}],
                                "audio": {"devices": {"inputs": ["Mic"], "outputs": ["Speaker"]}}})
+        if self.path == "/v1/audio/levels":
+            return self._send({"levels": {"office": {"rms": 0.02, "peak": 0.1, "age": 0.05, "extra": 1},
+                                          "kitchen": {"rms": "loud", "peak": 0.0, "age": None}}})
         if self.path == "/v1/schedule":
             return self._send({"entries": [{"id": "a1b2c3", "kind": "timer", "label": "tea", "endpoint": "office",
                                             "endpoint_name": "Office", "action": "announce", "target": None,
@@ -779,10 +782,19 @@ class VoiceControl(_Relay):
         # the transcript, the voice state and the submit cross over, with only their own fields; the stream then ends
         # (its end is reported as offline, so the page can say so)
         self.assertEqual(events, [{"event": "transcript", "text": "turn the", "partial": "lights off"},
-                                  {"event": "voice", "state": "listening", "agent": ""},
+                                  {"event": "voice", "state": "listening", "agent": "", "endpoint": ""},
                                   {"event": "submitted", "text": "x"}, {"event": "offline"}])
         self.assertIn(": keepalive", body.decode())
         self.assertEqual(self.raw("/api/voice/events")[0], 401)
+
+    def test_levels_pass_on_only_the_numbers(self):
+        status, body = self.call("/api/voice/levels", method="GET", headers={"Cookie": f"nv_auth={self.token}"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"levels": {"office": {"rms": 0.02, "peak": 0.1, "age": 0.05},
+                                                       "kitchen": {"rms": None, "peak": 0.0, "age": None}}})
+        self.assertEqual(self.call("/api/voice/levels", method="GET")[0], 401)
+        with mock.patch.object(voice_control, "VOICE_URL", "http://127.0.0.1:9"):
+            self.assertEqual(voice_control.levels(), (503, {"error": "Dispatch is not answering", "levels": {}}))
 
     def test_the_stream_says_offline_when_dispatch_is_down(self):
         with mock.patch.object(voice_control, "VOICE_URL", "http://127.0.0.1:9"):

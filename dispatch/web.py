@@ -286,6 +286,10 @@ def create_app(svc):
         lv = svc.audio.mic(ep["id"]).level
         return {"rms": round(lv["rms"], 4), "peak": round(lv["peak"], 4)}
 
+    @app.get("/v1/audio/levels")
+    def levels():
+        return {"levels": svc.audio.levels()}  # the Voice page's level bars: never opens a microphone, unlike the above
+
     @app.post("/v1/audio/restart")
     def audio_restart():
         svc.audio.restart()
