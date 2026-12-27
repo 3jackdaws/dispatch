@@ -20,10 +20,12 @@ from datetime import datetime
 from . import __version__, home, house
 from .log import LOG_PATH
 from .voice import agent as claude_agent
+from .watchdog import INTERVAL_SEC as WATCHDOG_INTERVAL_SEC, STATE_PATH as WATCHDOG_STATE
+from .watchdog import read_state as read_watchdog_state
 
 OK, WARN, DOWN = "ok", "warn", "down"
 RANK = {OK: 0, WARN: 1, DOWN: 2}
-GROUPS = ["Launch agents", "Service", "Notes viewer", "House agent", "Home Assistant", "Logs"]
+GROUPS = ["Launch agents", "Watchdog", "Service", "Notes viewer", "House agent", "Home Assistant", "Logs"]
 CACHE_SEC = 5.0  # the result is reused this long (a few tabs or a reload don't run the checks again)
 WAIT_SEC = 6.0  # a check still running after this is reported as not answering
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # ~/ai/dispatch
@@ -50,7 +52,8 @@ def ago(seconds):
 
 # -- launch agents ---------------------------------------------------------------------------------------------------
 
-LAUNCH_LABELS = ("local.dispatch", "local.dispatch-ui", "local.dispatch-notes")  # the jobs this project ships
+LAUNCH_LABELS = ("local.dispatch", "local.dispatch-ui", "local.dispatch-notes",
+                 "local.dispatch-watchdog")  # the jobs this project ships
 
 
 def launch_jobs():
@@ -149,6 +152,12 @@ def endpoint_checks(svc):
             elif s == "reconnecting" and status == OK:
                 status = WARN
             parts.append(f"{label}: {msg}")
+        rec = inp.get("recovered")
+        if rec:  # reopened for digital silence or stalled callbacks (audio.py)
+            parts.append(f"mic reopened {rec['count']}× in the last hour, last {ago(rec['last_ago'])} ago "
+                         f"({rec['last_reason']})" + ("; it keeps failing" if rec.get("unstable") else ""))
+            if rec.get("unstable") and status == OK:
+                status = WARN
         out.append(item("Service", f"Endpoint {name}", status, " · ".join(parts)))
     return out
 
@@ -229,6 +238,32 @@ def home_check(probe=probe_http, token_file=home.TOKEN_FILE, url=None):
     return item("Home Assistant", base, WARN, f"HTTP {code}")
 
 
+# -- the watchdog -----------------------------------------------------------------------------------------------------
+
+def watchdog_check(path=WATCHDOG_STATE, now=None):
+    """The watchdog's last check (dispatch/watchdog.py writes it every INTERVAL_SEC): whether it is still checking,
+    whether a job is failing, and what it did last. It only reads the file."""
+    now = time.time() if now is None else now
+    st = read_watchdog_state(path)
+    if st is None:
+        return item("Watchdog", "Watchdog", WARN, "not reporting: no check written yet (make watchdog-install)")
+    age = now - float(st.get("checked", 0))
+    if age > 3 * WATCHDOG_INTERVAL_SEC:
+        return item("Watchdog", "Watchdog", WARN, f"last check {ago(age)} ago: it has stopped (make watchdog-install)")
+    bad = [f"{label} {j.get('summary')}" for label, j in (st.get("jobs") or {}).items()
+           if j.get("summary") not in ("ok", "not loaded")]
+    parts = [f"checks every {WATCHDOG_INTERVAL_SEC:.0f} s, last {ago(age)} ago"]
+    if st.get("dry_run"):
+        parts.append("dry run: restarts nothing")
+    last = st.get("last_action")
+    if last:
+        parts.append(f"last {ago(now - float(last.get('at', now)))} ago: {last.get('what')} {last.get('label')} "
+                     f"({last.get('reason')})")
+    if bad:
+        parts.insert(0, "; ".join(bad))
+    return item("Watchdog", "Watchdog", WARN if bad else OK, " · ".join(parts))
+
+
 # -- the log ----------------------------------------------------------------------------------------------------------
 
 def log_check(path=LOG_PATH, now=None):
@@ -286,6 +321,7 @@ def build(svc, now=None):
             "notes-public": lambda: [notes_public_check()],
             "house": lambda: house_checks(now),
             "home": lambda: [home_check()],
+            "watchdog": lambda: [watchdog_check(now=now)],
             "log": lambda: [log_check(now=now)]}
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="status")
     futures = {pool.submit(fn): name for name, fn in jobs.items()}
@@ -305,7 +341,8 @@ def build(svc, now=None):
 
 def _group_of(name):
     return {"launch": "Launch agents", "service": "Service", "notes-local": "Notes viewer",
-            "notes-public": "Notes viewer", "house": "House agent", "home": "Home Assistant", "log": "Logs"}.get(name, "Service")
+            "notes-public": "Notes viewer", "house": "House agent", "home": "Home Assistant", "watchdog": "Watchdog",
+            "log": "Logs"}.get(name, "Service")
 
 
 _cache = {"at": 0.0, "value": None}

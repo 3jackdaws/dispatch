@@ -347,6 +347,11 @@
   </section>
 
   <section class="wide" data-tab="activity">
+    <details class="fold" data-fold="watchdog"><summary><h2>Watchdog</h2></summary>
+    <pre id="watchdogStatus"></pre><pre id="watchdogEvents"></pre></details>
+  </section>
+
+  <section class="wide" data-tab="activity">
     <details class="fold" data-fold="log"><summary><h2>Log (last lines)</h2></summary>
     <pre id="log"></pre></details>
   </section>
@@ -1060,6 +1065,28 @@ async function refreshLog() {
   } catch (e) {}
 }
 
+// The watchdog (GET /v1/watchdog): its last check with each job's state and restarts in the last day, then its events,
+// in the same form as the recent events. The watchdog writes them itself, so they show after the service has hung.
+function watchdogAgo(sec) { return sec < 90 ? Math.round(sec) + " s" : sec < 5400 ? Math.round(sec / 60) + " min" : Math.round(sec / 3600) + " h"; }
+async function refreshWatchdog() {
+  try {
+    const r = await api("/v1/watchdog?limit=200");
+    const st = r.state;
+    const lines = !st ? ["not reporting yet (make watchdog-install)"] : [
+      `checked ${watchdogAgo(r.now - st.checked)} ago${st.dry_run ? " (dry run)" : ""}`,
+      ...Object.entries(st.jobs || {}).map(([label, j]) => {
+        const n = (r.restarts || {})[label] || {};
+        return `${label} ${j.summary}${j.detail ? " (" + j.detail + ")" : ""}; restarts in the last day: ${n.restart || 0}, `
+          + `audio restarts: ${n["audio restart"] || 0}`;
+      }),
+    ];
+    $("watchdogStatus").textContent = lines.join("\n");
+    const pre = $("watchdogEvents"); const atBottom = !pre.clientHeight || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+    pre.textContent = r.events.map(e => `${new Date(e.t * 1000).toLocaleTimeString()} ${e.kind}: ${e.text}`).join("\n");
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  } catch (e) {}
+}
+
 $("stop").onclick = () => api("/v1/audio/stop", {}).then(refresh).catch(e => alert(e.message));
 $("restartAudio").onclick = async () => { try { await api("/v1/audio/restart", {}); } catch (e) { alert(e.message); } setTimeout(refresh, 500); };
 $("restart").onclick = async () => {
@@ -1296,9 +1323,10 @@ function onScheduleEvent(e) {
 }
 setInterval(() => { window.chat.tick($("schedule")); window.chat.tick($("agentLog")); }, 1000);
 
-refresh(); startEvents(); refreshLog(); loadSchedule();
+refresh(); startEvents(); refreshLog(); refreshWatchdog(); loadSchedule();
 setInterval(refresh, 2000);
 setInterval(refreshLog, 2000);
+setInterval(refreshWatchdog, 5000);
 
 // Tabs (the one shown is in the address: #agent) and the appearance (kept in this browser)
 const TABS = [...document.querySelectorAll("nav button")].map(b => b.dataset.tab);

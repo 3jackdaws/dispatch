@@ -4,9 +4,19 @@ Each endpoint has a microphone (a Mic) and a speaker. A device is opened once an
 stream (an InputChannel) that every endpoint on it listens through, and an output device has one stream (an
 OutputChannel) that every job for it plays through. An input stream is open while an endpoint on it listens (or its mic
 test runs). A watchdog thread checks each every 0.2 s and closes and reopens it when the device goes away or changes ID,
-when a callback stalls for 2 s, when the stream stops, or when the callback reports errors (3 within 5 s). Reopening
-re-initialises PortAudio, which caches the device list, and then looks the device up by name again. A chosen device that
-is missing is never replaced by another one: the state says so and the retries continue until it is back.
+when a callback stalls for 2 s, when the stream stops, when the callback reports errors (3 within 5 s), or when it has
+delivered nothing but exact zeros for SILENCE_SEC. Reopening re-initialises PortAudio, which caches the device list, and
+then looks the device up by name again. A chosen device that is missing is never replaced by another one: the state says
+so and the retries continue until it is back.
+
+Digital silence: a real microphone always has some noise (about 0.0006 RMS here), so a stream whose every sample is 0.0
+is not hearing anything. A Bluetooth HFP microphone (the EMEET) does this when macOS restarts its IO under PortAudio
+while switching the device from A2DP to HFP: the stream keeps running and calling back, with zeros, and no error. The
+stream is closed and opened again after SILENCE_REOPEN_SEC, long enough for the Bluetooth stack to tear the link down
+(it does 2 s after the last IO stops), so the reopen brings it up afresh, as a restart of the service did. A mic that is
+really muted (its button) is silent too, so a reopen that changes nothing waits twice as long for the next, up to
+SILENCE_MAX_SEC. Each reopen for silence or a stall is kept (recoveries) for the Status tab and the watchdog; REPEAT_LIMIT
+of them within REPEAT_WINDOW_SEC is a mic that keeps failing (unstable).
 
 Output: a stream is opened for the jobs on a device and closed when it has been idle for 2 s. Chimes play through
 sounddevice on the device of the endpoint that heard the wake phrase (never afplay, which follows the system default).
@@ -35,6 +45,12 @@ OUT_BLOCK = 240  # 10 ms device writes
 STALL_SEC = 2.0
 STATUS_LIMIT = 3  # callback errors within STATUS_WINDOW_SEC before the input is reopened
 STATUS_WINDOW_SEC = 5.0
+SILENCE_SEC = 3.0  # nothing but exact zeros this long: the stream is reopened
+SILENCE_MAX_SEC = 300.0  # the wait doubles after each reopen that didn't bring sound back, up to this
+SILENCE_REOPEN_SEC = 3.0  # closed this long before reopening: the Bluetooth stack drops the link 2 s after the IO stops
+RECOVERY_KEEP_SEC = 3600.0  # recoveries are kept (and shown) this long
+REPEAT_LIMIT = 3  # recoveries within REPEAT_WINDOW_SEC: the mic keeps failing (unstable)
+REPEAT_WINDOW_SEC = 600.0
 POLL_SEC = 2.0  # how often the device list is read
 IDLE_SEC = 2.0  # an output stream idle this long is closed
 SOUNDS_DIR = "/System/Library/Sounds"
@@ -129,6 +145,10 @@ class InputChannel:
         self.retry_at = 0.0
         self.backoff = 0.5
         self.missing_reported = False
+        self.zero_since = None  # when the stream started delivering nothing but zeros (None: it has sound)
+        self.silence_limit = SILENCE_SEC  # how long zeros are let run before a reopen (doubles while it changes nothing)
+        self.silence_reopened = False  # the last reopen was for silence: sound coming back resets silence_limit
+        self.recoveries = collections.deque(maxlen=50)  # (monotonic time, reason) of each reopen for silence or a stall
 
     def _set(self, state, message, device=None):
         new = {"state": state, "message": message, "device": device}
@@ -142,8 +162,34 @@ class InputChannel:
             self.errors.append(self.last_cb)
             log.warning("input callback status: %s", status)
         block = indata[:, 0].copy()
+        self.heard(block, self.last_cb)
         for mic in self.mics:
             mic.push(block)
+
+    def heard(self, block, now):
+        """Track digital silence: when the stream's blocks became all zeros, or that they have sound again."""
+        if block.any():
+            if self.zero_since is not None and now - self.zero_since >= SILENCE_SEC:
+                log.info("input %r has sound again after %.1f s of digital silence", self.dev_name, now - self.zero_since)
+            self.zero_since = None
+            if self.silence_reopened:
+                self.silence_reopened, self.silence_limit = False, SILENCE_SEC
+        elif self.zero_since is None:
+            self.zero_since = now
+
+    def recent(self, now, window=RECOVERY_KEEP_SEC):
+        """The recoveries (time, reason) within window seconds of now, oldest first."""
+        return [r for r in self.recoveries if now - r[0] < window]
+
+    def recovery_status(self, now):
+        """For status(): how often this stream was reopened for silence or a stall in the last hour, the last time and
+        why, and whether it keeps happening (unstable). None when it hasn't been."""
+        hour = self.recent(now)
+        if not hour:
+            return None
+        t, reason = hour[-1]
+        return {"count": len(hour), "last_ago": round(now - t, 1), "last_reason": reason,
+                "unstable": len(self.recent(now, REPEAT_WINDOW_SEC)) >= REPEAT_LIMIT}
 
     def open(self):
         """Open the stream on this channel's device. Raises DeviceMissing (or a PortAudio error)."""
@@ -166,6 +212,7 @@ class InputChannel:
                 (d.id for d in e.snap if d.name == self.name and d.inputs), None)
             self.last_cb = time.monotonic()
             self.errors.clear()
+            self.zero_since = None
         log.info("input stream open on %r (%s, PortAudio index %s), %d Hz", self.dev_name,
                  "System default" if self.name == SYSTEM_DEFAULT else "chosen by name", idx, IN_SR)
         self._set("ok", f"listening on {self.dev_name}", self.dev_name)
@@ -238,11 +285,14 @@ class InputChannel:
         if e.input_file:
             return
         # the open stream: is it still the device the user chose, and is it still delivering?
-        reason = None
+        reason, recovery = None, False
+        zero_since = self.zero_since  # set by the callback thread
         if not self.stream.active:
             reason = "stream stopped"
         elif now - self.last_cb > STALL_SEC:
-            reason = f"no audio callback for {now - self.last_cb:.1f} s"
+            reason, recovery = f"no audio callback for {now - self.last_cb:.1f} s", True
+        elif zero_since is not None and now - zero_since >= self.silence_limit:
+            reason, recovery = f"digital silence (every sample 0.0) for {now - zero_since:.1f} s", True
         elif len([t for t in self.errors if now - t < STATUS_WINDOW_SEC]) >= STATUS_LIMIT:
             reason = "repeated callback errors"
         elif self.name != SYSTEM_DEFAULT:
@@ -259,6 +309,24 @@ class InputChannel:
             self.errors.clear()
             self._set("reconnecting", f"{reason}: reconnecting", None)
             self.retry_at = now  # reopen straight away; a missing device is handled on the next pass
+            if recovery:
+                self._recovered(now, reason, silence=zero_since is not None and "silence" in reason)
+
+    def _recovered(self, now, reason, silence):
+        """A reopen for silence or a stall: kept for the status, told to the voice apps, and for silence the reopen waits
+        SILENCE_REOPEN_SEC and the next one twice as long as this one (a muted mic is silent until it is unmuted)."""
+        self.recoveries.append((now, reason))
+        self.zero_since = None
+        if silence:
+            self.retry_at = now + SILENCE_REOPEN_SEC
+            if self.silence_reopened:  # the last reopen brought no sound back
+                self.silence_limit = min(SILENCE_MAX_SEC, self.silence_limit * 2)
+            self.silence_reopened = True
+        n = len(self.recent(now, REPEAT_WINDOW_SEC))
+        if n >= REPEAT_LIMIT:
+            log.error("input %s keeps failing: %d reopens in %d min (last: %s)", self.name, n, REPEAT_WINDOW_SEC // 60,
+                      reason)
+        self.e.emit("voice", {"event": "error", "message": f"microphone {self.name}: {reason}; reopening it"})
 
 
 class OutputChannel:
@@ -330,6 +398,7 @@ class AudioEngine:
         self.input_file = input_file  # test input: a WAV file played at real-time pace in place of the mic
         self.mics = {}  # endpoint id -> Mic (WebMic for a web endpoint)
         self.inputs = {}  # input device name -> InputChannel, while something listens on it
+        self.stopped = {}  # input device name -> its InputChannel after nothing listens on it: its recoveries are kept
         self.outputs = {}  # output device name -> OutputChannel
         self.web_sink = None  # device name of a web endpoint -> its WebSink (browser.py), set by the service
         self.pa_key = None  # the device list PortAudio was last initialised with
@@ -405,6 +474,10 @@ class AudioEngine:
                     {"state": "idle", "message": "not listening", "device": None}
                 out = dict(self.outputs[ep["output"]].state) if ep["output"] in self.outputs else \
                     {"state": "idle", "message": "", "device": None}
+                ch = self.inputs.get(ep["input"]) or self.stopped.get(ep["input"])
+                rec = ch.recovery_status(now) if ch is not None else None
+                if rec:
+                    inp["recovered"] = rec
                 per.append({"id": ep["id"], "input": {"selected": ep["input"], **inp},
                             "output": {"selected": ep["output"], **out}, "level": self._level(ep["id"], now)})
         ins = sorted({d.name for d in self.snap if d.inputs})
@@ -494,8 +567,11 @@ class AudioEngine:
             ch = self.inputs.pop(name)
             ch.close("not listening")
             ch._set("idle", "not listening")
+            self.stopped[name] = ch
         for name, mics in wanted.items():
-            ch = self.inputs.setdefault(name, InputChannel(self, name))
+            if name not in self.inputs:
+                self.inputs[name] = self.stopped.pop(name, None) or InputChannel(self, name)
+            ch = self.inputs[name]
             ch.mics = mics
             ch.check(now)
 

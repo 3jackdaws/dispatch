@@ -87,10 +87,10 @@ http://127.0.0.1:8881/, also opened from the menu bar.
   `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them. A prompt
   its agent dropped as not really said is marked "agent ignored it" (see [What was heard](#what-was-heard)).
 - **Voice input**, **Audio**: settings, devices, endpoints, the mic test.
-- **Activity**: the schedule (timers, alarms, scheduled requests) with cancel buttons, then recent events and the log,
-  folded away until opened (each remembers its state in that browser).
-- **Status**: every part of Dispatch and what it depends on (launch agents, models, devices, the notes viewer, Home
-  Assistant), each ok, warn or down, with Restart buttons.
+- **Activity**: the schedule (timers, alarms, scheduled requests) with cancel buttons, then recent events, the watchdog
+  (below) and the log, folded away until opened (each remembers its state in that browser).
+- **Status**: every part of Dispatch and what it depends on (launch agents, the watchdog, models, devices, the notes
+  viewer, Home Assistant), each ok, warn or down, with Restart buttons.
 
 ## Endpoints
 
@@ -244,6 +244,34 @@ Also: `make notes-status`, `notes-restart`, `notes-logs`, `notes-uninstall`.
 controls (including cancelling a scheduled entry; nothing can be scheduled from the phone). HTML notes run in a sandbox and can't reach other notes or the controls. Don't forward port 8890 on the
 router. Details: [docs/notes-viewer-security.md](docs/notes-viewer-security.md).
 
+## Watchdog
+
+`make watchdog-install` starts `local.dispatch-watchdog`, a LaunchAgent that keeps the service, the menu bar app and the
+notes viewer running and answering. It is a separate process, so it still works while the service's HTTP side is hung,
+which launchd cannot see. `make watchdog-uninstall` stops it and `make watchdog-logs` follows its log.
+
+- Every 15 s it asks the service (`/health`) and the notes viewer (`/healthz`) to answer within 5 s, and checks that
+  launchd has each loaded job running. The menu bar app serves no HTTP, so launchd's state is all there is for it.
+- A job is restarted (`launchctl kickstart -k`, what `make restart` does) after 4 failed checks in a row, about 80 s.
+  A new process has a startup grace first: 120 s for the service (it loads its speech models), 30 s for the others.
+- The service is not restarted while it is speaking, has speech queued, or is in a voice session. That waits at most
+  20 min. A service whose status doesn't answer counts as hung and is restarted.
+- Kokoro failing to load, or still not loaded 5 min after start, is a failed check.
+- A microphone or speaker stuck reconnecting or in error for 2 min, with its device present, gets only
+  `POST /v1/audio/restart` (at most every 10 min). A device that is not connected is logged and not restarted, since
+  a restart cannot connect it.
+- Restarts back off: the next one waits 1, 2, 4 ... min, up to 30 min. The count starts again after 10 min healthy.
+- A quit from the menu bar and `make uninstall` unload the jobs. The watchdog never loads a job, and checks again just
+  before a restart, so a quit stays quit until the next login.
+- It only restarts Dispatch's own three jobs. Home Assistant, the house agent and the Docker services are not touched.
+- The Status tab's Watchdog group and `make status` show its last check and any restart. To try the decisions without
+  restarting anything: `.venv/bin/python -m dispatch.watchdog --dry-run --once`.
+- Its record is in `~/Library/Caches/com.ian.dispatch/watchdog-events.jsonl` (two days): each failed check, action (restart,
+  audio restart, backoff, deferral), recovery and error, and a status report when a job's health changes, plus one an
+  hour as a heartbeat. The Activity tab's Watchdog part shows it: each job's state, its restarts and audio restarts in the
+  last day, then the events. The watchdog writes the file itself rather than sending it to the service, since the service
+  is what may be hung; the page is served by the service, so it shows the record once the service answers.
+
 ## Config
 
 `~/.config/dispatch/config.json`. Change settings in the web UI. The service rewrites the file, so edit it by hand
@@ -283,14 +311,15 @@ only while the service is stopped.
 
 ## Troubleshooting
 
-Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (menu bar and HUD), and
-`*.stderr.log` (crashes).
+Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (menu bar and HUD),
+`dispatch-watchdog.log` (the watchdog: every failed check and every restart), and `*.stderr.log` (crashes).
 
 - **"... not connected"**: a chosen mic or speaker is missing. Connect it, or choose another one.
 - **The mic hears nothing**: allow "Dispatch" under Privacy & Security > Microphone, then `make restart`.
 - **Typed dictation does nothing**: allow Accessibility, and Automation for System Events. The start-up log line says
   `microphone=... accessibility=...`.
-- **The app is not running**: check `make status` and the `*.stderr.log` files. `make app` starts it again.
+- **The app is not running**: check `make status` and the `*.stderr.log` files. `make app` starts it again. If the
+  watchdog is installed it restarts a job that is loaded but not answering (see [Watchdog](#watchdog)).
 - **Bluetooth headset mic keeps dropping**: use System default or the Mac's speakers for output.
 - **The HUD does not show**: the service must be up. Look in `dispatch-ui.log` for `HUD: panel made`.
 

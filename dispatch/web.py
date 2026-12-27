@@ -4,13 +4,14 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import numpy as np
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
-from . import endpoints, log as logmod, schedule, status as status_checks
+from . import endpoints, log as logmod, schedule, status as status_checks, watchdog as wdog
 from .service import VOICE_EVENTS
 from .tts import Job, SR, blend
 from .audio import OutputUnavailable
@@ -181,6 +182,16 @@ def create_app(svc):
     @app.get("/v1/log")
     def log_tail(lines: int = 200):
         return {"lines": logmod.tail(max(1, min(lines, 400)))}
+
+    @app.get("/v1/watchdog")
+    def watchdog_record(limit: int = 200):
+        """The Activity tab's watchdog part (watchdog.py): its last check (each job's state), its events oldest first, and
+        each job's restarts in the last day. The watchdog writes these files itself, so they are there after the service
+        has been hung or restarted; the page is served by the service, so it shows them once the service answers."""
+        now = time.time()
+        events = wdog.read_events()
+        return {"now": now, "state": wdog.read_state(), "events": events[-max(1, min(limit, 500)):],
+                "restarts": wdog.restart_counts(events, now)}
 
     @app.get("/v1/audio/level")
     def level(endpoint: str | None = None):

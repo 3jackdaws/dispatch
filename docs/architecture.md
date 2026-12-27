@@ -10,6 +10,7 @@ prompts name the app rather than `python`:
 | Service (`Dispatch --service`) | `local.dispatch` | Speech models, TTS, voice input, the HTTP API and the web UI on 127.0.0.1:8881 |
 | UI (`Dispatch`) | `local.dispatch-ui` | Menu bar item, HUD and the web UI window. Loads no models; it only polls the service |
 | Notes viewer (`python -m dispatch.notes_viewer`) | `local.dispatch-notes` | Phone web app on port 8890. Its own process, run from `.venv`, not in the bundle |
+| Watchdog (`python -m dispatch.watchdog`) | `local.dispatch-watchdog` | Keeps the three jobs above running and answering, and restarts one that hangs. Its own process, so it works while the service is hung. See the README |
 
 - **Restarts**: both app jobs start at login and restart after a crash (`KeepAlive` with `SuccessfulExit=false`). The
   service's restart exits with status 75 and launchd starts it again. Quit in the menu bar unloads both jobs, so they
@@ -30,6 +31,10 @@ prompts name the app rather than `python`:
 - Devices are read every 2 s from CoreAudio (`devices.py`).
 - The input is reopened when its device disappears or changes ID, when no audio arrives for 2 s, when the stream
   stops, or after 3 callback errors within 5 s. A missing microphone is retried every 2 s.
+- An input that delivers nothing but exact zeros for 3 s (digital silence: a real mic always has a noise floor) is
+  closed and reopened 3 s later, so a Bluetooth link can drop out of HFP first. If the reopen brings no sound back,
+  each wait doubles, up to 5 min (a muted mic). Silence and stall reopens are kept for an hour and shown on the
+  Status tab. With 3 in 10 min the endpoint turns WARN, and the watchdog logs that the mic keeps failing.
 - Output is opened for each speech job and closed after 2 s idle. Chimes play through sounddevice on the same output.
   afplay is not used, because it follows the system default.
 - Input and output on the same device (a speakerphone) are each found by name and side. Opening a Bluetooth headset's
@@ -138,10 +143,11 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/log.py` | the service log (rotated) and the recent lines for the UI |
 | `dispatch/browser.py` | a phone as an endpoint: its page's session, the talk button, its audio both ways (`WebSink`) |
 | `dispatch/status.py` | the Status tab's checks and their cache (`GET /v1/status`) |
+| `dispatch/watchdog.py` | the watchdog: probes each job, judges failures (grace, thresholds, backoff, deferral while speaking), restarts or resets audio, writes its last check for the Status tab and its events for the Activity tab (`watchdog-events.jsonl`) |
 | `dispatch/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
 | `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
 | `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button) |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
-| `launchd/` | the three LaunchAgents (`make app` and `make notes-install` copy them to `~/Library/LaunchAgents`) |
+| `launchd/` | the four LaunchAgents (`make app`, `make notes-install` and `make watchdog-install` copy them to `~/Library/LaunchAgents`) |
 | `tests/` | the unit tests (`test_*.py`) and the by-hand scripts (see [development.md](development.md)) |

@@ -4,8 +4,9 @@ APP := $(HOME)/Applications/Dispatch.app
 UID := $(shell id -u)
 SERVICE := local.dispatch
 UI := local.dispatch-ui
+WATCHDOG := local.dispatch-watchdog
 
-.PHONY: app install uninstall restart status logs test cli notes-install notes-uninstall notes-restart notes-status notes-url notes-icons notes-logs
+.PHONY: app install uninstall restart status logs test cli notes-install notes-uninstall notes-restart notes-status notes-url notes-icons notes-logs watchdog-install watchdog-uninstall watchdog-logs
 
 # Build "Dispatch.app" (app/build.sh), install it to ~/Applications and load its two LaunchAgents: the service
 # (local.dispatch, the app's executable with --service: speech, TTS, HTTP on :8881) and the UI (local.dispatch-ui:
@@ -29,8 +30,9 @@ restart:
 	@launchctl kickstart -k gui/$(UID)/$(SERVICE) && echo "restarted $(SERVICE)"
 
 status:
-	@for l in $(SERVICE) $(UI); do echo "$$l:"; launchctl print gui/$(UID)/$$l 2>/dev/null | grep -E '^\s+(state|pid) =' || echo '  not loaded'; done
+	@for l in $(SERVICE) $(UI) $(WATCHDOG); do echo "$$l:"; launchctl print gui/$(UID)/$$l 2>/dev/null | grep -E '^\s+(state|pid) =' || echo '  not loaded'; done
 	@curl -s -m 3 localhost:8881/health && echo || echo "service not answering on :8881"
+	@$(PY) -m dispatch.watchdog --summary || echo "watchdog: not available"
 
 logs:
 	@tail -f $(HOME)/Library/Logs/dispatch.log
@@ -73,3 +75,16 @@ notes-icons:
 
 notes-logs:
 	@tail -f $(HOME)/Library/Logs/dispatch-notes.log
+
+# The watchdog is its own LaunchAgent (a separate process, so it works while the service is hung): it keeps the three jobs
+# above running and answering (dispatch/watchdog.py). Installed separately, like the notes viewer. Its log is dispatch-watchdog.log.
+watchdog-install:
+	@cp launchd/$(WATCHDOG).plist $(AGENTS)/ && launchctl bootout gui/$(UID)/$(WATCHDOG) 2>/dev/null; \
+		for i in $$(seq 1 50); do launchctl print gui/$(UID)/$(WATCHDOG) >/dev/null 2>&1 || break; sleep 0.2; done; \
+		launchctl bootstrap gui/$(UID) $(AGENTS)/$(WATCHDOG).plist && echo "loaded $(WATCHDOG)"
+
+watchdog-uninstall:
+	@launchctl bootout gui/$(UID)/$(WATCHDOG) 2>/dev/null && echo "unloaded $(WATCHDOG)" || true
+
+watchdog-logs:
+	@tail -f $(HOME)/Library/Logs/dispatch-watchdog.log
