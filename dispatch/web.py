@@ -525,6 +525,40 @@ def create_app(svc):
             logmod.get("browser").info("%s: %s%s", eid, body.get("action"), " (tap)" if body.get("tap") else "")
         return JSONResponse(out, status_code=status)
 
+    @app.post("/v1/web/{eid}/recording")
+    async def web_recording(eid: str, request: Request, expect: str | None = None):
+        """A finished recording, e.g. an iPhone Shortcut's (the notes viewer decodes it): raw 16 kHz 16-bit mono PCM, said
+        on this web endpoint as if its talk button were held for it (Browser.recording), so it reaches the endpoint's
+        agent through the voice pipeline. The endpoint must be able to send to that agent (as for a typed prompt,
+        Service.typed_target), and expect is the directory the agent must run in. -> {sent, name}: the prompt as sent
+        ("" when nothing was heard) and the endpoint's name (its prompts' tag)."""
+        try:
+            ep, _, _ = svc.typed_target(eid, expect)
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except PermissionError as e:
+            return JSONResponse({"error": str(e)}, status_code=403)
+        cfg = svc.config.get()
+        if not cfg["voice"]["enabled"] or cfg["muted"]:
+            return JSONResponse({"error": "voice input is off" if not cfg["muted"] else "Dispatch is muted"},
+                                status_code=409)
+        data = await request.body()
+        if len(data) % 2:
+            return JSONResponse({"error": "audio is 16-bit samples"}, status_code=400)
+        samples = np.frombuffer(data, "<i2").astype(np.float32) / 32768.0
+        status, out = await asyncio.to_thread(svc.browser(eid).recording, samples)
+        logmod.get("browser").info("%s: a recording of %.1f s -> %s%s", eid, samples.size / 16000, status,
+                                   f", sent {len(out['sent'])} characters" if status == 200 else "")
+        return JSONResponse({**out, "name": ep["name"]} if status == 200 else out, status_code=status)
+
+    @app.get("/v1/web/{eid}/said")
+    def web_said(eid: str, since: int = 0):
+        """What was said on a web endpoint lately, after seq since (Browser.spoken): {said: [{seq, text}], next}."""
+        b = svc.browser(eid)
+        if b is None:
+            return JSONResponse({"error": f"no web endpoint {eid!r}"}, status_code=404)
+        return b.spoken(since)
+
     @app.get("/v1/web/{eid}/prompt")
     def web_prompt_info(eid: str, expect: str | None = None):
         """Where the page's text box sends: {allowed, reason, directory, session} (Service.typed_info)."""
@@ -878,6 +912,10 @@ def create_app(svc):
         output, bad_ref = _speaker(body)
         if bad_ref:
             return bad_ref
+        if endpoints.is_web(output or ""):
+            b = svc.browser(endpoints.web_id(output))
+            if b is not None:
+                b.spoke(text)  # an iPhone Shortcut's reply shows what was said (Browser.spoken)
         job = Job(text, voice, speed, capture=False, output=output)
         svc.tts.submit(job)
         if not bool(body.get("wait", True)):

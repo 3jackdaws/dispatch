@@ -11,6 +11,10 @@ A web endpoint has one session at a time: a page that opens one takes over from 
 when its event stream closes (the page was backgrounded, or the connection dropped). Then continuous listening and any
 hold end with it, so a phone that is put away is not still listening. The routes are in web.py. The notes viewer reaches
 them through its token-checked relay (notes_viewer/voice_control.py), and nothing else can.
+
+A web endpoint with no page can take a finished recording instead (recording: an iPhone Shortcut's): it is fed to the
+pipeline as if the talk button were held while it played, and the caller is told what was sent. The text of what is
+said on the endpoint is kept a while (spoke, spoken), so the caller can show the agent's spoken reply.
 """
 import base64
 import secrets
@@ -32,6 +36,12 @@ LEAD_SEC = 0.4  # speech is sent at most this far ahead of when the page plays i
 CHUNK = int(0.1 * OUT_SR)  # speech goes to the page in pieces of about this many samples
 HOLD_SEC = 600  # speech for a page that isn't open is kept this long, for when it comes back
 HOLD_BYTES = 8 * 1024 * 1024  # and at most this much of it (about 3 minutes), the newest kept
+RECORDING_MAX_SEC = 120  # a finished recording (recording) is at most this long
+RECORDING_AHEAD = 30  # blocks of it queued for the pipeline at a time (its microphone keeps 60, then drops the oldest)
+RECORDING_TAIL_SEC = 0.3  # of silence after it, as after a let-go talk button: the last word trails off
+RECORDING_FEED_SEC = 90  # the pipeline takes a recording in this long, or it's given up on (it reads faster than real time)
+RECORDING_SENT_SEC = 20  # and says what it sent within this long of the let-go (the last phrase's transcription)
+SAID_SEC, SAID_MAX = 600, 20  # the text of speech on the endpoint is kept this long, and at most this many of them
 
 
 class WebSink:
@@ -136,6 +146,10 @@ class Browser:
         self.continuous = False  # continuous listening is on (the page is sending audio)
         self.state = {"state": "loading", "reason": "starting"}  # the endpoint's voice state, as the page shows it
         self.tokens, self.tokens_at = float(BURST), time.monotonic()  # the audio rate limit: a token bucket, in bytes
+        self.done = None  # while a recording goes in: set when the pipeline has sent it, or stopped after the let-go
+        self.let_go = False  # the recording's hold-up has been sent (before it, a stop isn't its outcome)
+        self.sent = ""  # what the pipeline sent for that recording
+        self.said, self.said_seq = [], 0  # [(seq, time, text)]: what was said on the endpoint lately, oldest first
 
     # -- events
 
@@ -160,7 +174,29 @@ class Browser:
             state, reason = "off", ("muted" if cfg["muted"] else "voice input off")
         with self.lock:
             self.state = {"state": state, "reason": reason}
+            if self.done is not None and self.let_go and ev.get("state") != "listening":  # a recording's outcome is in
+                self.done.set()
         self._publish({"event": "state", **self.state})
+
+    def submitted(self, text):
+        """The endpoint's pipeline sent a prompt (Service._emit_voice): the outcome of a recording, if one waits."""
+        with self.lock:
+            if self.done is not None:
+                self.sent = text
+                self.done.set()
+
+    def spoke(self, text):
+        """Speech is being said on this endpoint (web.py's /v1/audio/play): its text is kept for spoken."""
+        now = time.time()
+        with self.lock:
+            self.said_seq += 1
+            self.said.append((self.said_seq, now, text))
+            self.said = [x for x in self.said if now - x[1] <= SAID_SEC][-SAID_MAX:]
+
+    def spoken(self, since=0):
+        """{said: [{seq, text}] after seq since, next: the latest seq (since for the next call)}."""
+        with self.lock:
+            return {"said": [{"seq": n, "text": t} for n, _, t in self.said if n > since], "next": self.said_seq}
 
     def _pipe(self, cmd):
         """Send a command to the endpoint's pipeline, if it is running. -> whether it was."""
@@ -271,3 +307,64 @@ class Browser:
         if not self.continuous:
             self._pipe({"cmd": "stop-input", "reason": "continuous listening is off"})
         log.info("%s: continuous listening %s", self.eid, "on" if self.continuous else "off")
+
+    # -- a finished recording
+
+    def recording(self, samples):
+        """A finished recording (float32 samples at 16 kHz), e.g. an iPhone Shortcut's: said on this endpoint as if its
+        talk button were held while it played. The pipeline is sent hold-down, then the recording's blocks as fast as it
+        reads them, then hold-up, so it goes through the voice pipeline as a held prompt does (the voice gate is off
+        while held). Refused while a page has the session or another recording is going in. -> (HTTP status,
+        {sent}): sent is the prompt as sent, or "" when nothing was heard."""
+        if samples.size > RECORDING_MAX_SEC * 16000:
+            return 413, {"error": f"at most {RECORDING_MAX_SEC} s of audio"}
+        with self.lock:
+            if self.session is not None or self.holding or self.continuous:
+                return 409, {"error": "the endpoint is busy (a page has it, or a recording is going in)"}
+            pipe = self.svc.pipes.get(self.eid)
+            if pipe is None:
+                return 503, {"error": "voice input is not running for this endpoint"}
+            mic = self.svc.audio.mic(self.eid)
+            if not hasattr(mic, "feed"):
+                return 409, {"error": "not a browser endpoint"}
+            self.holding = True
+            self.done, self.sent, self.let_go = threading.Event(), "", False
+        try:
+            pipe.cmds.put({"cmd": "hold-down"})
+            fed = self._feed(pipe, mic, samples)
+            with self.lock:
+                self.let_go = True
+            pipe.cmds.put({"cmd": "hold-up"})
+            if not fed:
+                return 503, {"error": "the voice pipeline didn't take the recording"}
+            if not self.done.wait(RECORDING_SENT_SEC):
+                return 504, {"error": "the voice pipeline didn't say what it sent"}
+            return 200, {"sent": self.sent}
+        finally:
+            with self.lock:
+                self.holding, self.done, self.let_go = False, None, False
+
+    def _feed(self, pipe, mic, samples):
+        """The recording's blocks to the microphone, a few at a time, once hold-down has been taken (so the first block is
+        heard as held). -> whether the pipeline read them all in time."""
+        deadline = time.monotonic() + RECORDING_FEED_SEC
+
+        def wait(until):
+            while not until():
+                if time.monotonic() > deadline:
+                    return False
+                time.sleep(0.01)
+            return True
+
+        if not wait(pipe.cmds.empty):
+            return False
+        tail = np.zeros(int(RECORDING_TAIL_SEC * 16000) + 2560, np.float32)  # (and a whole last block)
+        audio = np.concatenate([samples.astype(np.float32), tail])
+        step = 2560
+        for i in range(0, audio.size - audio.size % step, step):
+            if not wait(lambda: mic.blocks.qsize() < RECORDING_AHEAD):
+                return False
+            mic.feed(audio[i:i + step])
+        mic.rest = np.zeros(0, np.float32)
+        # every block read; the last one is being heard, and hold-up is taken only after it (the loop's next pass)
+        return wait(mic.blocks.empty)

@@ -216,6 +216,138 @@ class Session(unittest.TestCase):
         self.assertIsNone(self.b.session)
 
 
+class Recording(unittest.TestCase):
+    """A finished recording (an iPhone Shortcut's) said on a web endpoint with no page: fed to a fake pipeline as a hold."""
+
+    def setUp(self):
+        self.svc = api_service()
+        self.svc.config.update({"endpoints": [endpoints.new("iPhone", "", "", id="iphone", kind="web")]})
+        self.svc.pipes = {"iphone": SimpleNamespace(cmds=queue.Queue())}
+        self.svc.browsers, self.svc.web_sinks = {}, {}
+        self.b = self.svc.browser("iphone")
+        self.mic = self.svc.audio.mic("iphone")
+
+    def pipeline(self, outcome):
+        """A stand-in for the endpoint's pipeline loop: commands first, then a block, as pipeline.py reads them. At the
+        hold-up it reports outcome(blocks read while held) through the service, as the pipeline's emit does."""
+        log, held = [], []
+        cmds, stop = self.svc.pipes["iphone"].cmds, threading.Event()
+
+        def run():
+            holding = False
+            while not stop.is_set():
+                while not cmds.empty():
+                    cmd = cmds.get()["cmd"]
+                    log.append(cmd)
+                    holding = cmd == "hold-down" or (holding and cmd != "hold-up")
+                    if cmd == "hold-up":
+                        for ev in outcome(held):
+                            self.svc._emit_voice({**ev, "endpoint": "iphone"})
+                try:
+                    block = self.mic.blocks.get(timeout=0.01)
+                except queue.Empty:
+                    continue
+                if holding:
+                    held.append(block)
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (stop.set(), t.join(1)))
+        return log, held
+
+    def test_the_recording_is_heard_whole_while_held_and_what_was_sent_comes_back(self):
+        sent = [{"event": "submitted", "text": "what time is it"}, {"event": "voice", "state": "idle"}]
+        log, held = self.pipeline(lambda held: sent)
+        speech = np.full(16000 * 3 + 123, 0.25, np.float32)  # 3 s, not whole blocks, more than the mic queue keeps
+        status, out = self.b.recording(speech)
+        self.assertEqual((status, out), (200, {"sent": "what time is it"}))
+        self.assertEqual(log, ["hold-down", "hold-up"])
+        heard = np.concatenate(held)
+        self.assertTrue(np.array_equal(heard[:speech.size], speech))  # every sample, in order, none dropped
+        self.assertFalse(heard[speech.size:].any())  # then a little silence, as after a let-go
+        self.assertFalse(self.b.holding)
+
+    def test_nothing_heard_ends_it_at_once_with_nothing_sent(self):
+        self.pipeline(lambda held: [{"event": "voice", "state": "idle"}])
+        self.assertEqual(self.b.recording(np.zeros(16000, np.float32)), (200, {"sent": ""}))
+
+    def test_listening_before_the_let_go_is_not_its_outcome(self):
+        self.pipeline(lambda held: [{"event": "submitted", "text": "x"}])
+        self.b.voice({"state": "idle"})  # a state from before (the pipeline's last one): no recording waits
+        self.assertEqual(self.b.recording(np.zeros(8000, np.float32))[1], {"sent": "x"})
+
+    def test_refused_while_a_page_has_the_endpoint_or_too_long_or_without_a_pipeline(self):
+        self.assertEqual(self.b.recording(np.zeros(browser.RECORDING_MAX_SEC * 16000 + 1, np.float32))[0], 413)
+        sid = self.b.open()
+        self.assertEqual(self.b.recording(np.zeros(16000, np.float32))[0], 409)
+        self.b.close(sid)
+        del self.svc.pipes["iphone"]
+        self.assertEqual(self.b.recording(np.zeros(16000, np.float32))[0], 503)
+
+    def test_no_outcome_in_time_is_a_timeout_and_the_endpoint_is_free_again(self):
+        self.pipeline(lambda held: [])
+        with mock.patch.object(browser, "RECORDING_SENT_SEC", 0.2):
+            self.assertEqual(self.b.recording(np.zeros(8000, np.float32))[0], 504)
+        self.assertFalse(self.b.holding)
+        self.assertIsNone(self.b.done)
+
+
+    def test_what_is_said_on_the_endpoint_is_kept_a_while_for_the_caller(self):
+        self.assertEqual(self.b.spoken(), {"said": [], "next": 0})
+        self.b.spoke("first")
+        self.b.spoke("second")
+        self.assertEqual(self.b.spoken(1), {"said": [{"seq": 2, "text": "second"}], "next": 2})
+        with mock.patch.object(browser.time, "time", return_value=time.time() + browser.SAID_SEC + 1):
+            self.b.spoke("third")
+        self.assertEqual([x["text"] for x in self.b.spoken()["said"]], ["third"])
+
+
+class RecordingRoute(unittest.TestCase):
+    """POST /v1/web/<id>/recording: as for a typed prompt, only to the endpoint's agent in the expected folder."""
+
+    def setUp(self):
+        self.svc = api_service()
+        perms = {"agent": True, "home": True, "type": False, "terminal": False}
+        self.svc.config.update({"endpoints": [
+            endpoints.new("Office", "System default", "System default", id="office"),
+            endpoints.normalise({"id": "iphone", "name": "iPhone", "kind": "web", "permissions": perms,
+                                 "talk_action": "agent:/tmp"})]})
+        self.svc.browsers, self.svc.web_sinks, self.svc.pipes = {}, {}, {}
+        self.client = TestClient(create_app(self.svc))
+
+    def post(self, eid="iphone", expect="/tmp", data=b"\0\0" * 1600):
+        return self.client.post(f"/v1/web/{eid}/recording", params={"expect": expect}, content=data)
+
+    def test_the_pcm_goes_to_the_endpoints_browser_and_the_name_comes_back(self):
+        got = []
+
+        def recording(b, samples):
+            got.append((b.eid, samples.dtype, samples.size, float(samples.max())))
+            return 200, {"sent": "hello"}
+        with mock.patch.object(browser.Browser, "recording", recording):
+            r = self.post(data=np.full(1600, 16384, "<i2").tobytes())
+        self.assertEqual((r.status_code, r.json()), (200, {"sent": "hello", "name": "iPhone"}))
+        self.assertEqual(got, [("iphone", np.float32, 1600, 0.5)])
+
+    def test_speech_on_the_endpoint_is_kept_and_listed(self):
+        self.svc.tts.ready = True
+        with mock.patch.object(self.svc.tts, "submit", lambda job: None, create=True):
+            r = self.client.post("/v1/audio/play", json={"input": "It's noon.", "endpoint": "iPhone", "wait": False})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.client.get("/v1/web/iphone/said").json(), {"said": [{"seq": 1, "text": "It's noon."}],
+                                                                         "next": 1})
+        self.assertEqual(self.client.get("/v1/web/iphone/said?since=1").json()["said"], [])
+        self.assertEqual(self.client.get("/v1/web/office/said").status_code, 404)
+
+    def test_refused_for_another_endpoint_folder_or_odd_bytes_and_when_muted(self):
+        with mock.patch.object(browser.Browser, "recording", lambda b, s: (200, {"sent": "x"})):
+            self.assertEqual(self.post(eid="office").status_code, 404)
+            self.assertEqual(self.post(eid="nope").status_code, 404)
+            self.assertEqual(self.post(expect="/Users").status_code, 403)
+            self.assertEqual(self.post(data=b"\0" * 3).status_code, 400)
+            self.svc.config.update({"muted": True})
+            self.assertEqual(self.post().status_code, 409)
+
+
 class Pipeline(unittest.TestCase):
     """The hold-to-talk commands in the pipeline, with the fakes from test_wake_window."""
 

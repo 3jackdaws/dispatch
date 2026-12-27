@@ -126,6 +126,8 @@ class Service:
         ev = dict(ev)
         if ev.get("event") == "voice" and ev.get("endpoint") in self.browsers:
             self.browsers[ev["endpoint"]].voice(ev)  # a phone's own state, for its page (the shared one below is for the rest)
+        if ev.get("event") == "submitted" and ev.get("endpoint") in self.browsers:
+            self.browsers[ev["endpoint"]].submitted(ev.get("text") or "")  # what a recording became (browser.py)
         if ev.get("event") == "voice":
             ev = self._page_voice(ev)
         self.bus.publish("voice", ev)
