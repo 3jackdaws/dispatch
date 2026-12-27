@@ -48,6 +48,7 @@ LINGER_TICK = 0.25  # seconds between checks of the HUD's linger time (see Hud.l
 HUD_WIDTH = 560
 HUD_MARGIN = 12
 HUD_DONE_W, HUD_DONE_H = 52, 20  # the Done button, at the right of the page's head row (hud.css leaves it room)
+HUD_RADIUS = 18  # the panel's corners (the page's warm tint is drawn over the blur inside them)
 NSVisualEffectMaterialHUDWindow, NSVisualEffectStateActive = 13, 1
 
 
@@ -99,7 +100,7 @@ class Hud:
         effect.setState_(NSVisualEffectStateActive)
         effect.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
         effect.setWantsLayer_(True)
-        effect.layer().setCornerRadius_(12)
+        effect.layer().setCornerRadius_(HUD_RADIUS)
         effect.layer().setMasksToBounds_(True)
         self.handler = HudMessages.alloc().initWithHud_(self)
         controller = WKUserContentController.alloc().init()
@@ -115,8 +116,8 @@ class Hud:
         self.web.setValue_forKey_(False, "drawsBackground")
         self.web.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
         effect.addSubview_(self.web)
-        # Top right of the head row: 14 px in from the right, centred 19 px down (the page's padding and line height).
-        self.done = NSButton.alloc().initWithFrame_(NSMakeRect(HUD_WIDTH - 14 - HUD_DONE_W, 100 - 29, HUD_DONE_W, HUD_DONE_H))
+        # Top right of the head row: 14 px in from the right, centred 38 px down (the page's padding and its glyph).
+        self.done = NSButton.alloc().initWithFrame_(NSMakeRect(HUD_WIDTH - 14 - HUD_DONE_W, 100 - 48, HUD_DONE_W, HUD_DONE_H))
         self.done.setTitle_("Done")
         self.done.setBezelStyle_(NSBezelStyleRounded)
         self.done.setControlSize_(NSControlSizeSmall)

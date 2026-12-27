@@ -8,9 +8,13 @@
   <link rel="stylesheet" href="/static/hud.css">
 </head>
 <body>
-  <div id="head"><span id="icon"></span><span id="title"></span><span id="status"></span></div>
-  <div id="countdown"></div>
+  <div id="head">
+    <div id="glyph" class="dm"></div>
+    <div id="who"><div id="state"></div><div id="name"><span id="title"></span><small id="where"></small></div></div>
+  </div>
   <ol id="log" class="conversation"></ol>
+  <div id="meter"></div>
+  <div id="countdown"><span class="dots"></span><span>keep talking to add more</span></div>
   <script src="/static/chat.js"></script>
   <script src="/static/hud.js"></script>
 </body>

@@ -62,9 +62,11 @@
       .filter(Boolean).join(' · ')
   }
 
-  // The HUD for dictating to an agent: null (hidden) or {state, where, dir, text, partial, replies, earlier, cards,
-  // picked, busy, session, message}. session: the agent's Claude Code session its replies are from.
-  // state: "listening" (text: what's said so far, partial: the phrase being spoken), "sending" (submitted, the
+  // The HUD for dictating to an agent: null (hidden) or {state, where, dir, endpoint, text, partial, sendAt, replies,
+  // earlier, cards, picked, busy, session, message}. session: the agent's Claude Code session its replies are from;
+  // endpoint: the id of the endpoint (room) it's said in, whose voice level the HUD shows.
+  // state: "listening" (text: what's said so far, partial: the phrase being spoken, sendAt: when auto-submit sends it,
+  // epoch ms, or null), "sending" (submitted, the
   // agent not reached yet), "sent" (replies: the agent's messages since), "failed" (message: why), "notice" (only
   // schedule cards, e.g. a timer that rang). picked: the agent's transcript has had a prompt since it was sent; busy:
   // whether Claude was still in its turn at the last transcript event. cards: schedule events (scheduleCard).
@@ -72,7 +74,7 @@
   // channel's) gives the next one.
   // closed: the HUD that went away a moment ago (hud.js), if any. Woken again for the same agent while it's up or
   // within that moment, the new prompt goes on the end of its conversation (earlier) instead of starting over.
-  function hudUpdate (hud, ev, closed = null) {
+  function hudUpdate (hud, ev, closed = null, now = Date.now()) {
     const state = hud && hud.state
     if (ev.channel === 'schedule') return hudSchedule(hud, ev)
     switch (ev.event) {
@@ -87,14 +89,14 @@
               : [...before.earlier, ...(before.text ? [{ role: 'user', text: before.text, time: before.at }] : []),
                   ...before.replies]
           const cards = same && before.state !== 'listening' ? before.cards || [] : []
-          return { state: 'listening', where, dir: ev.agent, text: '', partial: '', replies: [], earlier, cards,
-            session: same ? before.session : null, at: new Date().toISOString() }
+          return { state: 'listening', where, dir: ev.agent, endpoint: ev.endpoint || null, text: '', partial: '', replies: [],
+            earlier, cards, session: same ? before.session : null, at: new Date(now).toISOString() }
         }
         return state === 'listening' ? null : hud // stopped without sending, or now typing into an app
       case 'transcript':
         return state === 'listening' ? { ...hud, text: ev.text, partial: ev.partial } : hud
       case 'auto-submit': // in: seconds until it's sent by itself, or null: talking stopped that
-        return state === 'listening' ? { ...hud, sendIn: ev.in } : hud
+        return state === 'listening' ? { ...hud, sendIn: ev.in, sendAt: ev.in == null ? null : now + ev.in * 1000 } : hud
       case 'submitted':
         return state === 'listening' ? { ...hud, state: 'sending', text: ev.text, partial: '' } : hud
       case 'agent':
@@ -169,6 +171,68 @@
     const last = [...hud.replies].reverse().find(m => m.role === 'assistant')
     return Math.max(card, Math.min(30000, 4000 + 40 * (last ? last.text.length : 0)))
   }
+
+  // -- how the HUD draws its state (hud.js): a 5 x 5 dot glyph whose pattern says what's happening, an eyebrow, a name
+
+  // '#' lit, '.' unlit, '~' a level dot (the voice level, or animated), '*' part of the orbit (animated)
+  const GLYPHS = {
+    listen: ['.....', '..~..', '.~~~.', '~~~~~', '~~~~~'],
+    orbit: ['.***.', '*...*', '*...*', '*...*', '.***.'],
+    check: ['.....', '....#', '...#.', '#.#..', '.#...'],
+    cross: ['#...#', '.#.#.', '..#..', '.#.#.', '#...#'],
+    clock: ['.###.', '#.#.#', '#.##.', '#...#', '.###.'],
+    repeat: ['.###.', '#...#', '#.###', '#..#.', '.##..']
+  }
+  const ORBIT = [1, 2, 3, 9, 14, 19, 23, 22, 21, 15, 10, 5] // the ring's cells, clockwise
+
+  // A schedule card's glyph and tone ("ok": it rang or ran, "bad": missed or not run, "off": cancelled, "": set)
+  const cardGlyph = ev => ({
+    glyph: (ev.entry || {}).kind === 'action' ? 'repeat' : 'clock',
+    tone: { rang: 'ok', ran: 'ok', missed: 'bad', refused: 'bad', cancelled: 'off' }[ev.event] || ''
+  })
+
+  // The HUD's head: {glyph, tone, state (the eyebrow), name, small (under it: "" for the page to fill in)}. now: epoch ms.
+  function hudHead (hud, now = Date.now()) {
+    const at = Date.parse(hud.at)
+    const head = { glyph: 'orbit', tone: '', name: hud.where, small: '' }
+    if (hud.state === 'listening') {
+      const secs = hud.sendAt == null ? null : Math.max(0, (hud.sendAt - now) / 1000)
+      return { ...head, glyph: 'listen', state: secs == null ? 'Listening' : `Sending in ${secs.toFixed(1)}s` }
+    }
+    if (hud.state === 'sending') return { ...head, state: 'Sending' }
+    if (hud.state === 'failed') return { ...head, glyph: 'cross', tone: 'bad', state: 'Not sent' }
+    if (hud.state === 'notice') {
+      const card = (hud.cards || [])[hud.cards.length - 1] || {}, e = card.entry || {}
+      const [, kind] = KIND[e.kind] || ['', 'Schedule']
+      const when = card.event === 'rang' || card.event === 'ran'
+        ? ' · ' + new Date(card.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+      const state = `${kind} ${STATE[card.event] || card.event || ''}`.trim() + when
+      if (hud.cards.length > 1) return { ...head, ...cardGlyph(card), state } // the cards say which is which
+      return { ...cardGlyph(card), state, name: e.label || (e.kind === 'action' ? e.prompt : null) || kind,
+        small: e.endpoint_name || e.endpoint || '' }
+    }
+    if (hudThinking(hud)) return { ...head, state: isNaN(at) ? 'Working' : `Working · ${left(Math.max(0, now - at) / 1000)}` }
+    const last = hud.replies[hud.replies.length - 1], end = last && last.time ? Date.parse(last.time) : NaN
+    return { ...head, glyph: 'check', tone: 'ok', state: isNaN(end) || isNaN(at) || end < at ? 'Done' : `Done · ${elapsed(end - at)}` }
+  }
+
+  // The HUD's messages (merged with cards) with the tool calls as steps: a run of them that the agent has moved on
+  // from (a reply or a prompt after it) folds into one {fold: [the calls]}; the run it's still in stays, one per call.
+  function hudSteps (xs) {
+    const out = []
+    for (let i = 0; i < xs.length; i++) {
+      if (xs[i].role !== 'tool') { out.push(xs[i]); continue }
+      const run = [xs[i]]
+      while (i + 1 < xs.length && xs[i + 1].role === 'tool') run.push(xs[++i])
+      const after = xs.slice(i + 1).find(x => !x.card)
+      if (after && run.length > 1) out.push({ fold: run })
+      else out.push(...run)
+    }
+    return out
+  }
+
+  // A microphone's level (rms, 0 to 1) as the meter shows it, 0 to 1: -52 dB (a quiet room) to -16 dB (speaking up)
+  const meterLevel = rms => rms > 0 ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 52) / 36)) : 0
 
   // Markdown (what Claude writes) -> a tree of [tag, props, ...children] and strings, for the Agent panel and the HUD.
   // Never HTML: the text stays text. Covers what Claude uses: headings, paragraphs, lists (nested), code
@@ -554,6 +618,6 @@
     markdown, hudUpdate, hudThinking, hudLinger, item, toolCall, toolRun, withOutputs, drawnKey, workerReport, reportCard, message, thinking, merge, conversation,
     promptFrom, promptTags, withFrom, fromCaption,
     scheduleCard, tick, subagentFacts, workerFacts, agentEntries, hudEntries, entryItems,
-    elapsed, sameDir, left
+    elapsed, sameDir, left, GLYPHS, ORBIT, cardGlyph, hudHead, hudSteps, meterLevel
   })
 })(typeof module !== 'undefined' ? module.exports : (window.chat = {}))
