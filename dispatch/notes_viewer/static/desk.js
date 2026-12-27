@@ -11,97 +11,97 @@
 
   const SECTIONS = { "voice-input": "Voice input", audio: "Audio", transcripts: "Transcripts", activity: "Activity", status: "Status" };
   const MARKUP = `
-<div class="desk-head"><span id="dot" class="dot"></span> <span id="summary" class="msg">connecting...</span></div>
 <div class="desk-grid">
-    <section id="settings" class="desk-card wide" data-tab="voice-input">
-      <div class="hrow">
-        <label class="check"><input type="checkbox" id="vEnabled"> <b>Voice input</b></label>
-        <span id="vPill" class="pill">off</span>
-        <div id="vProgress" class="bar" hidden><div></div></div>
-        <span class="spacer"></span>
-        <button id="listen" class="small" disabled>Listen</button>
-        <button id="mute" class="small">Mute mic</button>
+    <!-- Voice input: what is being said, in a well, with the state and Listen and Mute under it; then the settings, a
+         well each under a heading -->
+    <section id="settings" class="desk-page" data-tab="voice-input">
+      <div class="live">
+        <div class="cwell"><span class="glyph" data-icon="mic"></span><div id="vText" class="words"></div></div>
+        <div class="cbar">
+          <label class="switch" title="Voice input on this Mac"><input type="checkbox" id="vEnabled"><span class="track"></span><b>Voice input</b></label>
+          <span class="sep"></span>
+          <span id="vPill" class="pill">off</span>
+          <div id="vProgress" class="bar" hidden><div></div></div>
+          <span class="sep"></span>
+          <span class="hrow"><span id="dot" class="dot"></span><span id="summary">connecting...</span></span>
+          <span class="sep"></span>
+          <button id="listen" class="small" disabled>Listen</button>
+          <button id="mute" class="small">Mute mic</button>
+        </div>
       </div>
-      <p id="vText"></p>
       <div id="perms"></div>
       <div id="vMsg" class="msg err"></div>
 
-      <div class="group dim">
-        <h3>Wake phrases</h3>
-        <label class="check" title="Listen all the time for the wake phrases"><input type="checkbox" id="vWakeOn"> Listen for wake phrases</label>
-        <table id="wake"><tbody></tbody></table>
-        <button id="addWake" class="small" title="Another phrase that starts dictation somewhere">+ Wake phrase</button>
+      <h2 class="section">Wake phrases</h2>
+      <div class="dwell dim">
+        <div class="drow"><label class="switch" title="Listen all the time for the wake phrases"><span>Listen for wake phrases</span><input type="checkbox" id="vWakeOn"><span class="track"></span></label></div>
+        <div id="wake"></div>
+        <div class="drow"><button id="addWake" class="small" title="Another phrase that starts dictation somewhere">+ Wake phrase</button></div>
       </div>
 
-      <div class="group dim">
-        <h3>Sending</h3>
-        <div class="fields">
-          <label for="vSubmit">Submit word</label>
-          <input id="vSubmit" type="text" spellcheck="false" style="width:160px">
-          <label for="vAuto" title="Send without the submit word once you go quiet. Smart waits about 2 s after a finished sentence and 8 s after one that trails off (“and”, “um”). The HUD counts down a second before: keep talking to stop it, or say “hold on”.">Auto-submit</label>
+      <h2 class="section">Sending</h2>
+      <div class="dwell dim">
+        <div class="drow"><label for="vSubmit">Submit word</label>
+          <input id="vSubmit" type="text" spellcheck="false" style="width:160px"></div>
+        <div class="drow"><label for="vAuto" title="Send without the submit word once you go quiet. Smart waits about 2 s after a finished sentence and 8 s after one that trails off (“and”, “um”). The HUD counts down a second before: keep talking to stop it, or say “hold on”.">Auto-submit</label>
           <select id="vAuto">
             <option value="off">Off</option><option value="smart">Smart</option><option value="2">After 2 s</option>
             <option value="3">After 3 s</option><option value="5">After 5 s</option><option value="10">After 10 s</option>
-          </select>
-          <label for="vSound" title="Played when a prompt is sent">Submit sound</label>
-          <span class="hrow"><select id="vSound"></select><button id="vSoundPlay" class="small" title="Play it">▶</button></span>
-        </div>
+          </select></div>
+        <div class="drow"><label for="vSound" title="Played when a prompt is sent">Submit sound</label>
+          <span class="hrow"><select id="vSound"></select><button id="vSoundPlay" class="small" title="Play it">▶</button></span></div>
       </div>
 
-      <div class="group dim">
-        <h3>Voices</h3>
-        <p class="msg">Once a prompt has started, speech in a voice that isn't enrolled (a TV, a game, someone else) counts
-          as silence: the prompt ends as if you'd stopped, and that speech is left out. Nothing changes until a voice is
-          enrolled. Enroll each person who uses Dispatch, on the microphone they use most.</p>
-        <table id="voices"><tbody></tbody></table>
-        <div class="fields">
-          <label for="vSpkOn" title="Off: prompts end on silence alone, whoever is talking">Voice check</label>
-          <label class="check"><input type="checkbox" id="vSpkOn"> Only enrolled voices keep a prompt open</label>
-          <label for="vSpkWake" title="A wake phrase in a voice that isn't enrolled (a TV saying it, say) wakes nothing">Wake phrase</label>
-          <label class="check"><input type="checkbox" id="vSpkWake"> Must be in an enrolled voice too</label>
-          <label for="vSpkThr" title="The lowest similarity (0 to 0.9) that counts as an enrolled voice. Lower it if your own speech gets cut off, raise it if other voices get through. The Transcripts tab shows each phrase's score.">Match threshold</label>
-          <span><input id="vSpkThr" type="number" min="0" max="0.9" step="0.05" style="width:80px"> <span id="vSpkInfo" class="msg"></span></span>
-          <label for="vSpkWakeThr" title="With the wake word recorded: the lowest similarity (0 to 0.95) of a wake phrase with the closest of its recordings that counts as that voice. The same word in any voice scores higher than speech does, so this is higher than the match threshold. The Transcripts tab shows each wake's score (hover its voice).">Wake-word threshold</label>
-          <span><input id="vSpkWakeThr" type="number" min="0" max="0.95" step="0.05" style="width:80px"></span>
-          <label for="vEnrollName" title="Records 12 s of speech on the endpoint's microphone (pauses don't count): talk normally after the chime, about anything, until the second chime">Enroll a voice</label>
+      <h2 class="section">Voices</h2>
+      <p class="lede">Once a prompt has started, speech in a voice that isn't enrolled (a TV, a game, someone else) counts
+        as silence: the prompt ends as if you'd stopped, and that speech is left out. Nothing changes until a voice is
+        enrolled. Enroll each person who uses Dispatch, on the microphone they use most.</p>
+      <div class="dwell dim">
+        <div id="voices"></div>
+        <div class="drow"><label for="vSpkOn" title="Off: prompts end on silence alone, whoever is talking">Voice check</label>
+          <label class="switch"><span>Only enrolled voices keep a prompt open</span><input type="checkbox" id="vSpkOn"><span class="track"></span></label></div>
+        <div class="drow"><label for="vSpkWake" title="A wake phrase in a voice that isn't enrolled (a TV saying it, say) wakes nothing">Wake phrase</label>
+          <label class="switch"><span>Must be in an enrolled voice too</span><input type="checkbox" id="vSpkWake"><span class="track"></span></label></div>
+        <div class="drow"><label for="vSpkThr" title="The lowest similarity (0 to 0.9) that counts as an enrolled voice. Lower it if your own speech gets cut off, raise it if other voices get through. The Transcripts tab shows each phrase's score.">Match threshold</label>
+          <span class="hrow"><input id="vSpkThr" type="number" min="0" max="0.9" step="0.05" style="width:80px"> <span id="vSpkInfo" class="msg"></span></span></div>
+        <div class="drow"><label for="vSpkWakeThr" title="With the wake word recorded: the lowest similarity (0 to 0.95) of a wake phrase with the closest of its recordings that counts as that voice. The same word in any voice scores higher than speech does, so this is higher than the match threshold. The Transcripts tab shows each wake's score (hover its voice).">Wake-word threshold</label>
+          <span><input id="vSpkWakeThr" type="number" min="0" max="0.95" step="0.05" style="width:80px"></span></div>
+        <div class="drow"><label for="vEnrollName" title="Records 12 s of speech on the endpoint's microphone (pauses don't count): talk normally after the chime, about anything, until the second chime">Enroll a voice</label>
           <span class="hrow"><input id="vEnrollName" type="text" placeholder="Name" spellcheck="false" style="width:120px">
             <select id="vEnrollEp" title="The microphone to record on"></select>
             <button id="vEnroll" class="small">Record</button>
-            <button id="vTry" class="small" title="Say something for 4 s: whose enrolled voice it matches and how closely. Enrolls nothing.">Try my voice</button></span>
-          <label for="vEnrollWake" title="A wake phrase is a word or two: judged against speech recordings it scores low. Recorded as the wake word (said 5 times, a pause after each), it's judged against those instead">Wake word</label>
+            <button id="vTry" class="small" title="Say something for 4 s: whose enrolled voice it matches and how closely. Enrolls nothing.">Try my voice</button></span></div>
+        <div class="drow"><label for="vEnrollWake" title="A wake phrase is a word or two: judged against speech recordings it scores low. Recorded as the wake word (said 5 times, a pause after each), it's judged against those instead">Wake word</label>
           <span class="hrow"><button id="vEnrollWake" class="small" title="Record the name above saying the wake word 5 times on the chosen microphone, as you would to wake Dispatch, with a second's pause after each">Record wake word</button>
-            <button id="vTryWake" class="small" title="Say the wake word once: how closely it matches the recorded wake words. Enrolls nothing.">Try wake word</button></span>
-        </div>
+            <button id="vTryWake" class="small" title="Say the wake word once: how closely it matches the recorded wake words. Enrolls nothing.">Try wake word</button></span></div>
         <div id="vEnrollMsg" class="msg"></div>
       </div>
 
-      <div class="group dim">
-        <h3>Agents and Claude Code</h3>
-        <div class="fields">
-          <label for="vWindow" title="An agent keeps its context while prompts come within this long of each other; after that, the next prompt clears it">Keeps context for</label>
-          <span><input id="vWindow" type="number" min="1" max="1440" style="width:80px"> min between prompts</span>
-          <label for="vHome" title="What a home wake phrase asks: a Claude Code agent that can only control Home Assistant (it falls back to Assist if it fails), or Home Assistant Assist alone">Home control</label>
-          <select id="vHome"><option value="agent">Claude agent (house)</option><option value="assist">Home Assistant Assist</option></select>
-          <label for="vTerminal" title="Where wake phrases that open a new Claude Code session open it">Terminal</label>
-          <select id="vTerminal"></select>
-          <label for="hudOn" title="While dictating to an agent, show what's said at the top right of the screen, then the agent's replies">HUD</label>
-          <label class="check"><input type="checkbox" id="hudOn"> Show the conversation at the top right of the screen</label>
-          <label for="hudHeight" title="The tallest the HUD grows, before the oldest messages go off the top">HUD height</label>
-          <span>up to <input id="hudHeight" type="number" min="20" max="100" step="5" style="width:70px"> % of the screen</span>
-        </div>
+      <h2 class="section">Agents and Claude Code</h2>
+      <div class="dwell dim">
+        <div class="drow"><label for="vWindow" title="An agent keeps its context while prompts come within this long of each other; after that, the next prompt clears it">Keeps context for</label>
+          <span><input id="vWindow" type="number" min="1" max="1440" style="width:80px"> min between prompts</span></div>
+        <div class="drow"><label for="vHome" title="What a home wake phrase asks: a Claude Code agent that can only control Home Assistant (it falls back to Assist if it fails), or Home Assistant Assist alone">Home control</label>
+          <select id="vHome"><option value="agent">Claude agent (house)</option><option value="assist">Home Assistant Assist</option></select></div>
+        <div class="drow"><label for="vTerminal" title="Where wake phrases that open a new Claude Code session open it">Terminal</label>
+          <select id="vTerminal"></select></div>
+        <div class="drow"><label for="hudOn" title="While dictating to an agent, show what's said at the top right of the screen, then the agent's replies">HUD</label>
+          <label class="switch"><span>Show the conversation at the top right of the screen</span><input type="checkbox" id="hudOn"><span class="track"></span></label></div>
+        <div class="drow"><label for="hudHeight" title="The tallest the HUD grows, before the oldest messages go off the top">HUD height</label>
+          <span>up to <input id="hudHeight" type="number" min="20" max="100" step="5" style="width:70px"> % of the screen</span></div>
       </div>
 
-      <div class="group dim">
-        <h3>On wake</h3>
-        <div class="fields">
-          <label for="vOnWake" title="A shell command run in the background as soon as listening starts (a wake phrase, Listen, or the dial), e.g. to cut off speech. Nothing is waited for.">Run command</label>
-          <input id="vOnWake" type="text" spellcheck="false" placeholder="none" style="width:320px">
-        </div>
+      <h2 class="section">On wake</h2>
+      <div class="dwell dim">
+        <div class="drow"><label for="vOnWake" title="A shell command run in the background as soon as listening starts (a wake phrase, Listen, or the dial), e.g. to cut off speech. Nothing is waited for.">Run command</label>
+          <input id="vOnWake" type="text" spellcheck="false" placeholder="none" style="width:320px"></div>
       </div>
     </section>
-    <section class="desk-card wide" data-tab="transcripts">
-      <div class="hrow" style="margin-bottom:10px">
-        <h2 style="margin:0">Transcripts</h2>
+
+    <!-- Transcripts: the pickers, then each day under its heading, its phrases in a well (trRender) -->
+    <section class="desk-page" data-tab="transcripts">
+      <p class="lede">What each endpoint heard and what became of it, newest first. Kept for 30 days.</p>
+      <div class="hrow tbar">
         <select id="trEndpoint" title="Which endpoint's transcripts"><option value="all">All endpoints</option></select>
         <select id="trRange" title="Time range (kept for 30 days)">
           <option value="hour">Last hour</option><option value="today" selected>Today</option>
@@ -116,90 +116,78 @@
       <div class="hrow"><button id="trMore" class="small" hidden>Load older</button></div>
     </section>
 
-    <section class="desk-card" data-tab="audio">
-      <h2>Speech output</h2>
-      <div class="kv">
-        <div>Kokoro</div><div id="tReady">-</div>
-        <div>Speaking</div><div id="tSpeaking">-</div>
-        <div>Queued</div><div id="tQueued">-</div>
+    <!-- Audio: speech output as a service card, then the endpoints in a well, a row each, and the editor under them -->
+    <section class="desk-page" data-tab="audio">
+      <div class="card svc">
+        <div class="ep-top">
+          <span class="tile big" data-icon="speaker"></span>
+          <div class="ep-name"><b>Speech output</b><span>Kokoro, on this Mac</span></div>
+          <span id="tReady" class="pill">-</span>
+        </div>
+        <div class="facts"><span>Speaking <b id="tSpeaking">-</b></span><span class="sep"></span><span>Queued <b id="tQueued">-</b></span></div>
+        <div class="drow"><label for="ttsVoice">Voice (blend with +)</label><input id="ttsVoice" type="text" size="36"></div>
+        <div class="drow"><label for="ttsSpeed">Speed (0.25 to 4)</label><input id="ttsSpeed" type="number" step="0.05" min="0.25" max="4" style="width:90px"></div>
+        <div class="hrow btns"><button id="saveTts" class="primary">Save voice and speed</button><span id="ttsMsg" class="msg"></span></div>
       </div>
-      <label for="ttsVoice">Voice (blend with +)</label>
-      <input id="ttsVoice" type="text" size="36">
-      <label for="ttsSpeed">Speed (0.25 to 4)</label>
-      <input id="ttsSpeed" type="number" step="0.05" min="0.25" max="4" style="width:90px">
-      <div class="hrow" style="margin-top:10px"><button id="saveTts" class="primary">Save voice and speed</button><span id="ttsMsg" class="msg"></span></div>
-    </section>
 
-    <section class="desk-card wide" data-tab="audio">
-      <h2>Audio endpoints</h2>
-      <div class="msg">Each endpoint has a microphone and a speaker. It listens for its wake phrases on its own microphone and answers on its own speaker. It may only do what its permissions allow; anything else is refused and said aloud.</div>
-      <div class="tablewrap"><table id="endpoints"><tbody></tbody></table></div>
-      <div class="hrow"><button id="addEndpoint" class="primary">Add endpoint</button><span id="epsMsg" class="msg"></span></div>
-      <div id="epEditor" class="group" hidden>
-        <h3 id="epTitle">Endpoint</h3>
-        <div class="fields">
-          <label for="epName">Name</label><input id="epName" type="text" spellcheck="false" style="width:220px">
-          <label for="epIn">Microphone</label><select id="epIn"></select>
-          <label for="epOut">Speaker</label><select id="epOut"></select>
-        </div>
-        <div class="kv" style="margin-top:10px">
-          <div>Microphone</div><div id="epInState">-</div>
-          <div>Speaker</div><div id="epOutState">-</div>
-        </div>
-        <div class="meter" aria-label="input level"><div id="epLevel"></div></div>
-        <div class="hrow"><button id="epTest">Test mic</button><span id="epLevelText" class="msg"></span></div>
-        <label class="check"><input type="checkbox" id="epEnabled"> <b>Enabled</b></label>
-        <label>Permissions</label>
-        <div id="epPerms" class="hrow"></div>
-        <div class="hrow"><span class="msg">Presets:</span><button id="epPrivate" class="small">Private</button><button id="epPublic" class="small">Public</button></div>
-        <label>Wake phrases it responds to</label>
-        <div id="epPhrases"></div>
-        <div class="hrow" style="margin-top:10px"><button id="epSave" class="primary">Save endpoint</button><button id="epCancel">Cancel</button><span class="spacer"></span><button id="epDelete" class="danger">Delete</button></div>
+      <h2 class="section">Audio endpoints</h2>
+      <p class="lede">Each endpoint has a microphone and a speaker. It listens for its wake phrases on its own microphone and answers on its own speaker. It may only do what its permissions allow; anything else is refused and said aloud.</p>
+      <div id="endpoints" class="dwell eps"></div>
+      <div class="hrow btns"><button id="addEndpoint" class="primary">Add endpoint</button><span id="epsMsg" class="msg"></span></div>
+      <div id="epEditor" class="card" hidden>
+        <div class="card-head"><span id="epTitle">Endpoint</span></div>
+        <div class="drow"><label for="epName">Name</label><input id="epName" type="text" spellcheck="false" style="width:220px"></div>
+        <div class="drow"><label for="epIn">Microphone</label><span><select id="epIn"></select> <span id="epInState" class="msg">-</span></span></div>
+        <div class="drow"><label for="epOut">Speaker</label><span><select id="epOut"></select> <span id="epOutState" class="msg">-</span></span></div>
+        <div class="drow"><label for="epTest">Level</label>
+          <span><span class="meter" aria-label="input level"><span id="epLevel"></span></span>
+            <span class="hrow"><button id="epTest" class="small">Test mic</button><span id="epLevelText" class="msg"></span></span></span></div>
+        <div class="drow"><label for="epEnabled">Enabled</label>
+          <label class="switch"><span>Listens and answers</span><input type="checkbox" id="epEnabled"><span class="track"></span></label></div>
+        <div class="drow top"><label>Permissions</label>
+          <span><span id="epPerms" class="perms"></span>
+            <span class="hrow"><span class="msg">Presets:</span><button id="epPrivate" class="small">Private</button><button id="epPublic" class="small">Public</button></span></span></div>
+        <div class="drow top"><label>Wake phrases</label><div id="epPhrases"></div></div>
+        <div class="hrow btns"><button id="epSave" class="primary">Save endpoint</button><button id="epCancel">Cancel</button><span class="spacer"></span><button id="epDelete" class="danger">Delete</button></div>
       </div>
     </section>
 
-    <section class="desk-card wide" data-tab="activity">
-      <details class="fold" data-fold="events"><summary><h2>Recent events</h2></summary>
+    <!-- Activity: recent events, the watchdog and the log, a well each that folds away -->
+    <section class="desk-page" data-tab="activity">
+      <details class="fold sgroup" data-fold="events"><summary><h3>Recent events</h3></summary>
       <pre id="events"></pre></details>
-    </section>
-
-    <section class="desk-card wide" data-tab="activity">
-      <details class="fold" data-fold="watchdog"><summary><h2>Watchdog</h2></summary>
+      <details class="fold sgroup" data-fold="watchdog"><summary><h3>Watchdog</h3></summary>
       <pre id="watchdogStatus"></pre><pre id="watchdogEvents"></pre></details>
-    </section>
-
-    <section class="desk-card wide" data-tab="activity">
-      <details class="fold" data-fold="log"><summary><h2>Log (last lines)</h2></summary>
+      <details class="fold sgroup" data-fold="log"><summary><h3>Log, the last lines</h3></summary>
       <pre id="log"></pre></details>
     </section>
 
-    <!-- the checks, by service: a summary, then a well per service (loadStatus) -->
-    <section class="status-page wide" data-tab="status">
+    <!-- Status: a summary, then the checks by service, a well each (loadStatus); then the controls and the phone's setup -->
+    <section class="desk-page" data-tab="status">
       <div class="shead">
         <span class="tile big" id="statusTile"></span>
         <div class="sum"><b id="statusHead">Checking&hellip;</b><span id="statusSummary"></span></div>
         <button id="statusRefresh">Refresh</button>
       </div>
       <div id="statusList" class="sgrid"></div>
-    </section>
-
-    <section class="desk-card wide" data-tab="status">
-      <h2>Controls</h2>
-      <div class="hrow">
-        <button id="stop">Stop speaking</button>
-        <button id="restartAudio">Restart audio</button>
-        <button id="restart" class="danger">Restart service</button>
+      <div class="sgrid">
+        <section class="sgroup">
+          <h3>Controls</h3>
+          <div class="hrow btns">
+            <button id="stop">Stop speaking</button>
+            <button id="restartAudio">Restart audio</button>
+            <button id="restart" class="danger">Restart service</button>
+          </div>
+        </section>
+        <section class="sgroup">
+          <h3>Phone setup</h3>
+          <div class="msg">The Android app (Dispatch on the side button) scans this to set itself up: it holds the notes site's
+            link with its token, so show it only to your own phone.</div>
+          <div class="hrow btns"><button id="phoneQrShow">Show the QR code</button></div>
+          <div id="phoneQr"></div>
+        </section>
       </div>
     </section>
-
-    <section class="desk-card wide" data-tab="status">
-      <h2>Phone setup</h2>
-      <div class="msg">The Android app (Dispatch on the side button) scans this to set itself up: it holds the notes site's
-        link with its token, so show it only to your own phone.</div>
-      <div class="hrow" style="margin-top:8px"><button id="phoneQrShow">Show the QR code</button></div>
-      <div id="phoneQr"></div>
-    </section>
-
 </div>`;
 
   let root = null; // the tabs' page, built on the first mount (build)
@@ -211,6 +199,7 @@
     root = document.createElement("div");
     root.className = "desk";
     root.innerHTML = MARKUP;
+    root.querySelectorAll("[data-icon]").forEach(t => t.append(window.agentView.icon(t.dataset.icon)));
     const $ = id => root.querySelector("#" + id);
     let status = null;
     let voiceEv = null, transcript = null; // the last voice event, and what's being dictated
@@ -341,7 +330,8 @@
       $("mute").textContent = sv.muted ? "Unmute mic" : "Mute mic";
 
       const out = $("vText"), t = transcript;
-      out.classList.toggle("live", !!(t && (t.text || t.partial)));
+      $("settings").querySelector(".live").classList.toggle("listening", ev.state === "listening");
+      out.classList.toggle("ph", !(t && (t.text || t.partial)));
       if (t && (t.text || t.partial)) {
         out.replaceChildren(t.text + (t.text && t.partial ? " " : ""), el("span", { className: "partial" }, t.partial));
       } else if (ev.state === "loading" && ev.reason) {
@@ -381,17 +371,20 @@
         const bad = ep.enabled && (["reconnecting", "error"].includes(ep.state.input.state) || ep.state.output.state === "error");
         const word = !ep.enabled ? "off" : bad ? (ep.state.input.message || ep.state.output.message || "problem") : "ready";
         const can = CAPS.filter(([k]) => ep.permissions[k]).map(([, n]) => n.split(" (")[0]);
-        return el("tr", { className: ep.enabled ? "" : "dim" },
-          el("td", {}, el("label", { className: "check", title: "Listen on this endpoint" },
-            el("input", { type: "checkbox", checked: ep.enabled, onchange: e => saveEndpoint(ep.id, { enabled: e.target.checked }) }))),
-          el("td", {}, el("b", {}, ep.name)),
-          el("td", {}, `${ep.input} → ${ep.output}`),
-          el("td", {}, el("span", { className: "pill " + (bad ? "bad" : ep.enabled ? "ok" : ""), title: word }, bad ? "problem" : word)),
-          el("td", { className: "msg" }, can.length ? can.join(", ") : "nothing"),
-          el("td", {}, el("button", { className: "small", onclick: () => openEditor(ep.id) }, "Edit")));
+        const tile = el("span", { className: "tile big" });
+        tile.append(window.agentView.icon(ep.kind === "local" ? "mac" : "mic"));
+        return el("div", { className: "ep" + (ep.enabled ? "" : " offline") },
+          el("div", { className: "ep-top" }, tile,
+            el("div", { className: "ep-name" }, el("b", {}, ep.name), el("span", {}, `${ep.input} → ${ep.output}`)),
+            el("span", { className: "pill " + (bad ? "bad" : ep.enabled ? "ok" : ""), title: word }, bad ? "problem" : word)),
+          el("div", { className: "ep-row" },
+            el("span", { className: "msg", title: "What it may do" }, can.length ? can.join(", ") : "nothing"),
+            el("label", { className: "switch", title: "Listen on this endpoint" },
+              el("input", { type: "checkbox", checked: ep.enabled, onchange: e => saveEndpoint(ep.id, { enabled: e.target.checked }) }),
+              el("span", { className: "track" })),
+            el("button", { className: "small", onclick: () => openEditor(ep.id) }, "Edit")));
       });
-      $("endpoints").querySelector("tbody").replaceChildren(...(rows.length ? rows
-        : [el("tr", {}, el("td", { className: "empty" }, "No endpoints."))]));
+      $("endpoints").replaceChildren(...(rows.length ? rows : [el("div", { className: "drow msg" }, "No endpoints.")]));
     }
 
     async function saveEndpoint(id, changes) {
@@ -481,7 +474,8 @@
       renderPerms();
       renderPhrases();
       $("epEditor").hidden = false;
-      $("epName").focus();
+      $("epEditor").scrollIntoView({ block: "nearest", behavior: "smooth" });
+      $("epName").focus({ preventScroll: true });
       if (status) renderEditor(status);
     }
 
@@ -565,7 +559,7 @@
           el("option", { value: "home", title: "Home Assistant's Assist: what's said is sent to it and its reply is spoken" },
             "controls the house (Home Assistant)"));
         does.value = kind;
-        const cells = [el("td", {}, phrase), el("td", {}, does)];
+        const cells = [phrase, does];
         if (kind === "claude" || kind === "agent") {
           const dir = el("input", { type: "text", className: "dir", value: where, spellcheck: false, placeholder: "~/code/project",
             title: "Directory to run Claude Code in", onchange: () => change(n, { action: wakeSpec(kind, dir.value) }) });
@@ -573,14 +567,13 @@
             const r = await api("/v1/choose-folder", {}).catch(() => null);
             if (r && r.path) change(n, { action: wakeSpec(kind, r.path) });
           } }, "Choose…");
-          cells.push(el("td", {}, dir), el("td", {}, choose));
-        } else {
-          cells.push(el("td", {}), el("td", {}));
+          cells.push(dir, choose);
         }
-        cells.push(el("td", {}, el("button", { className: "small", title: "Remove this wake phrase", onclick: () => remove(n) }, "✕")));
-        return el("tr", {}, ...cells);
+        cells.push(el("span", { className: "spacer" }),
+          el("button", { className: "small", title: "Remove this wake phrase", onclick: () => remove(n) }, "✕"));
+        return el("div", { className: "drow wrow" }, ...cells);
       });
-      table.querySelector("tbody").replaceChildren(...rows);
+      table.replaceChildren(...rows);
     }
 
     $("vEnabled").onchange = e => setVoice({ enabled: e.target.checked });
@@ -628,25 +621,25 @@
       const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
       const rows = [];
       for (const x of voices.voices) {
-        rows.push(el("tr", {},
-          el("td", {}, el("b", {}, x.name)),
-          el("td", { className: "msg" }, `${x.seconds || "?"} s recorded, ${plural(x.samples, "sample")}, ${plural(x.enrollments.length, "recording")}`),
-          el("td", {}, el("button", { className: "small", title: "Record more of this voice (adds a recording to it)", onclick: () => { $("vEnrollName").value = x.name; enroll(); } }, "+ More")),
-          el("td", {}, el("button", { className: "small", title: "Forget this voice", onclick: () => forgetVoice(x.name) }, "✕"))));
+        rows.push(el("div", { className: "drow vrow" },
+          el("b", {}, x.name),
+          el("span", { className: "msg" }, `${x.seconds || "?"} s recorded, ${plural(x.samples, "sample")}, ${plural(x.enrollments.length, "recording")}`),
+          el("span", { className: "spacer" }),
+          el("button", { className: "small", title: "Record more of this voice (adds a recording to it)", onclick: () => { $("vEnrollName").value = x.name; enroll(); } }, "+ More"),
+          el("button", { className: "small", title: "Forget this voice", onclick: () => forgetVoice(x.name) }, "✕")));
         // each recording: where and when, how well it matches the voice's other recordings, and what was said in it
         for (const e of x.enrollments) {
           const where = e.endpoint ? `${e.endpoint}${e.mic && e.mic !== e.endpoint ? ` (${e.mic})` : ""}` : "mic not kept";
           const fit = e.fit == null ? "" : el("span", { className: e.fit < 0.5 ? "low" : "", title: "Similarity with the closest of this voice's other recordings: a low one sounds unlike the rest (another mic, far away, or someone else)" }, ` · matches the others ${e.fit}`);
-          rows.push(el("tr", { className: "enrollment" },
-            el("td", {}, `${e.id}. ${when(e.added)}`),
-            el("td", {}, el("div", {}, `${e.kind === "wake" ? "wake word · " : ""}${where} · ${e.seconds || "?"} s · ${plural(e.samples, e.kind === "wake" ? "saying" : "sample")}`, fit),
+          rows.push(el("div", { className: "vrec" },
+            el("span", { className: "when" }, `${e.id}. ${when(e.added)}`),
+            el("div", { className: "what" }, el("div", {}, `${e.kind === "wake" ? "wake word · " : ""}${where} · ${e.seconds || "?"} s · ${plural(e.samples, e.kind === "wake" ? "saying" : "sample")}`, fit),
               el("div", { className: "said" }, e.text ? `“${e.text}”` : e.text === "" ? "(no words heard)" : "")),
-            el("td", {}),
-            el("td", {}, el("button", { className: "small", title: "Forget this recording", onclick: () => forgetVoice(x.name, e.id) }, "✕"))));
+            el("button", { className: "small", title: "Forget this recording", onclick: () => forgetVoice(x.name, e.id) }, "✕")));
         }
       }
-      if (!rows.length) rows.push(el("tr", {}, el("td", { className: "msg" }, "No voice enrolled: the voice check is off.")));
-      $("voices").querySelector("tbody").replaceChildren(...rows);
+      if (!rows.length) rows.push(el("div", { className: "drow msg" }, "No voice enrolled: the voice check is off."));
+      $("voices").replaceChildren(...rows);
       const e = voices.enrollment, msg = $("vEnrollMsg");
       const recording = e && e.state === "recording";
       const wake = e && e.kind === "wake";
@@ -717,6 +710,7 @@
       $("summary").textContent = summary;
       renderVoice();
       $("tReady").textContent = s.tts.ready ? "ready" : (s.tts.load_error ? "failed: " + s.tts.load_error : "loading");
+      $("tReady").className = "pill " + (s.tts.ready ? "ok" : s.tts.load_error ? "bad" : "");
       $("tSpeaking").textContent = s.tts.speaking ? "yes" : "no";
       $("tQueued").textContent = s.tts.queued;
       const tv = s.tts.voice || {};
@@ -980,9 +974,10 @@
       for (const r of tr.rows) {
         const at = r.parts ? r.start : r.ts; // a group's first phrase, or a phrase's own time
         const label = trDay(new Date(at * 1000));
-        if (label !== day) { day = label; html += `<li class="day">${esc(label)}</li>`; }
+        if (label !== day) { html += `${day === null ? "" : "</ol></li>"}<li class="day"><h2 class="section">${esc(label)}</h2><ol class="dwell">`; day = label; }
         html += !r.parts ? trRow(r) : r.parts.length === 1 ? trRow(r.parts[0]) : trGroup(r);
       }
+      if (day !== null) html += "</ol></li>";
       if (!tr.rows.length) html = `<li class="tr-note">${tr.loaded ? "Nothing heard in this time range." : "Loading…"}</li>`;
       list.innerHTML = html;
       $("trCount").textContent = tr.rows.length ? `${tr.rows.length} shown${tr.next ? ", more" : ""}` : "";
@@ -1025,18 +1020,8 @@
     $("trRefresh").onclick = () => loadTranscripts(false);
     $("trMore").onclick = () => loadTranscripts(true);
 
-    // Status tab: the checks of every service (GET /v1/status), refreshed every few seconds while the tab is shown. The
-    // service groups them by where they are checked; here they are by service: Dispatch itself, its speech in and out,
-    // its endpoints, the notes viewer and home control (a group this doesn't know keeps its own name)
-    const STATUS_DOT = { ok: "ok", warn: "warn", down: "bad" };
-    const SERVICES = ["Dispatch", "Speech in and out", "Audio endpoints", "Notes viewer", "Home control"];
-    function serviceOf(group, item) {
-      if (/^Endpoint /.test(item.name)) return ["Audio endpoints", item.name.replace(/^Endpoint /, "")];
-      if (group === "Service" && /speech|voice|VAD|Kokoro|Parakeet|Canary/i.test(item.name)) return ["Speech in and out", item.name];
-      if (["Launch agents", "Watchdog", "Service", "Logs"].includes(group)) return ["Dispatch", item.name];
-      if (["House agent", "Home Assistant"].includes(group)) return ["Home control", item.name];
-      return [group, item.name];
-    }
+    // Status tab: the checks of every service (GET /v1/status), refreshed every few seconds while the tab is shown, by
+    // service (serviceOf, below)
     async function loadStatus() {
       if (shown !== "status") return;
       const AV = window.agentView;
@@ -1046,17 +1031,15 @@
         const worst = c.down ? "bad" : c.warn ? "warn" : "ok";
         const tile = $("statusTile");
         tile.className = `tile big ${worst}`;
-        tile.replaceChildren(AV.icon(worst === "ok" ? "check" : "failed"));
+        tile.replaceChildren(AV.icon(worst === "ok" ? "check" : "alert"));
         const look = c.warn + c.down;
-        $("statusHead").textContent = c.down ? `${c.down} ${c.down === 1 ? "check is" : "checks are"} down`
-          : "All systems running";
+        $("statusHead").textContent = statusHeadline(c);
         $("statusSummary").textContent = [look ? `${look} ${look === 1 ? "thing needs" : "things need"} a look` : `${c.ok} checks ok`,
           `checked ${new Date(st.generated * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`].join(" · ");
-        const by = new Map(SERVICES.map(s => [s, []]));
+        const by = new Map([...SERVICES, OTHER].map(s => [s, []]));
         for (const g of st.groups) {
           for (const it of g.items) {
             const [svc, name] = serviceOf(g.name, it);
-            if (!by.has(svc)) by.set(svc, []);
             by.get(svc).push({ ...it, name });
           }
         }
@@ -1093,7 +1076,7 @@
     };
     return {
       show(section) {
-        root.querySelectorAll(".desk-card, .status-page").forEach(sec => { sec.hidden = sec.dataset.tab !== section; });
+        root.querySelectorAll(".desk-page").forEach(sec => { sec.hidden = sec.dataset.tab !== section; });
         startEvents();
         refresh(); refreshLog(); refreshWatchdog();
         timers = [setInterval(refresh, 2000), setInterval(refreshLog, 2000), setInterval(refreshWatchdog, 5000),
@@ -1107,8 +1090,33 @@
 
   let page = null; // what build() gives: show(section) and hide()
 
+  // The service groups its checks by where they are checked; the Status tab shows them by service: Dispatch itself, its
+  // speech in and out, its endpoints, the notes viewer and home control. A group this doesn't know goes under Other,
+  // its checks named with the group's name ("GPU · Metal memory"), so nothing is left under a heading of its own.
+  const SERVICES = ["Dispatch", "Speech in and out", "Audio endpoints", "Notes viewer", "Home control"];
+  const OTHER = "Other";
+  const STATUS_DOT = { ok: "ok", warn: "warn", down: "bad" };
+  // [service, the check's name there] for item in the service's group
+  function serviceOf(group, item) {
+    if (/^Endpoint /.test(item.name)) return ["Audio endpoints", item.name.replace(/^Endpoint /, "")];
+    if (group === "Service" && /speech|voice|VAD|Kokoro|Parakeet|Canary/i.test(item.name)) return ["Speech in and out", item.name];
+    if (group === "Launch agents" && item.name === "local.dispatch-notes") return ["Notes viewer", item.name];
+    if (["Launch agents", "Watchdog", "Service", "Logs"].includes(group)) return ["Dispatch", item.name];
+    if (group === "Notes viewer") return ["Notes viewer", item.name];
+    if (["House agent", "Home Assistant"].includes(group)) return ["Home control", item.name];
+    return [OTHER, group && group !== item.name ? `${group} · ${item.name}` : item.name];
+  }
+  // The headline over the checks, from their counts {ok, warn, down}: what is down, else what warns, else all is well
+  function statusHeadline(c) {
+    if (c.down) return `${c.down} ${c.down === 1 ? "check is" : "checks are"} down`;
+    if (c.warn) return `Running, with ${c.warn} ${c.warn === 1 ? "warning" : "warnings"}`;
+    return "All systems running";
+  }
+
   window.deskView = {
     SECTIONS,
+    serviceOf,
+    statusHeadline,
     // Shows section (one of SECTIONS) in app
     mount(section, app) {
       if (!root) page = build();

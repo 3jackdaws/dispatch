@@ -1,103 +1,144 @@
-/* The desktop's tabs (desk.js): Voice input, Audio, Transcripts, Activity and Status, as Dispatch's own page had them,
-   in the notes viewer's colours. Everything is under .desk, so none of it reaches the rest of the app. */
+/* The desktop's tabs (desk.js): Voice input, Audio, Transcripts, Activity and Status, in the notes viewer's Calm Well style:
+   wells with thin neutral outlines, a hairline between rows, headings over them. Everything is under .desk, so none of it reaches the rest of the app. */
 .desk {
   --card: var(--well); --tint: var(--well-2);
   font-size: 14px; line-height: 1.45; padding: 12px 16px 40px; max-width: 1200px; margin: 0 auto;
 }
 
-.desk-head { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
-.desk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
-.desk-card { background: var(--card); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: 16px; padding: 16px; min-width: 0; }
-.desk-card[hidden] { display: none; }
-.desk .wide { grid-column: 1 / -1; }
+.desk-grid { display: block; }
+.desk-page:not([data-tab=status]) { max-width: 940px; margin: 0 auto; }
+.desk-page[hidden] { display: none; }
 .desk h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-3); margin: 0 0 10px; font-weight: 600; }
-.desk h3 { font-size: 13px; margin: 0 0 8px; font-weight: 600; }
-.desk .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; flex: none; }
+.desk h2.section { margin: 22px 4px 8px; }
+.desk h3 { font-size: 13.5px; margin: 0 0 8px; font-weight: 600; }
+.desk .lede { color: var(--ink-2); font-size: 13.5px; }
+.desk .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); display: inline-block; flex: none; }
 .desk .dot.ok { background: var(--ok); } .desk .dot.warn { background: var(--warn); } .desk .dot.bad { background: var(--bad); }
-.desk details.fold > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
-.desk details.fold > summary::-webkit-details-marker { display: none; }
-.desk details.fold > summary::before { content: "\25B8"; color: var(--muted); font-size: 11px; transition: transform .15s; }
-.desk details.fold[open] > summary::before { transform: rotate(90deg); }
-.desk details.fold > summary h2 { margin: 0; }
-.desk details.fold[open] > summary { margin-bottom: 10px; }
-.desk .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 10px; margin: 0 0 8px; }
-.desk .kv div:nth-child(odd) { color: var(--muted); }
-.desk button { font: inherit; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; margin: 0 6px 6px 0; }
-.desk button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* buttons and fields as the rest of the app has them (.btn, .pick) */
+.desk button { font: inherit; font-size: 13.5px; font-weight: 500; padding: 6px 12px; border-radius: 10px; border: 0;
+  box-shadow: inset 0 0 0 1px var(--rim-2), var(--shadow); background: var(--well); color: var(--ink); cursor: pointer; white-space: nowrap; }
+.desk button.primary { background: var(--teal); color: #fff; box-shadow: none; }
 .desk button.danger { color: var(--bad); }
-.desk button.on { background: var(--bad); border-color: var(--bad); color: #fff; }
-.desk button:disabled { opacity: .5; cursor: default; }
-.desk button.small { padding: 3px 8px; margin: 0; }
-.desk select, .desk input[type=text], .desk input[type=number] { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); max-width: 100%; }
-.desk label { display: block; color: var(--muted); font-size: 12px; margin: 8px 0 3px; }
-.desk label.check { display: inline-flex; gap: 6px; align-items: center; color: var(--ink); font-size: 14px; margin: 0; }
+.desk button.on { background: var(--bad); color: #fff; box-shadow: none; }
+.desk button:disabled { opacity: .45; cursor: default; }
+.desk button.small { padding: 4px 10px; font-size: 12.5px; }
+.desk select, .desk input[type=text], .desk input[type=number] { font: inherit; font-size: 13.5px; height: 32px; padding: 0 10px; border: 0;
+  border-radius: 10px; box-shadow: inset 0 0 0 1px var(--rim-2); background: var(--well-2); color: var(--ink); max-width: 100%; min-width: 0; }
+.desk select:focus-visible, .desk input:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+.desk input:disabled { opacity: .5; }
+.desk label { color: var(--ink-2); font-size: 13.5px; }
+.desk input[type=checkbox] { accent-color: var(--teal); }
+.desk label.check { display: inline-flex; gap: 6px; align-items: center; color: var(--ink); }
+/* a switch is on in teal here: these turn things on (the Voice page's red one mutes) */
+.desk .switch { justify-content: flex-start; color: var(--ink); }
+.desk .switch input:checked + .track { background: var(--teal); }
 .desk .hrow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.desk .btns { margin-top: 12px; }
 .desk .spacer { flex: 1; }
-.desk .meter { height: 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; margin: 6px 0; }
-.desk .meter > div { height: 100%; width: 0; background: var(--ok); transition: width .15s linear; }
-.desk pre { margin: 0; max-height: 260px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
-.desk code { font: 12px ui-monospace, Menlo, monospace; }
-.desk .msg { color: var(--muted); font-size: 12px; min-height: 1em; }
+.desk pre { margin: 0; max-height: 300px; overflow: auto; background: var(--well-2); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 10px;
+  padding: 10px 12px; font: 12px/1.5 var(--mono, ui-monospace, Menlo, monospace); color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+.desk pre + pre { margin-top: 8px; }
+.desk pre:empty::before { content: "Nothing yet."; color: var(--ink-3); }
+.desk code { font: 12px var(--mono, ui-monospace, Menlo, monospace); }
+.desk .msg { color: var(--ink-3); font-size: 12.5px; }
+.desk .msg:empty { display: none; }
 .desk .err { color: var(--bad); }
-.desk .pill { display: inline-block; margin: 0; padding: 2px 9px; border: 0; border-radius: 10px; font-size: 12px; vertical-align: baseline; background: var(--tint); color: var(--muted); }
-.desk .pill.ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
-.desk .pill.bad { background: color-mix(in srgb, var(--bad) 20%, transparent); color: var(--bad); }
-.desk .pill.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
-.desk .bar { width: 180px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.desk .pill { margin: 0; }
+.desk .pill.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); box-shadow: none; }
+.desk .bar { width: 140px; height: 4px; border-radius: 2px; background: var(--rim-2); overflow: hidden; }
 .desk .bar[hidden] { display: none; }
-.desk .bar > div { height: 100%; width: 0; background: var(--accent); border-radius: 3px; }
+.desk .bar > div { height: 100%; width: 0; background: var(--teal); border-radius: 2px; }
 .desk .bar.unknown > div { width: 30%; animation: desk-sweep 1.4s ease-in-out infinite alternate; }
 @keyframes desk-sweep { from { margin-left: 0; } to { margin-left: 70%; } }
-.desk #vText { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
-.desk #vText.live { color: var(--ink); }
-.desk #vText .partial { color: var(--muted); }
-.desk .warnbox { margin-top: 10px; padding: 8px 10px; border-radius: 7px; background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); font-size: 13px; }
+.desk .meter { display: block; width: 220px; max-width: 100%; height: 6px; background: var(--rim-2); border-radius: 3px; overflow: hidden; margin: 4px 0 8px; }
+.desk .meter > span { display: block; height: 100%; width: 0; background: var(--ok); transition: width .15s linear; }
+
+/* a well of settings: a row each, a hairline between, the name on the left and the control after it */
+.desk .dwell { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: 16px; padding: 0 16px; min-width: 0; }
+.desk .drow { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 6px 14px; align-items: center; padding: 11px 0; border-top: 1px solid var(--rim); min-width: 0; }
+.desk .dwell > :first-child, .desk .dwell > :first-child > .drow:first-child, .desk .card > .drow:first-of-type { border-top: 0; }
+.desk .drow:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
+.desk .drow > * { justify-self: start; max-width: 100%; }
+.desk .drow.top { align-items: start; }
+.desk .drow > label:first-child { color: var(--ink-2); }
+.desk .dwell > .msg { padding: 0 0 12px; }
+.desk #settings:not(.on) .dim { opacity: .55; }
+
+/* Voice input's top: what is said in the well, the state and the buttons under it (as the Voice page has it) */
+.desk .live .cbar button { margin: 0; }
+.desk .live .cbar .switch { gap: 8px; }
+.desk .live .cbar .switch .track { transform: scale(.8); margin: -3px; }
+.desk #vText .partial { color: var(--ink-3); }
+.desk #summary { color: var(--ink-2); }
+.desk .warnbox { margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--bad) 10%, transparent); color: var(--bad); font-size: 13.5px; }
 .desk .warnbox button { margin: 0 0 0 8px; }
-.desk .group { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
-.desk .fields { display: grid; grid-template-columns: 130px minmax(0, auto); gap: 8px 12px; align-items: center; justify-content: start; }
-.desk .fields > label:not(.check) { margin: 0; font-size: 13px; }
-.desk #settings:not(.on) .dim { opacity: .5; }
-.desk #wake { border-collapse: separate; border-spacing: 0 6px; margin: 4px 0 8px; }
-.desk #wake td { padding: 0 8px 0 0; }
-.desk #wake input.phrase { width: 150px; }
-.desk #wake input.dir { width: 190px; }
-.desk #wake.off input.phrase { color: var(--muted); }
-.desk #voices { border-collapse: separate; border-spacing: 0 4px; margin: 4px 0 8px; }
-.desk #voices td { padding: 0 12px 0 0; font-size: 13px; vertical-align: top; }
-.desk #voices tr.enrollment td { font-size: 12px; color: var(--muted); }
-.desk #voices tr.enrollment td:first-child { padding-left: 14px; white-space: nowrap; }
-.desk #voices .said { font-style: italic; color: var(--ink); max-width: 520px; }
-.desk #voices .low { color: var(--bad); }
-.desk .phrase-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0; }
+.desk #vMsg { margin: 0 4px 8px; }
+
+/* wake phrases and voices: a row each in their well */
+.desk .wrow { display: flex; flex-wrap: wrap; gap: 8px; }
+.desk .wrow input.phrase { width: 150px; }
+.desk .wrow input.dir { width: 190px; }
+.desk #wake.off .wrow input.phrase { color: var(--ink-3); }
+.desk .vrow { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+.desk .vrec { display: grid; grid-template-columns: 150px minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; padding: 0 0 10px 14px; font-size: 12.5px; color: var(--ink-3); }
+.desk .vrec .said { font-style: italic; color: var(--ink-2); }
+.desk .vrec .low { color: var(--bad); }
+.desk .phrase-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 3px 0; }
 .desk .phrase-row input.dir { width: 170px; }
-.desk .tablewrap { overflow-x: auto; }
-.desk #endpoints { border-collapse: collapse; width: 100%; margin: 6px 0 4px; }
-.desk #endpoints td { padding: 7px 10px 7px 0; border-top: 1px solid var(--line); vertical-align: middle; }
-.desk #endpoints tr.dim { opacity: .55; }
-.desk #endpoints td.empty { color: var(--muted); }
+.desk .perms { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+
+/* Audio: speech output as a service card, the endpoints a row each in a well (as the Voice page's endpoints) */
+.desk .card { margin: 0; }
+.desk .facts { display: flex; align-items: center; gap: 10px; padding: 10px 0 6px 54px; font-size: 13px; color: var(--ink-2); }
+.desk .facts b { color: var(--ink); font-weight: 600; }
+.desk .facts .sep, .desk .cbar .sep { width: 3px; height: 3px; border-radius: 50%; background: var(--rim-2); }
+.desk .eps { padding: 0; }
+.desk .eps .drow { padding: 14px 16px; }
+.desk .eps .ep { grid-template-columns: minmax(0, 1fr) auto; }
+.desk .ep-row { display: flex; align-items: center; gap: 12px; justify-content: flex-end; min-width: 0; }
+.desk .ep-row .msg { max-width: 300px; text-align: right; }
+.desk .ep-top .pill { margin-left: 0; }
+.desk #epEditor { margin-top: 16px; }
+.desk #epEditor[hidden] { display: none; }
+.desk #epEditor .card-head { margin-bottom: 4px; }
+.desk #epInState, .desk #epOutState { margin-left: 6px; }
+
+/* Activity: a well each that folds away, its lines in a code well */
+.desk details.fold { margin-bottom: 14px; }
+.desk details.fold > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.desk details.fold > summary::-webkit-details-marker { display: none; }
+.desk details.fold > summary::before { content: ""; width: 6px; height: 6px; border: solid var(--ink-3); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .15s; margin: 0 2px; }
+.desk details.fold[open] > summary::before { transform: rotate(45deg); }
+.desk details.fold > summary h3 { margin: 0; }
+.desk details.fold[open] > summary { margin-bottom: 10px; }
+.desk details.fold.sgroup { padding: 12px 16px; }
 
 /* Transcripts: days as headings, each phrase a row, newest first */
-.desk #trList { list-style: none; margin: 0; padding: 0; }
-.desk #trList li.day { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; margin: 16px 0 6px; }
-.desk #trList li.day:first-child { margin-top: 0; }
-.desk #trList li.tr-row { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); margin-bottom: 6px; overflow-wrap: anywhere; }
+.desk .tbar select { width: auto; }
+.desk #trList, .desk #trList ol { list-style: none; margin: 0; padding: 0; }
+.desk #trList ol.dwell { padding: 0 16px; }
+.desk #trList li.day h2 { margin-top: 18px; }
+.desk #trList li.tr-row { padding: 12px 0; border-top: 1px solid var(--rim); overflow-wrap: anywhere; }
+.desk #trList li.tr-row:first-child { border-top: 0; }
 .desk #trList li.tr-row.quiet { opacity: .6; }
-.desk #trList .top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+.desk #trList li.tr-note { margin: 18px 4px; }
+.desk #trMore { margin-top: 12px; }
+.desk #trList .top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--ink-3); }
 .desk #trList .top time { font-variant-numeric: tabular-nums; color: var(--ink); }
 .desk #trList .said { margin-top: 4px; }
-.desk #trList .sent { margin-top: 4px; color: var(--muted); font-size: 13px; }
-.desk #trList .why { margin-top: 2px; color: var(--muted); font-size: 12px; }
-.desk #trList li.tr-note { color: var(--muted); }
+.desk #trList .sent { margin-top: 4px; color: var(--ink-3); font-size: 13px; }
+.desk #trList .why { margin-top: 2px; color: var(--ink-3); font-size: 12px; }
+.desk #trList li.tr-note { color: var(--ink-3); }
 .desk #trList .top button { margin: 0; padding: 1px 8px; font-size: 12px; }
 .desk #trList .said.two { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 8px; align-items: baseline; }
-.desk #trList .said .who { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-.desk #trList .said .pk { color: var(--muted); font-size: 13px; }
-.desk #trList .said .meta { display: inline; margin: 0 0 0 6px; font-size: 11px; color: var(--muted); }
-.desk #trList .said.two + .said.two { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--line); }
-.desk #trList .said .pct { margin-left: 6px; font-size: 11px; color: var(--muted); }
+.desk #trList .said .who { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); }
+.desk #trList .said .pk { color: var(--ink-3); font-size: 13px; }
+.desk #trList .said .meta { display: inline; margin: 0 0 0 6px; font-size: 11px; color: var(--ink-3); }
+.desk #trList .said.two + .said.two { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--rim); }
+.desk #trList .said .pct { margin-left: 6px; font-size: 11px; color: var(--ink-3); }
 .desk #trList .said .pct.weak { color: var(--warn); font-weight: 600; }
 .desk #trList .said mark { background: color-mix(in srgb, var(--warn) 35%, transparent); color: inherit; border-radius: 3px; }
-.desk #trList .said .near { background: color-mix(in srgb, var(--accent) 14%, transparent); border-radius: 3px; }
+.desk #trList .said .near { background: color-mix(in srgb, var(--teal) 14%, transparent); border-radius: 3px; }
 .desk #trMore[hidden] { display: none; }
 
 /* Status: a summary (a tile for the worst state, what needs a look, when), then the checks by service, a well each,
@@ -108,7 +149,8 @@
 .desk .shead .sum b { font-size: 16px; font-weight: 650; }
 .desk .shead .sum span { font-size: 13px; color: var(--ink-2); }
 .desk .shead button { margin: 0; }
-.desk .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; align-items: start; }
+.desk .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 14px; align-items: start; }
+.desk .sgrid + .sgrid { margin-top: 14px; }
 .desk .sgroup { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: 16px; padding: 12px 16px 8px; min-width: 0; }
 .desk .sgroup h3 { margin: 0 0 4px; font-size: 13.5px; }
 .desk .srow { display: grid; grid-template-columns: 10px minmax(110px, 38%) 1fr; gap: 2px 10px; align-items: baseline; padding: 7px 0; }
@@ -123,9 +165,8 @@
 @media (max-width: 560px) {
   .desk .sgrid { grid-template-columns: minmax(0, 1fr); }
   .desk .srow { grid-template-columns: 10px 1fr; } .desk .sdet { grid-column: 2; }
-}
-@media (max-width: 480px) {
-  .desk .kv { grid-template-columns: 90px 1fr; } .desk .fields { grid-template-columns: 1fr; }
-  .desk #wake, .desk #wake tbody, .desk #wake tr, .desk #wake td { display: block; }
-  .desk #wake tr { margin-bottom: 10px; } .desk #wake td { padding: 0 0 4px; }
+  .desk .drow { grid-template-columns: minmax(0, 1fr); }
+  .desk .vrec { grid-template-columns: minmax(0, 1fr) auto; } .desk .vrec .when { grid-column: 1 / -1; }
+  .desk .facts { padding-left: 0; }
+  .desk .ep-row { margin-top: 10px; } .desk .ep-row .msg { flex: 1; max-width: none; text-align: left; }
 }
