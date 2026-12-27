@@ -18,8 +18,8 @@ import sys
 
 import objc
 import rumps
-from AppKit import (NSApplication, NSBackingStoreBuffered, NSMakeRect, NSViewHeightSizable, NSViewWidthSizable,
-                    NSWindow, NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable, NSWindowStyleMaskResizable,
+from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSApplicationActivationPolicyRegular,
+                    NSBackingStoreBuffered, NSMakeRect, NSViewHeightSizable, NSViewWidthSizable, NSWindow, NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable, NSWindowStyleMaskResizable,
                     NSWindowStyleMaskTitled)
 from Foundation import NSObject, NSURL, NSURLRequest
 from PyObjCTools import AppHelper
@@ -53,6 +53,20 @@ class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate"
         self.log.warning("web UI window could not load: %s", error.localizedDescription())
 
 
+class _WebView(WKWebView):
+    """A click on the window while Dispatch isn't the active app goes to the page too, not only to activating it."""
+
+    def acceptsFirstMouse_(self, event):
+        return True
+
+
+class _WindowDelegate(NSObject, protocols=[objc.protocolNamed("NSWindowDelegate")]):
+    """Closing the window takes Dispatch back out of the Dock (LSUIElement: a menu bar app otherwise)."""
+
+    def windowWillClose_(self, note):
+        NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+
+
 class AppWindow:
     """The web UI in a native window. Made on first show; closing it hides it (the UI keeps running)."""
 
@@ -61,6 +75,7 @@ class AppWindow:
         self.win = None
         self.web = None
         self.nav = None
+        self.delegate = None
 
     def show(self):
         if self.win is None:
@@ -70,7 +85,9 @@ class AppWindow:
             win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(rect, style, NSBackingStoreBuffered, False)
             win.setTitle_("Dispatch")
             win.setReleasedWhenClosed_(False)
-            web = WKWebView.alloc().initWithFrame_configuration_(rect, WKWebViewConfiguration.alloc().init())
+            self.delegate = _WindowDelegate.alloc().init()
+            win.setDelegate_(self.delegate)
+            web = _WebView.alloc().initWithFrame_configuration_(rect, WKWebViewConfiguration.alloc().init())
             web.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
             self.nav = _Navigation.alloc().initWithLog_(self.log)
             web.setNavigationDelegate_(self.nav)
@@ -78,6 +95,8 @@ class AppWindow:
             win.center()
             self.win, self.web = win, web
             web.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(self.base + "/")))
+        # while the window is open, Dispatch is in the Dock and the app switcher with its icon
+        NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyRegular)
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         self.win.makeKeyAndOrderFront_(None)
 
