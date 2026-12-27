@@ -6,7 +6,7 @@ SERVICE := local.dispatch
 UI := local.dispatch-ui
 WATCHDOG := local.dispatch-watchdog
 
-.PHONY: app install uninstall restart status logs test cli notes-install notes-uninstall notes-restart notes-status notes-url notes-icons notes-logs watchdog-install watchdog-uninstall watchdog-logs
+.PHONY: app install uninstall restart status logs test cli notes-install notes-uninstall notes-restart notes-status notes-url notes-icons notes-logs watchdog-install watchdog-uninstall watchdog-logs android
 
 # Build "Dispatch.app" (app/build.sh), install it to ~/Applications and load its two LaunchAgents: the service
 # (local.dispatch, the app's executable with --service: speech, TTS, HTTP on :8881) and the UI (local.dispatch-ui:
@@ -75,6 +75,10 @@ notes-icons:
 
 notes-logs:
 	@tail -f $(HOME)/Library/Logs/dispatch-notes.log
+
+# The Android assistant app (android/): a signed APK, served by the notes viewer at /download/dispatch-assistant.apk
+android:
+	android/build.sh
 
 # The watchdog is its own LaunchAgent (a separate process, so it works while the service is hung): it keeps the three jobs
 # above running and answering (dispatch/watchdog.py). Installed separately, like the notes viewer. Its log is dispatch-watchdog.log.
