@@ -444,6 +444,7 @@ details.step[open] > summary > .ico:last-child { transform: rotate(180deg); }
 .tile.big svg.i { width: 21px; height: 21px; }
 .tile.big.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: none; }
 .tile.big.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); box-shadow: none; }
+.tile.big.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); box-shadow: none; }
 .svc .btn { display: inline-flex; align-items: center; gap: 6px; }
 .svc .btn svg.i { width: 14px; height: 14px; }
 .wave { flex: none; display: inline-flex; gap: 3px; align-items: center; height: 18px; color: var(--teal); }

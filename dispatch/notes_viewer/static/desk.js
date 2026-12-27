@@ -173,6 +173,16 @@
       <pre id="log"></pre></details>
     </section>
 
+    <!-- the checks, by service: a summary, then a well per service (loadStatus) -->
+    <section class="status-page wide" data-tab="status">
+      <div class="shead">
+        <span class="tile big" id="statusTile"></span>
+        <div class="sum"><b id="statusHead">Checking&hellip;</b><span id="statusSummary"></span></div>
+        <button id="statusRefresh">Refresh</button>
+      </div>
+      <div id="statusList" class="sgrid"></div>
+    </section>
+
     <section class="desk-card wide" data-tab="status">
       <h2>Controls</h2>
       <div class="hrow">
@@ -190,11 +200,6 @@
       <div id="phoneQr"></div>
     </section>
 
-    <section class="desk-card wide" data-tab="status">
-      <h2>Status</h2>
-      <div class="msg" id="statusSummary">checking&hellip;</div>
-      <div id="statusList"></div>
-    </section>
 </div>`;
 
   let root = null; // the tabs' page, built on the first mount (build)
@@ -1020,27 +1025,58 @@
     $("trRefresh").onclick = () => loadTranscripts(false);
     $("trMore").onclick = () => loadTranscripts(true);
 
-    // Status tab: the checks of every service (GET /v1/status), refreshed every few seconds while the tab is shown
+    // Status tab: the checks of every service (GET /v1/status), refreshed every few seconds while the tab is shown. The
+    // service groups them by where they are checked; here they are by service: Dispatch itself, its speech in and out,
+    // its endpoints, the notes viewer and home control (a group this doesn't know keeps its own name)
     const STATUS_DOT = { ok: "ok", warn: "warn", down: "bad" };
+    const SERVICES = ["Dispatch", "Speech in and out", "Audio endpoints", "Notes viewer", "Home control"];
+    function serviceOf(group, item) {
+      if (/^Endpoint /.test(item.name)) return ["Audio endpoints", item.name.replace(/^Endpoint /, "")];
+      if (group === "Service" && /speech|voice|VAD|Kokoro|Parakeet|Canary/i.test(item.name)) return ["Speech in and out", item.name];
+      if (["Launch agents", "Watchdog", "Service", "Logs"].includes(group)) return ["Dispatch", item.name];
+      if (["House agent", "Home Assistant"].includes(group)) return ["Home control", item.name];
+      return [group, item.name];
+    }
     async function loadStatus() {
       if (shown !== "status") return;
+      const AV = window.agentView;
       try {
         const st = await api("/v1/status");
         const c = st.counts;
-        $("statusSummary").textContent = `${c.ok} ok · ${c.warn} warn · ${c.down} down · checked ${new Date(st.generated * 1000).toLocaleTimeString()}`;
-        $("statusList").replaceChildren(...st.groups.map(g => el("div", { className: "statusGroup" },
-          el("h3", {}, g.name),
-          ...g.items.flatMap(it => [
-            el("div", { className: "statusRow" },
-              el("span", { className: `dot ${STATUS_DOT[it.status] || "bad"}`, title: it.status }),
-              el("span", { className: "statusName" }, it.name),
-              el("span", { className: "statusDetail" }, it.detail)),
-            ...(it.recent || []).map(line => el("div", { className: "statusLine" }, line)),
-          ]))));
+        const worst = c.down ? "bad" : c.warn ? "warn" : "ok";
+        const tile = $("statusTile");
+        tile.className = `tile big ${worst}`;
+        tile.replaceChildren(AV.icon(worst === "ok" ? "check" : "failed"));
+        const look = c.warn + c.down;
+        $("statusHead").textContent = c.down ? `${c.down} ${c.down === 1 ? "check is" : "checks are"} down`
+          : "All systems running";
+        $("statusSummary").textContent = [look ? `${look} ${look === 1 ? "thing needs" : "things need"} a look` : `${c.ok} checks ok`,
+          `checked ${new Date(st.generated * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`].join(" · ");
+        const by = new Map(SERVICES.map(s => [s, []]));
+        for (const g of st.groups) {
+          for (const it of g.items) {
+            const [svc, name] = serviceOf(g.name, it);
+            if (!by.has(svc)) by.set(svc, []);
+            by.get(svc).push({ ...it, name });
+          }
+        }
+        $("statusList").replaceChildren(...[...by].filter(([, items]) => items.length).map(([svc, items]) =>
+          el("section", { className: "sgroup" },
+            el("h3", {}, svc),
+            ...items.flatMap(it => [
+              el("div", { className: "srow" },
+                el("span", { className: `dot ${STATUS_DOT[it.status] || "bad"}`, title: it.status }),
+                el("span", { className: "sname" }, it.name),
+                el("span", { className: "sdet" }, it.detail)),
+              ...(it.recent || []).map(line => el("div", { className: "sline" }, line)),
+            ]))));
       } catch (e) {
-        $("statusSummary").textContent = "The service is not answering.";
+        $("statusTile").className = "tile big bad";
+        $("statusHead").textContent = "The service is not answering.";
+        $("statusSummary").textContent = "";
       }
     }
+    $("statusRefresh").onclick = loadStatus;
 
     // Phone setup: the notes site's link as a QR code (GET /v1/phone-setup, this Mac only), drawn here (vendor/qrcode.js)
     $("phoneQrShow").onclick = async () => {
@@ -1057,7 +1093,7 @@
     };
     return {
       show(section) {
-        root.querySelectorAll(".desk-card").forEach(sec => { sec.hidden = sec.dataset.tab !== section; });
+        root.querySelectorAll(".desk-card, .status-page").forEach(sec => { sec.hidden = sec.dataset.tab !== section; });
         startEvents();
         refresh(); refreshLog(); refreshWatchdog();
         timers = [setInterval(refresh, 2000), setInterval(refreshLog, 2000), setInterval(refreshWatchdog, 5000),

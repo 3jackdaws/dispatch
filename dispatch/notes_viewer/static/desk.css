@@ -100,19 +100,29 @@
 .desk #trList .said .near { background: color-mix(in srgb, var(--accent) 14%, transparent); border-radius: 3px; }
 .desk #trMore[hidden] { display: none; }
 
-/* Status: the checks from /v1/status, grouped by service */
-.desk .statusGroup { margin: 0 0 14px; }
-.desk .statusGroup h3 { margin: 8px 0 4px; }
-.desk .statusRow { display: grid; grid-template-columns: 12px minmax(150px, 240px) 1fr; gap: 2px 10px; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--line); }
-.desk .statusRow .dot { align-self: center; }
-.desk .statusName { font-weight: 500; }
-.desk .statusDetail { color: var(--muted); word-break: break-word; }
-.desk .statusLine { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); padding: 0 0 2px 22px; white-space: pre-wrap; word-break: break-all; }
+/* Status: a summary (a tile for the worst state, what needs a look, when), then the checks by service, a well each,
+   two to a row on a wide screen */
+.desk .status-page[hidden] { display: none; }
+.desk .shead { display: flex; align-items: center; gap: 12px; margin: 4px 2px 14px; }
+.desk .shead .sum { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.desk .shead .sum b { font-size: 16px; font-weight: 650; }
+.desk .shead .sum span { font-size: 13px; color: var(--ink-2); }
+.desk .shead button { margin: 0; }
+.desk .sgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; align-items: start; }
+.desk .sgroup { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: 16px; padding: 12px 16px 8px; min-width: 0; }
+.desk .sgroup h3 { margin: 0 0 4px; font-size: 13.5px; }
+.desk .srow { display: grid; grid-template-columns: 10px minmax(110px, 38%) 1fr; gap: 2px 10px; align-items: baseline; padding: 7px 0; }
+.desk .srow + .srow { border-top: 1px solid var(--rim); }
+.desk .srow .dot { width: 8px; height: 8px; align-self: center; }
+.desk .sname { font-weight: 550; min-width: 0; overflow-wrap: anywhere; }
+.desk .sdet { color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
+.desk .sline { font: 12px ui-monospace, Menlo, monospace; color: var(--ink-2); padding: 0 0 4px 20px; white-space: pre-wrap; word-break: break-all; }
 /* the phone setup QR: dark modules on white in either theme, so a camera reads it */
 .desk #phoneQr svg { display: block; width: 220px; height: 220px; margin-top: 10px; background: #fff; border-radius: 6px; }
 
 @media (max-width: 560px) {
-  .desk .statusRow { grid-template-columns: 12px 1fr; } .desk .statusDetail { grid-column: 2; }
+  .desk .sgrid { grid-template-columns: minmax(0, 1fr); }
+  .desk .srow { grid-template-columns: 10px 1fr; } .desk .sdet { grid-column: 2; }
 }
 @media (max-width: 480px) {
   .desk .kv { grid-template-columns: 90px 1fr; } .desk .fields { grid-template-columns: 1fr; }
