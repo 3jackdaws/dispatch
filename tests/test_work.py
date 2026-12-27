@@ -609,6 +609,23 @@ class FrontTranscriptTest(unittest.TestCase):
         self.assertTrue(pinned.file.endswith("worker.jsonl"))
         self.assertIsNone(agents.session_transcript(folder, "nope", projects))
 
+    def test_an_old_session_touched_without_a_timestamp_is_not_the_newest(self):
+        """Claude Code appends untimestamped lines (permission mode, title) to an old session still open elsewhere: its
+        mtime moves, but it isn't the session in use."""
+        tmp = tempfile.mkdtemp()
+        projects, folder = os.path.join(tmp, "projects"), os.path.join(tmp, "notes")
+        os.makedirs(folder)
+        d = agents.transcript_dirs(folder, projects)[0]
+        os.makedirs(d)
+        lines = {"old": [{"type": "user", "timestamp": "2026-12-24T19:52:48Z", "message": {"content": "x" * 100000}},
+                         {"type": "permission-mode", "permissionMode": "auto"}],
+                 "current": [{"type": "user", "timestamp": "2026-12-27T05:02:00Z", "message": {"content": "hi"}}]}
+        for i, sid in enumerate(("old", "current")):
+            with open(os.path.join(d, f"{sid}.jsonl"), "w") as f:
+                f.writelines(json.dumps(line) + "\n" for line in lines[sid])
+            os.utime(os.path.join(d, f"{sid}.jsonl"), (2000 - i, 2000 - i))  # the old one written last
+        self.assertTrue(agents.latest_transcript(folder, projects, workers=set()).endswith("current.jsonl"))
+
     def test_worker_sessions_from_the_workers_folder(self):
         store = work.Store(os.path.join(tempfile.mkdtemp(), "workers"))
         self.assertEqual(agents.worker_sessions(store.root), frozenset())

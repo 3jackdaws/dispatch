@@ -9,7 +9,7 @@ after `window` seconds without a prompt, the next one starts with /clear. "clear
 nothing is sent until the user has answered that themselves (screen -r).
 
 Claude Code writes each session's transcript to ~/.claude/projects/<directory, - for /.>/<session>.jsonl
-(/clear starts a new one); Transcript follows the newest one and turns it into messages for the app.
+(/clear starts a new one); Transcript follows the one last active and turns it into messages for the app.
 """
 import glob
 import hashlib
@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 
 from .. import prompt_meta
 from .launch import in_home
@@ -204,12 +205,62 @@ def transcript_dirs(path, projects=PROJECTS):
 
 
 def latest_transcript(path, projects=PROJECTS, workers=None):
-    """The newest session transcript in path, leaving out dispatch work workers' sessions (they run in the same folders
+    """The session transcript in path that was last active (last_active), leaving out dispatch work workers' sessions (they run in the same folders
     but are sessions of their own; workers: their session ids, default worker_sessions())."""
     skip = worker_sessions() if workers is None else workers
     files = [f for d in transcript_dirs(path, projects) for f in glob.glob(os.path.join(d, "*.jsonl"))
              if os.path.basename(f)[:-len(".jsonl")] not in skip]
-    return max(files, key=os.path.getmtime, default=None)
+    return max(files, key=last_active, default=None)
+
+
+_active = {}  # transcript -> ((mtime, size), when it was last active)
+TAIL_CHUNK = 65536
+
+
+def last_active(path):
+    """When a session transcript was last active: the time of its last timestamped line, else (none yet) the file's
+    mtime. Not just the mtime: Claude Code also appends lines with no timestamp (permission mode, title, ...) to an old
+    session, e.g. one left open in another screen, which would make a days-old session look like the newest. Read from
+    the end, and again only when the file changed."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return 0
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _active.get(path)
+    if hit and hit[0] == sig:
+        return hit[1]
+    when, size = None, TAIL_CHUNK
+    try:
+        with open(path, "rb") as f:
+            while when is None:
+                f.seek(max(0, st.st_size - size))
+                lines = f.read().split(b"\n")
+                whole = size >= st.st_size
+                for line in reversed(lines if whole else lines[1:]):  # the first may be cut off
+                    if b'"timestamp"' not in line:
+                        continue
+                    try:
+                        when = _epoch(json.loads(line).get("timestamp"))
+                    except (ValueError, AttributeError):
+                        continue
+                    if when is not None:
+                        break
+                if whole:
+                    break
+                size *= 4
+    except OSError:
+        pass
+    when = st.st_mtime if when is None else when
+    _active[path] = (sig, when)
+    return when
+
+
+def _epoch(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
 
 
 def session_transcript(path, session, projects=PROJECTS):
@@ -359,7 +410,7 @@ def turn_start(entry):
 
 
 class Transcript:
-    """Follows the newest transcript of a directory's sessions, reading only what was added since; or, given session,
+    """Follows the last active transcript of a directory's sessions (latest_transcript), reading only what was added since; or, given session,
     that one session's (a dispatch work worker's)."""
 
     def __init__(self, path, projects=PROJECTS, session=None):
