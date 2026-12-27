@@ -370,14 +370,18 @@ class Http(unittest.TestCase):
             _, _, body = self.request(f"/api/agent?session={SID}&source=house", headers=self.cookie())
             self.assertIsNone(json.loads(body)["session"])
 
-    def test_the_sections_are_in_a_menu_not_a_tab_bar(self):
+    def test_the_sections_are_a_tab_bar_and_a_menu(self):
+        # the phone's tab bar (Calm Well), the sidebar on a wide screen, and the menu the Mac's own tabs are in
         _, _, body = self.request("/", headers=self.cookie())
         page = body.decode()
-        self.assertNotIn('class="tabbar"', page)
+        tabbar = page[page.index('id="tabbar"'):page.index('</nav>', page.index('id="tabbar"'))]
+        menu = page[page.index('id="menu" class="menu"'):]
+        for href in ("#/files/", "#/agent", "#/voice", "#/schedule"):
+            self.assertIn(f'href="{href}"', tabbar)
+            self.assertIn(f'href="{href}"', menu)
+        self.assertIn('id="mac-tab"', tabbar)
         self.assertIn('id="menu-btn"', page)
         self.assertIn('aria-expanded="false" aria-controls="menu"', page)
-        for href in ("#/files/", "#/agent", "#/voice", "#/schedule"):
-            self.assertIn(f'href="{href}"', page)
         self.assertIn('maxlength="2000"', page)  # the text box, as long as voice_control.PROMPT_MAX allows
         self.assertEqual(voice_control.PROMPT_MAX, 2000)
 

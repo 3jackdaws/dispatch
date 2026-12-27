@@ -23,6 +23,8 @@
   const actionsEl = document.getElementById('actions');
   const menu = document.getElementById('menu');
   const menuBtn = document.getElementById('menu-btn');
+  const tabbar = document.getElementById('tabbar');
+  const macTab = document.getElementById('mac-tab');
   const scrim = document.getElementById('scrim');
   const promptForm = document.getElementById('prompt');
   const promptText = document.getElementById('prompt-text');
@@ -35,7 +37,7 @@
   const NOTE_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
   const SHOW_LAST = 150; // turns rendered at once in a session; earlier ones load on request
   const TEXT_LIMIT = 2_000_000;
-  const BADGE = { folder: 'DIR', markdown: 'MD', html: 'HTML', image: 'IMG', pdf: 'PDF', text: 'TXT', binary: 'BIN' };
+  const FILE_ICON = { folder: 'folder', markdown: 'note', html: 'code', image: 'image', pdf: 'file', text: 'note', binary: 'file' };
   const KIND_LABEL = { folder: 'Folder', markdown: 'Markdown', html: 'HTML', image: 'Image', pdf: 'PDF', text: 'Text', binary: 'File' };
   const LAST_SECTION = 'nv.section'; // localStorage: the section the app opens on
   const SECTION_HOME = { files: '#/files/', view: '#/files/', agent: '#/agent', house: '#/agent', workers: '#/agent', voice: '#/voice', schedule: '#/schedule' };
@@ -123,8 +125,9 @@
       backBtn.hidden = true;
       backBtn.onclick = null;
     }
+    document.body.classList.toggle('has-back', !!back); // a section's own page has the large title, as the phone's apps
     actionsEl.replaceChildren(...actions.filter(Boolean)); // an action may be null (the picker, off the Mac)
-    for (const a of menu.querySelectorAll('a')) {
+    for (const a of [...menu.querySelectorAll('a'), ...tabbar.querySelectorAll('a')]) {
       a.classList.toggle('on', a.dataset.tab === tab);
       if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
@@ -140,6 +143,7 @@
     menu.classList.add('open');
     scrim.classList.add('open');
     menuBtn.setAttribute('aria-expanded', 'true');
+    macTab.setAttribute('aria-expanded', 'true');
     (menu.querySelector('a.on') || menu.querySelector('a')).focus();
   }
 
@@ -150,10 +154,12 @@
     menu.style.transform = '';
     scrim.classList.remove('open');
     menuBtn.setAttribute('aria-expanded', 'false');
-    if (refocus && inside) menuBtn.focus();
+    macTab.setAttribute('aria-expanded', 'false');
+    if (refocus && inside) (menuBtn.offsetParent ? menuBtn : macTab).focus();
   }
 
   menuBtn.addEventListener('click', () => (menuOpen() ? closeMenu() : openMenu()));
+  macTab.addEventListener('click', () => (menuOpen() ? closeMenu() : openMenu())); // the tab bar's, for the Mac's tabs
   scrim.addEventListener('click', () => closeMenu());
   // a link closes it, also one to the section already shown (no hashchange then)
   menu.addEventListener('click', (ev) => { if (ev.target.closest('a')) closeMenu(); });
@@ -299,7 +305,7 @@
       class: 'row',
       href: e.type === 'dir' ? `#/files/${enc(e.path)}` : `#/view/${enc(e.path)}`,
     },
-      h('span', { class: `badge ${e.kind}` }, BADGE[e.kind] || 'FILE'),
+      h('span', { class: `ftile ${e.kind}`, title: KIND_LABEL[e.kind] || 'File' }, AV.icon(FILE_ICON[e.kind] || 'file')),
       h('span', { class: 'main' },
         // a note by its title (its front matter's, or its first heading), its file name under it
         h('div', { class: 'name' }, e.title || e.name),
@@ -549,6 +555,7 @@
       }
       for (const t of turns.slice(start)) nodes.push(AV.turnNode(t, turnOpts(opened)));
       for (const p of waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
+      if (data.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), 'Working…'));
       if (!turns.length && !waiting.length) {
         nodes.push(h('p', { class: 'muted empty' }, 'Nothing yet: say the agent\'s wake phrase, a request, then the submit word, or type below.'));
       }
@@ -683,18 +690,25 @@
     if (!vv) return;
     const s = document.body.style;
     const atBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
-    if (document.activeElement === promptText && vv.height < window.innerHeight - 40) {
+    const kb = document.activeElement === promptText && vv.height < window.innerHeight - 40;
+    if (kb) {
       s.top = `${vv.offsetTop}px`;
       s.bottom = 'auto';
       s.height = `${vv.height}px`;
     } else {
       s.top = s.bottom = s.height = '';
     }
+    document.body.classList.toggle('kb', kb); // the tab bar is under the keyboard: the composer sits on it instead
     if (atBottom) app.scrollTop = app.scrollHeight;
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', fitViewport);
     window.visualViewport.addEventListener('scroll', fitViewport);
+  }
+  // the composer floats over the page: the page leaves its height free at the bottom (app.css, --dock-h)
+  const micbar = document.querySelector('.micbar');
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => document.body.style.setProperty('--dock-h', `${micbar.offsetHeight}px`)).observe(micbar);
   }
   promptText.addEventListener('focus', () => setTimeout(fitViewport, 50));
   promptText.addEventListener('blur', () => setTimeout(fitViewport, 50));
@@ -807,7 +821,7 @@
       const nodes = AV.workerTurns(w.messages, turnOpts(opened));
       if (!w.messages.length) nodes.push(h('p', { class: 'muted' }, 'Nothing yet.'));
       for (const p of pending) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
-      if (w.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'dot warn' }), w.doing ? `Working: ${w.doing}` : 'Working…'));
+      if (w.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), w.doing ? `Working: ${w.doing}` : 'Working…'));
       box.replaceChildren(...nodes);
       // as the desktop's box: it goes to the worker, and a closed or failed one takes nothing
       promptText.disabled = !w.can_tell;
@@ -940,24 +954,24 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
+  // a timer, alarm or scheduled request: what and where on the left, the time left large on the right
   function scheduleRow(e, on, cancel) {
     const what = e.label || (e.kind === 'action' ? e.prompt : e.kind) || e.kind;
     const at = new Date(e.due).toLocaleTimeString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
     const facts = [e.endpoint_name || e.endpoint, e.action === 'prompt' ? `to ${e.target}` : null,
       e.every ? `repeats ${e.every}` : null, at].filter(Boolean).join(' · ');
-    const icon = { timer: '⏱', alarm: '⏰', action: '↻' }[e.kind] || '•'; // as the Dispatch web UI's schedule cards
-    return h('div', { class: 'ep sched' },
-      h('div', { class: 'card-head' }, h('span', null, h('span', { class: 'sched-icon' }, icon), what),
-        h('span', { class: 'pill' }, e.kind)),
+    return h('div', { class: `sitem ${e.kind}` },
+      h('div', { class: 'sk' }, e.kind),
+      h('div', { class: 'stitle' }, what),
       e.label && e.kind === 'action' && e.prompt ? h('div', { class: 'meta' }, e.prompt) : null,
-      h('div', { class: 'sched-row' },
+      h('div', { class: 'meta' }, facts),
+      h('div', { class: 'sright' },
         h('span', { class: 'sched-left', 'data-due': String(e.due) }, leftText((e.due - Date.now()) / 1000)),
         h('button', {
           class: 'btn danger',
           disabled: !on || null,
           onclick: () => cancel(e.id, what),
-        }, 'Cancel')),
-      h('div', { class: 'meta' }, facts));
+        }, 'Cancel')));
   }
 
   function scheduleView(sched, note, cancel) {
