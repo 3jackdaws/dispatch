@@ -358,6 +358,7 @@ def transcripts():
 WORKER_ID = re.compile(r"^\d{4}-\d{4}-[0-9a-f]{4,8}$")  # work.new_id(): MMDD-HHMM-<hex>
 WORKER_FIELDS = ("id", "title", "label", "status", "doing", "started", "ended", "error", "tells", "delivered")
 WORKER_ROLES = ("user", "assistant", "tool")  # a transcript's messages shown (not slash commands)
+WORKER_OUTPUT = ("command", "output", "error")  # what a Bash call shows when it is opened
 WORKER_OPEN = ("running", "idle")  # a worker whose session takes a follow-up (work.tell refuses the rest)
 
 
@@ -401,12 +402,13 @@ def _worker(wid):
 
 
 def worker(wid):
-    """(HTTP status, one worker's row with busy, its messages ({role, text, time}) and whether a follow-up can be typed
-    to it (can_tell, with the reason when not)."""
+    """(HTTP status, one worker's row with busy, its messages ({role, text, time}, and a Bash call's command, output and
+    error) and whether a follow-up can be typed to it (can_tell, with the reason when not)."""
     status, body = _worker(wid)
     if status != 200:
         return status, body
-    msgs = [{"role": m.get("role"), "text": str(m.get("text") or ""), "time": m.get("time")}
+    msgs = [{"role": m.get("role"), "text": str(m.get("text") or ""), "time": m.get("time"),
+             **{k: m[k] for k in WORKER_OUTPUT if k in m}}
             for m in body.get("messages") or [] if isinstance(m, dict) and m.get("role") in WORKER_ROLES]
     out = {**_worker_row(body), "busy": bool(body.get("busy")), "messages": msgs}
     out["can_tell"], out["reason"] = _can_tell(out["status"])

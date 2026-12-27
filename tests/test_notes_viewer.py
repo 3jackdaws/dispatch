@@ -161,6 +161,48 @@ class Transcripts(unittest.TestCase):
         self.assertEqual(body["turns"][0]["text"], "hi there")
         self.assertEqual(body["turns"][1]["text"], "Hello **world**")
         self.assertEqual(body["turns"][1]["tools"], 1)
+        self.assertEqual(body["turns"][1]["calls"], [{"text": "Bash", "time": "2026-12-22T10:00:05Z", "command": "",
+                                                       "output": "ok", "error": False}])
+        self.assertNotIn("calls", body["turns"][0])
+
+    def test_a_turns_tool_calls_and_a_bash_calls_output(self):
+        # the Agent page opens a turn's calls; a Bash call to its command and output, which comes on a later line
+        sid = "66666666-6666-4666-8666-666666666666"
+        path = PROJECTS / f"{sid}.jsonl"
+
+        def call(tid, name, args, ts):
+            return {"type": "assistant", "timestamp": ts, "message": {"role": "assistant", "stop_reason": "tool_use",
+                    "content": [{"type": "tool_use", "id": tid, "name": name, "input": args}]}}
+
+        def result(tid, text, error=False):
+            return {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": text}], "is_error": error}]}}
+
+        lines = [{"type": "user", "message": {"role": "user", "content": "what changed"}},
+                 call("t1", "Bash", {"command": "git status --short", "description": "Show changes"}, "2026-12-22T10:00:01Z"),
+                 result("t1", " M doc.md"),
+                 call("t2", "Read", {"file_path": "/x/doc.md"}, "2026-12-22T10:00:02Z"),
+                 result("t2", "# Hello"),
+                 call("t3", "Bash", {"command": "false"}, "2026-12-22T10:00:03Z"),
+                 result("t3", "Exit code 1", error=True),
+                 call("t4", "Bash", {"command": "sleep 60"}, "2026-12-22T10:00:04Z")]
+        path.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        try:
+            _, body = agent_view.current(sid)
+            turn = body["turns"][1]
+            self.assertEqual((turn["role"], turn["text"], turn["tools"]), ("assistant", "", 4))
+            self.assertEqual([(c["text"], c.get("command"), c.get("output"), c.get("error")) for c in turn["calls"]],
+                             [("Bash Show changes", "git status --short", "M doc.md", False),
+                              ("Read /x/doc.md", None, None, None),  # only a Bash call opens to its output
+                              ("Bash false", "false", "Exit code 1", True),
+                              ("Bash sleep 60", "sleep 60", None, False)])  # still running
+            with path.open("a") as f:  # its result is written: the next read has it
+                f.write(json.dumps(result("t4", "done")) + "\n")
+            os.utime(path, (time.time() + 5, time.time() + 5))
+            _, body = agent_view.current(sid)
+            self.assertEqual(body["turns"][1]["calls"][-1]["output"], "done")
+        finally:
+            path.unlink()
 
     def test_a_prompt_queued_while_claude_was_busy_is_shown(self):
         # what is typed (or said) while Claude answers is written as a queued_command attachment, not a user line
@@ -459,7 +501,8 @@ def _worker(wid, status, report_to, label):
             "screen": "dispatch-worker-x", "tells": 0, "reports": 0, "dismissed": None, "doing": "Bash Run the tests",
             "busy": status == "running",
             "messages": [{"role": "user", "text": "the task", "time": "2026-12-26T10:00:00Z"},
-                         {"role": "tool", "text": "Bash Run the tests", "time": "2026-12-26T10:00:01Z"},
+                         {"role": "tool", "text": "Bash Run the tests", "time": "2026-12-26T10:00:01Z",
+                          "command": "make test", "output": "OK", "error": False, "id": "x"},
                          {"role": "command", "text": "/clear", "time": None},
                          {"role": "assistant", "text": "Done.", "time": "2026-12-26T10:00:02Z", "extra": "x"}]}
 
@@ -946,6 +989,8 @@ class Workers(_Relay):
         self.assertEqual((w["status"], w["busy"], w["can_tell"], w["reason"]), ("idle", False, True, None))
         self.assertEqual([m["role"] for m in w["messages"]], ["user", "tool", "assistant"])  # no slash commands
         self.assertEqual(set(w["messages"][2]), {"role", "text", "time"})
+        self.assertEqual({k: w["messages"][1].get(k) for k in ("command", "output", "error", "id")},
+                         {"command": "make test", "output": "OK", "error": False, "id": None})  # a Bash call opens to these
         for key in ("prompt", "dir", "session", "screen", "endpoint", "report_to"):
             self.assertNotIn(key, w)
         self.assertEqual(self.call("/api/voice/workers/1226-1500-abcd", method="GET")[0], 401)

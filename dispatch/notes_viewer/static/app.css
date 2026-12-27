@@ -442,6 +442,18 @@ li.subagent .sub-report { padding: 8px 0 0; font-size: 14px; cursor: auto; }
 .tool-run summary { cursor: pointer; padding: 6px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-run ul { margin: 2px 0 6px; padding-left: 20px; overflow-wrap: anywhere; }
 .tool-run li { margin: 2px 0; }
+.tool-call summary { padding: 2px 0; white-space: normal; }
+.tool-call summary:hover { color: var(--fg); }
+.tool-box { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.tool-box pre {
+  margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto; color: var(--fg);
+  font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.tool-box .tool-command { font-weight: 600; border-bottom: 1px solid var(--line); }
+.tool-box .tool-output.bad { color: #cf222e; }
+.tool-pending { padding: 8px 10px; font-style: italic; }
+.tool-call pre.bad { color: #cf222e; }
+.tool-pending { margin: 4px 0 8px; font-style: italic; }
 .working { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin: 10px 4px 16px; }
 .working .dot { animation: nv-pulse 1.2s ease-in-out infinite; }
 @keyframes nv-pulse { 50% { opacity: 0.3; } }

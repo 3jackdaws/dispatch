@@ -2,7 +2,8 @@
 
 Only the session Dispatch's notes agent has now is read (the server asks Dispatch which one it is); there is no list of
 sessions and no way to name another. Transcripts are JSONL files in ~/.claude/projects/<mangled cwd>/<session id>.jsonl.
-Tool calls and results are counted, not shown. Parsed sessions are cached by (mtime, size), so polling is cheap. A session also lists its sub-agents
+An assistant turn has its tool calls as Dispatch's parser labels them (voice/agent.py messages), a Bash call with its
+command and output. Parsed sessions are cached by (mtime, size), so polling is cheap. A session also lists its sub-agents
 (the Agent tool's runs), read with Dispatch's parser (voice/agent.py) and cached by the same ETag.
 """
 import hashlib
@@ -72,6 +73,7 @@ def worker_report(text):
 
 def _parse(path):
     turns, title, count, active = [], None, 0, None
+    calls = {}  # tool_use id -> its Bash call, until the result line gives it its output
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -97,6 +99,8 @@ def _parse(path):
             content = msg.get("content")
             when = _iso_to_epoch(d.get("timestamp"))
             if kind == "user":
+                if isinstance(content, list):
+                    voice_runs.messages(d, calls)  # a tool's result, paired with its call
                 text = _human_text(content)
                 if text:
                     _, meta = prompt_meta.split(text)  # an older prompt, with the tags typed in
@@ -107,7 +111,7 @@ def _parse(path):
                 if not isinstance(content, list):
                     continue
                 if not turns or turns[-1]["role"] != "assistant":
-                    turns.append({"role": "assistant", "texts": [], "time": when, "tools": 0})
+                    turns.append({"role": "assistant", "texts": [], "time": when, "tools": 0, "calls": []})
                 turn = turns[-1]
                 for block in content:
                     if not isinstance(block, dict):
@@ -116,6 +120,7 @@ def _parse(path):
                         turn["texts"].append(block["text"].strip())
                     elif block.get("type") == "tool_use":
                         turn["tools"] += 1
+                turn["calls"] += [m for m in voice_runs.messages(d, calls) if m["role"] == "tool"]  # filled in by results
                 turn["time"] = when or turn["time"]
     out = []
     for t in turns:
@@ -162,7 +167,10 @@ def current(sid):
     data = _load(path)
     turns = [
         {"role": t["role"], "text": t["text"], "tools": t["tools"], "time": _iso(t["time"]),
-         **({"endpoint": t["endpoint"]} if t.get("endpoint") else {})}  # endpoint: where Dispatch sent it from
+         **({"endpoint": t["endpoint"]} if t.get("endpoint") else {}),  # endpoint: where Dispatch sent it from
+         # its tool calls: {text, time, and a Bash one's command, output and error}
+         **({"calls": [{k: v for k, v in c.items() if k not in ("role", "id")} for c in t["calls"]]}
+            if t.get("calls") else {})}
         for t in data["turns"]
     ]
     for t in turns:  # a worker's report: drawn as its collapsed card

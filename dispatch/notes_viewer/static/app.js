@@ -451,7 +451,8 @@
       when);
   }
 
-  function turnNode(t, base = '#/agent') {
+  // opened: the tool runs and Bash calls open in this conversation (toolRun)
+  function turnNode(t, base = '#/agent', opened = new Set()) {
     const when = t.time ? h('div', { class: 'stamp' }, fmtClock(t.time)) : null;
     if (t.role === 'user' && t.report) return reportNode(t, when, base);
     if (t.role === 'user') {
@@ -465,7 +466,8 @@
       for (const el of body.querySelectorAll('pre code')) { try { hljs.highlightElement(el); } catch (_) { /* plain */ } }
       parts.push(h('div', { class: 'bubble' }, body));
     }
-    if (t.tools) parts.push(h('div', { class: 'tools' }, `ran ${t.tools} tool${t.tools === 1 ? '' : 's'}`));
+    if (t.calls && t.calls.length) parts.push(toolRun(t.calls, opened));
+    else if (t.tools) parts.push(h('div', { class: 'tools' }, `ran ${t.tools} tool${t.tools === 1 ? '' : 's'}`));
     if (when) parts.push(when);
     return h('div', { class: 'turn assistant' }, ...parts);
   }
@@ -488,6 +490,7 @@
     let showing = SHOW_LAST;
     let first = true;
     let last = null;
+    const opened = new Set(); // the tool runs and Bash calls open, kept open as the conversation is redrawn
 
     // A prompt sent to the notes agent shows in its conversation at once, as pending: a typed one when it is sent, a
     // spoken one when it is submitted. draw drops it once the transcript has it (a user turn after the ones there were
@@ -543,7 +546,7 @@
         nodes.push(h('button', { class: 'btn more', onclick: () => { showing += SHOW_LAST; last = null; refresh(true); } },
           `Show ${Math.min(start, SHOW_LAST)} earlier`));
       }
-      for (const t of turns.slice(start)) nodes.push(turnNode(t));
+      for (const t of turns.slice(start)) nodes.push(turnNode(t, '#/agent', opened));
       for (const p of waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
       if (!turns.length && !waiting.length) {
         nodes.push(h('p', { class: 'muted empty' }, 'Nothing yet: say the agent\'s wake phrase, a request, then the submit word, or type below.'));
@@ -792,17 +795,41 @@
 
   const workersJson = async () => (await (await api('/api/voice/workers', { cache: 'no-store' })).json()).workers || [];
 
+  // A Bash call (it has an output, null until its result is in): its line opens to the command and what it printed.
+  // opened holds the keys of the open ones, so a redraw (the transcript is polled) keeps them open.
+  function toolCall(t, opened) {
+    if (!('output' in t)) return h('li', null, t.text);
+    const key = `${t.time}|${t.text}`;
+    return h('li', null, h('details', {
+      class: 'tool-call', open: opened.has(key),
+      ontoggle: (e) => { if (e.target.open) opened.add(key); else opened.delete(key); },
+    }, h('summary', null, t.text), h('div', { class: 'tool-box' },
+      t.command ? h('pre', { class: 'tool-command' }, `$ ${t.command}`) : null,
+      t.output == null ? h('div', { class: 'tool-pending' }, 'No output yet.')
+        : h('pre', { class: `tool-output${t.error ? ' bad' : ''}` }, t.output || '(no output)'))));
+  }
+
+  // tool calls in a row, folded into one line ("3 tool calls · the last one") that opens to the list of them;
+  // opened: the runs and Bash calls that are open, kept open when they are drawn again
+  function toolRun(run, opened) {
+    const key = `run|${run[0].time}|${run[0].text}`;
+    return h('details', {
+      class: 'tool-run', open: opened.has(key),
+      ontoggle: (e) => { if (e.target.open) opened.add(key); else opened.delete(key); },
+    },
+    h('summary', null, `${run.length} tool call${run.length === 1 ? '' : 's'}`, h('span', { class: 'clip' }, ` · ${run[run.length - 1].text}`)),
+    h('ul', null, run.map((t) => toolCall(t, opened))));
+  }
+
   // a worker's transcript: prompts and replies as a conversation's, and its tool calls folded into one line per run
-  function workerTurns(msgs) {
+  function workerTurns(msgs, opened = new Set()) {
     const nodes = [];
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
       if (m.role === 'tool') {
         const run = [m];
         while (i + 1 < msgs.length && msgs[i + 1].role === 'tool') run.push(msgs[++i]);
-        nodes.push(h('details', { class: 'tool-run' },
-          h('summary', null, `${run.length} tool call${run.length === 1 ? '' : 's'}`, h('span', { class: 'clip' }, ` · ${run[run.length - 1].text}`)),
-          h('ul', null, run.map((t) => h('li', null, t.text)))));
+        nodes.push(toolRun(run, opened));
       } else {
         nodes.push(turnNode({ role: m.role, text: m.text, time: m.time, tools: 0 }, '#/agent/worker'));
       }
@@ -822,6 +849,7 @@
     let first = true;
     let pending = []; // follow-ups sent, shown until the transcript has them
     let last = null;
+    const opened = new Set(); // the tool runs and Bash calls open, kept open as the transcript is redrawn
     const draw = (w) => {
       const f = workerFacts(w);
       head.replaceChildren(...[
@@ -831,7 +859,7 @@
         f.doing && !w.busy ? h('div', { class: `doing${f.dot === 'bad' ? ' bad' : ''}` }, f.doing) : null].filter(Boolean));
       const users = w.messages.filter((m) => m.role === 'user').map((m) => m.text).join('\n');
       pending = pending.filter((p) => Date.now() - p.at < 120_000 && !users.includes(p.text));
-      const nodes = workerTurns(w.messages);
+      const nodes = workerTurns(w.messages, opened);
       if (!w.messages.length) nodes.push(h('p', { class: 'muted' }, 'Nothing yet.'));
       for (const p of pending) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
       if (w.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'dot warn' }), w.doing ? `Working: ${w.doing}` : 'Working…'));
