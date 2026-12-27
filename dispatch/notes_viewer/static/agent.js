@@ -143,6 +143,13 @@
     code: '<path d="m9 8-4 4 4 4M15 8l4 4-4 4"/>',
     image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/>',
     file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
+    mac: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+    home: '<path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10"/>',
+    phone: '<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/>',
+    speaker: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
+    stop: '<path d="M9 6v12M15 6v12"/>',
+    restart: '<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v4h4"/>',
+    play: '<path d="M7 5v14l12-7z"/>',
   };
   const TOOL_ICON = { Bash: 'bash', Read: 'read', Grep: 'search', Glob: 'search', ToolSearch: 'search', Edit: 'edit',
     Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Agent: 'agent', Task: 'agent', WebFetch: 'web', WebSearch: 'web' };

@@ -882,32 +882,45 @@
     return (await api(url, { method: 'POST', headers: CONTROL_HEADERS, body: JSON.stringify(body || {}) })).json();
   }
 
+  // Dispatch's service: a tile, its name and what it's doing, a pill, then the buttons
   function serviceCard(data, busy, act) {
     const svc = data.service;
-    const [word, tone] = svc.answering ? ['Running', 'ok'] : svc.loaded ? ['Not answering', 'warn'] : ['Stopped', 'off'];
-    const facts = [svc.pid ? `pid ${svc.pid}` : null, data.voice && svc.answering ? `voice input: ${data.voice.state}` : null]
+    const [word, tone] = svc.answering ? ['answering', 'ok'] : svc.loaded ? ['not answering', 'warn'] : ['stopped', 'off'];
+    const facts = [svc.answering ? 'Running' : svc.loaded ? 'Loaded' : 'Stopped',
+      data.voice && svc.answering ? `voice input ${data.voice.state}` : null, svc.pid ? `pid ${svc.pid}` : null]
       .filter(Boolean).join(' · ');
-    return h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('span', { class: `dot ${tone}` }), h('span', null, `Dispatch: ${word}`)),
-      facts ? h('div', { class: 'meta' }, facts) : null,
+    const btn = (name, label, ico, disabled, extra = {}) => h('button', {
+      class: `btn${name === 'stop' ? ' danger' : ''}`, disabled: disabled || busy || null, onclick: () => act(name), ...extra,
+    }, AV.icon(ico), label);
+    return h('div', { class: 'card svc' },
+      h('div', { class: 'ep-top' },
+        h('span', { class: `tile big ${tone}` }, AV.icon('mic')),
+        h('div', { class: 'ep-name' }, h('b', null, 'Dispatch voice'), h('span', null, facts)),
+        h('span', { class: `pill ${tone}` }, word)),
       data.error ? h('div', { class: 'meta' }, data.error) : null,
       h('div', { class: 'btns' },
-        h('button', { class: 'btn', disabled: svc.answering || busy || null, onclick: () => act('start') }, 'Start'),
-        h('button', { class: 'btn', disabled: !svc.loaded || busy || null, onclick: () => act('restart') }, 'Restart'),
-        h('button', {
-          class: 'btn danger',
-          disabled: !svc.loaded || busy || null,
+        svc.answering ? null : btn('start', 'Start', 'play', false),
+        btn('restart', 'Restart', 'restart', !svc.loaded),
+        btn('stop', 'Stop', 'stop', !svc.loaded, {
           onclick: () => {
             if (confirm('Stop Dispatch? Speech, voice input and every endpoint stay off until you start it again.')) {
               act('stop');
             }
           },
-        }, 'Stop')));
+        })));
   }
 
+  // what an endpoint is: this Mac's own audio devices, a phone (this app's page), or a satellite elsewhere
+  const EP_KIND = { local: ['mac', 'This Mac'], web: ['phone', 'Phone · this app\'s page'] };
+
+  // an endpoint as one row: its tile, name and state, then its microphone, speaker and the mute switch (one line on a
+  // wide screen); a device's message shows only when something is wrong with it
   function endpointRow(ep, devices, on, change) {
     const muted = !ep.enabled;
-    const live = muted ? 'muted' : ep.voice ? ep.voice.state : 'not listening';
+    const state = ep.voice ? ep.voice.state : 'not listening';
+    const [cls, word, tone] = muted ? ['muted', 'muted', 'bad'] : !ep.running ? ['offline', 'offline', 'off']
+      : ['listening', 'hearing', 'recording'].includes(state) ? ['listening', state, 'ok'] : ['idle', state, 'running'];
+    const [ico, what] = EP_KIND[ep.kind] || ['home', ep.kind];
     const pick = (side, label) => {
       const names = (side === 'input' ? devices.inputs : devices.outputs).filter((n) => n !== SYSTEM_DEFAULT);
       const current = ep[side];
@@ -921,28 +934,36 @@
         onchange: (ev) => change(ep.id, { [side]: ev.target.value }),
       }, options.map((o) => h('option', { value: o, selected: o === current || null },
         o === current && gone(o) ? `${o} (not connected)` : o)));
-      const msg = ep.state && ep.state[side] && ep.state[side].message;
-      return h('label', { class: 'field' },
-        h('span', { class: 'field-label' }, label), select,
-        msg ? h('span', { class: 'meta' }, msg) : null);
+      const st = ep.state && ep.state[side];
+      const msg = st && st.state !== 'ok' && st.state !== 'idle' && st.message;
+      return h('label', { class: 'field', title: label },
+        h('span', { class: 'field-ico' }, AV.icon(side === 'input' ? 'mic' : 'speaker')), select,
+        msg ? h('span', { class: 'meta field-msg' }, msg) : null);
     };
-    return h('div', { class: 'ep' },
-      h('div', { class: 'card-head' }, h('span', null, ep.name),
-        h('span', { class: `pill ${muted ? 'muted-pill' : 'live'}` }, live)),
-      h('label', { class: 'switch' },
-        h('span', null, 'Muted'),
-        h('input', {
-          type: 'checkbox',
-          role: 'switch',
-          checked: muted || null,
-          disabled: !on || null,
-          onchange: (ev) => change(ep.id, { enabled: !ev.target.checked }),
-        }),
-        h('span', { class: 'track' })),
-      ep.kind === 'web'
-        ? h('p', { class: 'meta' }, 'A phone: its microphone and speaker are this app\'s page (the mic button).')
-        : [pick('input', 'Microphone'), pick('output', 'Speaker')]);
+    return h('div', { class: `ep ${cls}` },
+      h('div', { class: 'ep-top' },
+        h('span', { class: 'tile' }, AV.icon(ico)),
+        h('div', { class: 'ep-name' }, h('b', null, ep.name), h('span', null, what)),
+        cls === 'listening' ? wave() : null,
+        h('span', { class: `pill ${tone}` }, word)),
+      h('div', { class: 'ep-fields' },
+        ep.kind === 'web'
+          ? h('p', { class: 'meta ep-web' }, 'Its microphone and speaker are this app\'s page (the mic button).')
+          : [pick('input', 'Microphone'), pick('output', 'Speaker')],
+        h('label', { class: 'switch' },
+          h('span', null, 'Muted'),
+          h('input', {
+            type: 'checkbox',
+            role: 'switch',
+            checked: muted || null,
+            disabled: !on || null,
+            onchange: (ev) => change(ep.id, { enabled: !ev.target.checked }),
+          }),
+          h('span', { class: 'track' }))));
   }
+
+  // the HUD's level bars, moving on their own (the page doesn't follow an endpoint's level)
+  const wave = () => h('span', { class: 'wave', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i'), h('i'));
 
   // ---- schedule: a row per timer, alarm or scheduled request, counting down here between polls (each row's due time
   // is the moment of the poll plus what the service reported was left, so the phone's own clock doesn't matter) -----
@@ -1041,11 +1062,11 @@
       serviceCard(data, busy, act),
       note ? h('p', { class: 'note small' }, note) : null,
       h('h2', { class: 'section' }, 'Endpoints'),
-      h('p', { class: 'muted small' }, on
+      h('p', { class: 'muted small lede' }, on
         ? 'Muted closes the endpoint\'s microphone and refuses what it hears. It says "Muted" on its speaker, and "Unmuted" when it is back.'
         : 'Dispatch is not answering. Start it to change these.'),
       data.endpoints.length
-        ? h('div', { class: 'list' }, data.endpoints.map((ep) => endpointRow(ep, devices, on, change)))
+        ? h('div', { class: 'list eps' }, data.endpoints.map((ep) => endpointRow(ep, devices, on, change)))
         : h('p', { class: 'muted' }, 'No endpoints.'));
   }
 
