@@ -91,6 +91,7 @@ class ListenActivity : Activity() {
     @Volatile private var sid: String? = null
     @Volatile private var down = false // the talk button is down on Dispatch's side: audio may go
     @Volatile private var recording = false
+    @Volatile private var micOpen = false // the recorder hasn't let go yet (a let-go prompt's last audio and its up)
     @Volatile private var held = false // the talk button (on screen, or a volume key) is held: no pause ends it
     @Volatile private var transcribedAt = 0L // Dispatch's latest transcript of this prompt
     @Volatile private var phase = Phase.LISTENING
@@ -135,7 +136,7 @@ class ListenActivity : Activity() {
     /** The side button again while this is open: send now if listening, or talk again. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (phase == Phase.LISTENING) letGo() else { player.cut(); talk(holding = false) }
+        if (phase == Phase.LISTENING) letGo() else if (!micOpen) { player.cut(); talk(holding = false) }
     }
 
     override fun onStop() {
@@ -312,6 +313,7 @@ class ListenActivity : Activity() {
 
     /** The talk button (or a volume key) goes down: held while listening, or a new prompt held from the start. */
     private fun press() {
+        if (micOpen && phase != Phase.LISTENING) return // the prompt just let go is still going out: this press is too soon
         pressAt = SystemClock.elapsedRealtime()
         pressStartedTalk = phase != Phase.LISTENING
         if (phase == Phase.LISTENING) {
@@ -331,9 +333,13 @@ class ListenActivity : Activity() {
         if (tap && pressStartedTalk) label() else letGo()
     }
 
+    /** The end of the prompt, at once: the mic stops (its last block goes), the recorder sends what's left and lets go
+     *  of the button on Dispatch's side, which sends the prompt without waiting for a pause. */
     private fun letGo() {
         held = false
-        recording = false // the recorder lets go of the button
+        recording = false
+        setPhase(Phase.SENDING)
+        status("Sending…")
     }
 
     /** Moves on when the exchange is over, or closes the screen when it has waited too long. */
@@ -549,7 +555,8 @@ class ListenActivity : Activity() {
         baseline()
         buzz()
         if (sid != null) pushDown()
-        Thread({ record() }, "mic").start()
+        micOpen = true
+        Thread({ try { record() } finally { micOpen = false } }, "mic").start()
     }
 
     @SuppressLint("MissingPermission") // checked in onCreate
