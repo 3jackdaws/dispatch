@@ -319,6 +319,28 @@ class Http(unittest.TestCase):
         self.assertIn('maxlength="2000"', page)  # the text box, as long as voice_control.PROMPT_MAX allows
         self.assertEqual(voice_control.PROMPT_MAX, 2000)
 
+    def test_the_android_app_downloads_with_the_token_only(self):
+        apk = TMP / "android" / "dispatch-assistant.apk"
+        with mock.patch.object(server, "APK_PATH", apk):
+            self.assertEqual(self.request(server.APK_ROUTE, headers=self.cookie())[0], 404)  # not built yet
+            apk.parent.mkdir(exist_ok=True)
+            apk.write_bytes(b"PK\x03\x04fake apk")
+            self.assertEqual(self.request(server.APK_ROUTE)[0], 401)
+            self.assertEqual(self.request(server.APK_ROUTE + "?token=wrong")[0], 401)
+            status, headers, body = self.request(server.APK_ROUTE, headers=self.cookie())
+            self.assertEqual((status, body), (200, b"PK\x03\x04fake apk"))
+            self.assertEqual(headers["Content-Type"], "application/vnd.android.package-archive")
+            self.assertIn("attachment", headers["Content-Disposition"])
+            self.assertIn("private", headers["Cache-Control"])  # Cloudflare keeps no copy
+            status, headers, body = self.request(server.APK_ROUTE, method="HEAD", headers=self.cookie())
+            self.assertEqual((status, headers["Content-Length"], body), (200, "12", b""))
+            # one fixed file: nothing next to it or in the notes folder comes out under the route
+            for path in (server.APK_ROUTE + "/../doc.md", "/download/doc.md", "/download/", server.APK_ROUTE + "?path=doc.md"):
+                with self.subTest(path=path):
+                    status, _, body = self.request(path, headers=self.cookie())
+                    self.assertNotIn(b"# Hello", body)
+            self.assertEqual(self.request(server.APK_ROUTE, method="POST", headers=self.cookie())[0], 405)
+
     def test_static_files_stay_in_the_static_folder(self):
         self.assertEqual(self.request("/static/app.js", headers=self.cookie())[0], 200)
         self.assertEqual(self.request("/static/../files.py", headers=self.cookie())[0], 404)

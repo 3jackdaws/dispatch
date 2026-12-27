@@ -26,6 +26,7 @@ Routes:
   /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from Dispatch (read-only)
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
+  /download/dispatch-assistant.apk   the Android assistant app (android/), built by `make android`, to sideload
   /healthz               liveness, no content
 
 A POST needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
@@ -58,6 +59,9 @@ CONTROL_HEADER = "X-Notes-Viewer"  # a control POST must send this, with the val
 CONTROL_BODY_LIMIT = 4096  # bytes of JSON in a control request
 PROMPT_BODY_LIMIT = 16 * 1024  # bytes of JSON in a typed prompt (voice_control.PROMPT_MAX characters, escaped)
 WEB_AUDIO_LIMIT = 16 * 1024  # bytes of a phone's audio in one POST (browser.py's MAX_POST, 0.5 s)
+# The Android assistant app (android/): `make android` copies the signed APK here, outside the repo and the notes folder
+APK_PATH = Path(os.environ.get("NOTES_VIEWER_APK", os.path.expanduser("~/.config/dispatch/android/dispatch-assistant.apk")))
+APK_ROUTE = "/download/dispatch-assistant.apk"
 
 log = logging.getLogger("notes_viewer")
 access = logging.getLogger("notes_viewer.http")
@@ -183,6 +187,8 @@ def make_handler(token: str):
                     return self._manifest(head, extra)
                 if path == "/sw.js":
                     return self._static("sw.js", head, extra, no_cache=True)
+                if path == APK_ROUTE:
+                    return self._apk(head, extra)
                 if path.startswith("/static/"):
                     return self._static(path[len("/static/"):], head, extra)
                 if path == "/api/list":
@@ -256,6 +262,14 @@ def make_handler(token: str):
             }
             headers = {**extra, "Cache-Control": "no-cache"}
             return self._send(200, json.dumps(manifest), "application/manifest+json", headers, head)
+
+        def _apk(self, head, extra):
+            """The Android assistant app's APK, as a download (one fixed file: nothing in the request picks a path)."""
+            if not APK_PATH.is_file():
+                return self._json(404, {"error": "not built yet (make android)"}, head=head)
+            headers = {**extra, "Cache-Control": "private, no-cache",
+                       "Content-Disposition": f"attachment; filename=\"{APK_PATH.name}\""}
+            return self._send(200, APK_PATH.read_bytes(), "application/vnd.android.package-archive", headers, head)
 
         def _raw(self, rel, download, head, extra):
             target = files.resolve(rel)

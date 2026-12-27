@@ -50,6 +50,11 @@
   phone never reaches the service directly, and the service has no login, so it stays on 127.0.0.1. The stream is
   plain server-sent events (the backend sends `X-Accel-Buffering: no`), so a proxy that doesn't pass WebSocket
   upgrades is fine. The mic needs a secure context: it works over https or on localhost, not on plain http on the LAN.
+- **The Android app** (`android/`, the phone's side-button assistant) is the phone endpoint's page in another form: it
+  uses the same three routes as above, with the token as the `nv_auth` cookie and `X-Notes-Viewer: 1` on its POSTs, so
+  it gets nothing the page doesn't. Its APK is served at `GET /download/dispatch-assistant.apk`, token-gated, one fixed
+  file (`~/.config/dispatch/android/dispatch-assistant.apk`, `NOTES_VIEWER_APK` moves it) that `make android` puts
+  there: nothing in the request names a path. The app keeps the site address and the token in its private storage.
 - **Paths** are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is
   refused.
 - **HTML notes** are served with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups
