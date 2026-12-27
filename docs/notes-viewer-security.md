@@ -75,7 +75,10 @@
   it reaches the same agent as the text box, tagged `[from iPhone]`. The answer is plain text: what the agent said on
   the iPhone endpoint (`GET /v1/web/iphone/said`: the text of speech sent to that endpoint, kept 10 minutes) and its
   written reply after that prompt, read from the notes agent's current session as `GET /api/agent` reads it. It waits
-  up to 55 s (`NOTES_VIEWER_SHORTCUT_WAIT`) and then answers with what is there. Each request is logged with the client
+  up to 55 s (`NOTES_VIEWER_SHORTCUT_WAIT`) and then answers with what is there; `?wait=<seconds>` waits less, and
+  `?wait=0` answers (202, "Sent: …") as soon as the prompt is sent. The Shortcut uses `?wait=0` and then opens
+  `https://notes.isogen.net/#/agent` in Safari, which needs Safari's own `nv_auth` cookie: the URL it opens carries no
+  token. Each request is logged with the client
   address, the body's size, the time, the status and the lengths of what was heard and replied, not the text. The
   signed Shortcut holds the token, so it is a secret like the token file: `make shortcut` writes it to
   `~/.config/dispatch/iphone/Dispatch.shortcut` (mode 600, outside the repo; `NOTES_VIEWER_SHORTCUT` moves it), and

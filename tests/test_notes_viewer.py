@@ -729,7 +729,7 @@ class Shortcut(_Relay):
     def test_a_recording_is_decoded_to_16k_mono_and_the_reply_comes_back_as_text(self):
         got = []
 
-        def ask(pcm):
+        def ask(pcm, wait):
             got.append(len(pcm))
             return "what time is it", "It's **noon**."
         for name, data, seconds in (("m4a", _m4a(1.0), 1.0), ("wav", _wav(1.5, 44100, 2), 1.5)):
@@ -739,6 +739,25 @@ class Shortcut(_Relay):
                 self.assertTrue(headers["Content-Type"].startswith("text/plain"))
                 self.assertEqual(headers["Cache-Control"], "no-store")
                 self.assertAlmostEqual(got.pop() / 32000, seconds, delta=0.1)  # 16-bit samples at 16 kHz, one channel
+
+    def test_wait_0_answers_as_soon_as_it_is_sent(self):
+        got = []
+
+        def ask(pcm, wait):
+            got.append(wait)
+            return "what time is it", "Sent: “what time is it”"
+        with mock.patch.object(shortcut, "ask", ask):
+            self.ROUTE = server.SHORTCUT_ROUTE + "?wait=0"
+            self.assertEqual(self.post(_wav(0.5))[::2], (202, "Sent: “what time is it”\n"))
+            self.ROUTE = server.SHORTCUT_ROUTE
+            self.assertEqual(self.post(_wav(0.5))[0], 200)
+        self.assertEqual(got, [0.0, shortcut.WAIT])
+
+    def test_the_wait_asked_for_is_kept_within_bounds(self):
+        for query, wait in (({}, shortcut.WAIT), ({"wait": ["0"]}, 0.0), ({"wait": ["5"]}, 5.0),
+                            ({"wait": ["999"]}, shortcut.WAIT), ({"wait": ["-3"]}, 0.0), ({"wait": ["soon"]}, shortcut.WAIT)):
+            with self.subTest(query=query):
+                self.assertEqual(shortcut.wait_for(query), wait)
 
     def test_other_types_too_large_too_long_or_empty_are_refused_before_dispatch(self):
         with mock.patch.object(shortcut, "ask") as ask:
@@ -868,6 +887,9 @@ class ShortcutReply(unittest.TestCase):
         _, reply = self.run_ask([("s1", False, [])] + [("s1", True, [])] * 20, wait=3)
         self.assertIn("what time is it", reply)
         self.assertIn("Still working", reply)
+
+    def test_with_no_wait_it_says_what_was_sent(self):
+        self.assertEqual(self.run_ask([("s1", False, [])], wait=0), ("what time is it", "Sent: “what time is it”"))
 
     def test_nothing_heard_waits_for_nothing(self):
         self.assertEqual(self.run_ask([("s1", False, [])], sent=""), ("", "Nothing was heard."))

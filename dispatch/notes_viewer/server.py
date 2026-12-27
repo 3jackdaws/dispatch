@@ -27,8 +27,9 @@ Routes:
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
   POST /api/voice/shortcut   an iPhone Shortcut's recording (m4a, caf or wav, at most 2 minutes), said to the notes
-                         agent on the iPhone endpoint; answers with the agent's reply as text (shortcut.py). The token
-                         comes in the header Authorization: Bearer <token>, and only there
+                         agent on the iPhone endpoint; answers with the agent's reply as text (shortcut.py), or with
+                         ?wait=0 as soon as it's sent. The token comes in the header Authorization: Bearer <token>,
+                         and only there
   /download/dispatch-assistant.apk   the Android assistant app (android/), built by `make android`, to sideload
   /download/dispatch.shortcut        the iPhone Shortcut (iphone/), built by `make shortcut`; it holds the token
   /healthz               liveness, no content
@@ -484,19 +485,20 @@ def make_handler(token: str):
             if length <= 0:
                 return self._send(400, "No recording was sent.\n")
             raw = self.rfile.read(length)
+            wait = shortcut.wait_for(parse_qs(urlsplit(self.path).query))
             heard = reply = ""
             try:
                 limiter.take()
                 try:
                     pcm = shortcut.decode(raw)
-                    heard, reply = shortcut.ask(pcm)
+                    heard, reply = shortcut.ask(pcm, wait=wait)
                 finally:
                     limiter.done()
-                status, text = 200, reply
+                status, text = 202 if heard and not wait else 200, reply
             except shortcut.Refused as e:
                 status, text = e.status, str(e)
-            log.info("shortcut from %s: %s bytes, %.0f s -> %s, heard %s characters, replied %s",
-                     self.client_address[0], length, time.monotonic() - started, status, len(heard), len(reply))
+            log.info("shortcut from %s: %s bytes, wait %.0f, %.0f s -> %s, heard %s characters, replied %s",
+                     self.client_address[0], length, wait, time.monotonic() - started, status, len(heard), len(reply))
             return self._send(status, text.rstrip() + "\n", "text/plain; charset=utf-8",
                               {"Cache-Control": "no-store"})
 

@@ -12,7 +12,8 @@ audio plays nowhere, since the endpoint has no page), then its written reply: th
 the notes agent's transcript (agent_view, as the Agent tab reads it). It is ready once the agent is no longer busy (or
 at the first speech, when the prompt went to the house agent instead: "hey claude", and isn't in that transcript). The
 request waits up to WAIT seconds for that, then answers with what is there and a note that the agent is still working
-(the rest is on the Agent tab).
+(the rest is on the Agent tab). With ?wait=0 it answers as soon as the prompt is sent ("Sent: …", HTTP 202), for a
+Shortcut that opens the Agent page to watch the reply there.
 """
 import os
 import subprocess
@@ -131,9 +132,18 @@ def answer(spoken, reply):
     return f"{said}\n\n---\n\n{reply}" if said and reply else said or reply
 
 
+def wait_for(query):
+    """The seconds a request waits for the reply: ?wait=<seconds> (0 to WAIT), else WAIT."""
+    try:
+        return min(max(float(query.get("wait", [WAIT])[0]), 0.0), WAIT)
+    except ValueError:
+        return WAIT
+
+
 def ask(pcm, wait=WAIT, poll=POLL, clock=time.monotonic, sleep=time.sleep):
-    """Say a recording (16 kHz PCM16) to the notes agent through the iPhone endpoint and wait for the reply.
-    -> (what was heard, the answer as Markdown text). Refused when Dispatch refuses it."""
+    """Say a recording (16 kHz PCM16) to the notes agent through the iPhone endpoint and wait up to wait seconds for the
+    reply (0: none, the answer is "Sent: …"). -> (what was heard, the answer as Markdown text). Refused when Dispatch
+    refuses it."""
     deadline = clock() + wait
     sid0, _, _ = voice_control.agent()
     start = len(_turns(sid0))
@@ -145,6 +155,8 @@ def ask(pcm, wait=WAIT, poll=POLL, clock=time.monotonic, sleep=time.sleep):
     heard = (out.get("sent") or "").strip()
     if not heard:
         return "", "Nothing was heard."
+    if wait <= 0:
+        return heard, f"Sent: “{heard}”"
     tag = f"[from {out.get('name') or 'iPhone'}]"
     spoken = []
     while True:
