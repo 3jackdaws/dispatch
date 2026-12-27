@@ -1,0 +1,47 @@
+/* The assistant screen's conversation (ListenActivity): the user's words in the accent bubble and the agent's reply
+   from Markdown, as the Dispatch web app's Agent tab shows them (dispatch/static/chat.css, colours from ui.html). */
+:root { --bg:#f6f7f9; --card:#fff; --panel:#eef0f4; --ink:#1d2330; --muted:#667085; --line:#e3e6ec; --accent:#2b5bd7; }
+:root[data-theme="dark"] { --bg:#15171c; --card:#1e2128; --panel:#2a2e37; --ink:#e7eaf0; --muted:#9aa3b2; --line:#2e333d; --accent:#7aa2ff; }
+html, body { margin: 0; background: var(--card); color: var(--ink); }
+body { font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 14px 14px 8px;
+  -webkit-text-size-adjust: 100%; }
+
+.conversation { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.conversation > li { white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.4; max-width: 85%; }
+.conversation > li.user { align-self: flex-end; background: var(--accent); color: #fff; padding: 8px 12px; border-radius: 10px; }
+.conversation > li.user .partial { opacity: 0.7; }
+.conversation > li.assistant { align-self: flex-start; max-width: 100%; box-sizing: border-box; background: var(--bg);
+  padding: 8px 12px; border-radius: 10px; white-space: normal; }
+.conversation > li.status { align-self: center; color: var(--muted); font-size: 13px; }
+.conversation > li.status:empty { display: none; }
+
+/* Claude's replies, from Markdown */
+.conversation > li.assistant > :first-child { margin-top: 0; }
+.conversation > li.assistant > :last-child { margin-bottom: 0; }
+.conversation > li.assistant :is(p, ul, ol, pre, blockquote, table) { margin: 6px 0; }
+.conversation > li.assistant :is(p, li, td, th) { white-space: pre-wrap; }
+.conversation > li.assistant :is(h1, h2, h3, h4, h5, h6) { margin: 12px 0 4px; font-size: 15px; }
+.conversation > li.assistant h1 { font-size: 19px; }
+.conversation > li.assistant h2 { font-size: 17px; }
+.conversation > li.assistant :is(ul, ol) { padding-left: 22px; }
+.conversation > li.assistant li { margin: 2px 0; }
+.conversation > li.assistant code { font-family: ui-monospace, "Roboto Mono", monospace; font-size: 13.5px;
+  background: var(--panel); padding: 1px 4px; border-radius: 4px; }
+.conversation > li.assistant pre { background: var(--panel); padding: 8px 10px; border-radius: 6px; overflow-x: auto; }
+.conversation > li.assistant pre code { padding: 0; background: none; white-space: pre; }
+.conversation > li.assistant blockquote { margin-left: 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.conversation > li.assistant hr { border: 0; border-top: 1px solid var(--line); }
+/* a wide table scrolls sideways in its own box, so the page never does */
+.conversation > li.assistant table { display: block; overflow-x: auto; max-width: 100%; border-collapse: collapse; }
+.conversation > li.assistant :is(th, td) { border: 1px solid var(--line); padding: 4px 8px; text-align: left; overflow-wrap: normal; }
+.conversation > li.assistant th { background: var(--panel); }
+.conversation > li.assistant a { color: var(--accent); }
+.conversation > li.assistant img { max-width: 100%; }
+
+/* the agent is working: three dots in a reply bubble */
+.conversation > li.thinking { display: flex; gap: 4px; padding: 12px 14px; }
+.conversation > li.thinking span { width: 7px; height: 7px; border-radius: 50%; background: var(--muted);
+  animation: thinking 1.2s ease-in-out infinite; }
+.conversation > li.thinking span:nth-child(2) { animation-delay: 0.2s; }
+.conversation > li.thinking span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes thinking { 0%, 60%, 100% { opacity: 0.3; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }

@@ -20,8 +20,8 @@ android {
         applicationId = "local.dispatch.assistant"
         minSdk = 29 // startAssistantActivity
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     signingConfigs {
@@ -43,6 +43,9 @@ android {
         }
     }
 
+    // The conversation screen renders replies with the notes app's own Markdown renderer and sanitizer (chat.html)
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/vendorAssets"))
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -55,6 +58,15 @@ kotlin {
     }
 }
 
+// marked and DOMPurify as the notes app has them (dispatch/notes_viewer/static/vendor), so a reply reads the same here
+val vendorAssets = tasks.register<Copy>("vendorAssets") {
+    from(rootProject.file("../dispatch/notes_viewer/static/vendor")) { include("marked.min.js", "purify.min.js") }
+    into(layout.buildDirectory.dir("generated/vendorAssets/vendor"))
+}
+tasks.named("preBuild") { dependsOn(vendorAssets) }
+
 dependencies {
+    // Google's code scanner (Play services): the setup QR code, with no camera permission or camera code here
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
 }

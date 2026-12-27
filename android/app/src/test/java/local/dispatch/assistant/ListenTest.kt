@@ -62,6 +62,32 @@ class ListenTest {
     }
 
     @Test
+    fun speechTooQuietForTheLevelButTranscribedIsNotNothing() {
+        // the bug: Dispatch showed the words, the level never passed for speech, and the app said it heard nothing
+        val listen = Listen(blockMs)
+        val quiet = blocks(480, -62.0) + blocks(2400, -58.0) // under MIN_SPEECH_DBFS throughout
+        quiet.forEachIndexed { i, db ->
+            if (i % 6 == 5) listen.transcribed() // a transcript about once a second while talking
+            assertEquals(Listen.Verdict.GOING, listen.feed(db))
+        }
+        assertTrue(listen.heard)
+        // then the pause ends it as for any speech, and nothing more is needed for NOTHING_MS
+        val (verdict, at) = run(listen, blocks(20_000, -62.0))
+        assertEquals(Listen.Verdict.ENDED, verdict)
+        assertTrue(at * blockMs < Listen.END_SILENCE_MS + 2 * blockMs)
+    }
+
+    @Test
+    fun aTranscriptPutsOffTheEnd() {
+        val listen = Listen(blockMs)
+        run(listen, blocks(480, -60.0) + blocks(800, -30.0))
+        repeat(3) {
+            run(listen, blocks(Listen.END_SILENCE_MS - 2 * blockMs, -60.0)).let { assertEquals(Listen.Verdict.GOING, it.first) }
+            listen.transcribed()
+        }
+    }
+
+    @Test
     fun levels() {
         assertEquals(-6.02, Listen.dbfs(ShortArray(100) { 16384 }), 0.01)
         assertEquals(-120.0, Listen.dbfs(ShortArray(100)), 0.01)

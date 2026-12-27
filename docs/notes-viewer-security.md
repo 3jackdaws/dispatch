@@ -52,9 +52,13 @@
   upgrades is fine. The mic needs a secure context: it works over https or on localhost, not on plain http on the LAN.
 - **The Android app** (`android/`, the phone's side-button assistant) is the phone endpoint's page in another form: it
   uses the same three routes as above, with the token as the `nv_auth` cookie and `X-Notes-Viewer: 1` on its POSTs, so
-  it gets nothing the page doesn't. Its APK is served at `GET /download/dispatch-assistant.apk`, token-gated, one fixed
+  it gets nothing the page doesn't. To show the reply as text it also reads `GET /api/agent` (above: the notes agent's
+  current session only), as the notes app's Agent page does. Its APK is served at `GET /download/dispatch-assistant.apk`, token-gated, one fixed
   file (`~/.config/dispatch/android/dispatch-assistant.apk`, `NOTES_VIEWER_APK` moves it) that `make android` puts
-  there: nothing in the request names a path. The app keeps the site address and the token in its private storage.
+  there: nothing in the request names a path. The app keeps the site address and the token in its private storage, and takes only a link to
+  notes.isogen.net over https. Its setup QR code (the link with the token) is shown by Dispatch's own web page on the
+  Mac (`GET /v1/phone-setup` on 127.0.0.1:8881, which answers only a loopback client addressing a loopback host name, so
+  a rebound DNS name can't read it); the notes viewer has no such route.
 - **Paths** are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is
   refused.
 - **HTML notes** are served with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups

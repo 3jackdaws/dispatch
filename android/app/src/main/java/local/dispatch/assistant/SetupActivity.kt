@@ -14,6 +14,9 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.io.IOException
 
 /** The app's own screen: the notes site's link (its address and token), the microphone permission, the way to make this
@@ -42,7 +45,9 @@ class SetupActivity : Activity() {
         }.also { col.addView(it) }
 
         text("Dispatch assistant", 24f)
-        text("Hold the side button, talk, and Dispatch hears it on the Phone endpoint. The reply is spoken here.")
+        text("Hold the side button and talk: Dispatch hears it on the Phone endpoint. To send the moment you're done, hold " +
+            "the screen's talk button (or a volume key) while you talk and let go; hands-free, a pause sends it. The " +
+            "reply is spoken and shown here.")
 
         text("1. The notes site", 18f)
         siteView = text("")
@@ -52,7 +57,9 @@ class SetupActivity : Activity() {
             isSingleLine = true
         }
         col.addView(linkBox)
-        text("Paste the notes site's link (the one with ?token=). Only https.")
+        text("Scan the Phone setup code (Dispatch's web page on the Mac, Status tab), or paste the notes site's link " +
+            "(the one with ?token=).")
+        button("Scan the setup code") { scan() }
         button("Paste and save") {
             val clip = getSystemService(ClipboardManager::class.java).primaryClip
             val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
@@ -97,10 +104,18 @@ class SetupActivity : Activity() {
         else "Dispatch is not the digital assistant yet."
     }
 
-    private fun save() {
-        val site = Site.parse(linkBox.text.toString())
+    /** Google's code scanner (Play services): its own camera screen, so this app needs no camera permission. */
+    private fun scan() {
+        val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+        GmsBarcodeScanning.getClient(this, options).startScan()
+            .addOnSuccessListener { code -> save(code.rawValue.orEmpty()) }
+            .addOnFailureListener { e -> siteView.text = "The scanner didn't work: ${e.message}. Paste the link instead." }
+    }
+
+    private fun save(link: String = linkBox.text.toString()) {
+        val site = Site.parse(link)
         if (site == null) {
-            siteView.text = "That isn't the site's https link with ?token=."
+            siteView.text = "That isn't the notes site's link (https://${Site.HOST}/?token=…)."
             return
         }
         Site.save(this, site)

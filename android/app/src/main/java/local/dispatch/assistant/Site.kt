@@ -7,6 +7,7 @@ import android.net.Uri
 data class Site(val base: String, val token: String) {
     companion object {
         private const val PREFS = "site"
+        const val HOST = "notes.isogen.net" // the notes site: a link (or a scanned code) for another host is refused
 
         fun load(ctx: Context): Site? {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -20,15 +21,16 @@ data class Site(val base: String, val token: String) {
                 .putString("base", site.base).putString("token", site.token).apply()
         }
 
-        /** The notes site's link as it is shared (https://host/?token=...) -> the site, or null if it isn't one. Only
-         *  https: the token must not cross a network in the clear. */
+        /** The notes site's link as it is shared (https://notes.isogen.net/?token=...), pasted or scanned -> the site, or
+         *  null if it isn't one. Only https: the token must not cross a network in the clear. Only the notes site: a
+         *  code from anywhere else must not get this phone's microphone. */
         fun parse(link: String): Site? {
             val uri = Uri.parse(link.trim())
-            if (uri.scheme != "https" || uri.host.isNullOrEmpty()) return null
+            if (uri.scheme != "https" || !uri.host.equals(HOST, ignoreCase = true)) return null
             val token = uri.getQueryParameter("token")?.trim().orEmpty()
             if (token.isEmpty()) return null
             val port = if (uri.port > 0) ":${uri.port}" else ""
-            return Site("https://${uri.host}$port", token)
+            return Site("https://$HOST$port", token)
         }
     }
 }

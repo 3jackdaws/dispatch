@@ -61,6 +61,21 @@ class Dispatch(private val site: Site, endpoint: String = "phone") {
         return try { read(conn) } finally { conn.disconnect() }
     }
 
+    /** The notes agent's current session, as the notes app's Agent page reads it (GET /api/agent: that session only):
+     *  -> (HTTP status, its ETag, the JSON; null when unchanged since etag, a 304). */
+    fun agent(etag: String?): Triple<Int, String?, JSONObject?> {
+        val conn = open("${site.base}/api/agent")
+        conn.readTimeout = 10000
+        if (etag != null) conn.setRequestProperty("If-None-Match", etag)
+        return try {
+            val code = conn.responseCode
+            if (code == 304) Triple(code, etag, null)
+            else read(conn).let { (c, body) -> Triple(c, conn.getHeaderField("ETag"), body) }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun post(url: String, body: ByteArray, type: String): Pair<Int, JSONObject> {
         val conn = open(url)
         conn.readTimeout = 10000
