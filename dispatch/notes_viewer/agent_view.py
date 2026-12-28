@@ -95,7 +95,8 @@ def _parse(path):
             if kind == "ai-title" and d.get("aiTitle"):
                 title = d["aiTitle"]
                 continue
-            if kind not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta"):
+            if (kind not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta")
+                    or d.get("isCompactSummary")):  # /compact's summary is Claude's own, not a prompt
                 continue
             msg = d.get("message") or {}
             content = msg.get("content")

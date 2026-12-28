@@ -11,8 +11,10 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 from dispatch import work
@@ -98,6 +100,15 @@ def notification(tid, status="completed", queued=False):
     if queued:
         return {"type": "queue-operation", "operation": "enqueue", "content": text}
     return {"type": "user", "message": {"role": "user", "content": text}, "origin": {"kind": "task-notification"}}
+
+
+class AliveTest(unittest.TestCase):
+    def test_ps_is_spawned_not_forked(self):
+        """The service holds gigabytes of models: forking it for each open worker took 170 ms and stopped its threads."""
+        with mock.patch("subprocess.Popen._posix_spawn", autospec=True, side_effect=subprocess.Popen._posix_spawn) as spawn:
+            self.assertFalse(work.alive(os.getpid()))  # up, and not a worker
+        self.assertEqual(spawn.call_count, 1)
+        self.assertFalse(work.alive(None))
 
 
 class WorkTest(unittest.TestCase):
@@ -372,6 +383,151 @@ class RunTest(WorkTest):
         with mock.patch.object(work, "BACKGROUND_STALE", 8):
             self.workers().run(meta["id"])
         self.assertEqual(len(FakeAgent.sent), 1)
+
+
+def iso(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def compaction(t, idle=True):
+    """What Claude Code 2.1.352 writes as it compacts a session by itself (idle: while nobody was using it)."""
+    base = {"isSidechain": False, "timestamp": iso(t), "userType": "external", "entrypoint": "cli"}
+    lines = [{"type": "derived-from", "v": 1, "sessions": [{"type": "claude_code_session", "via": "compact"}]},
+             {**base, "parentUuid": None, "logicalParentUuid": "e03f6216", "type": "system", "subtype": "compact_boundary",
+              "content": "Conversation compacted", "isMeta": False, "level": "info",
+              "compactMetadata": {"trigger": "auto", "preTokens": 364798, "durationMs": 36195}},
+             {**base, "parentUuid": "e3df9feb", "promptId": "4ab2e6aa", "type": "user", "isVisibleInTranscriptOnly": True,
+              "isCompactSummary": True, "turnPosition": {"promptIndex": 2, "turnIndex": 2},
+              "message": {"role": "user", "content": "This session is being continued from a previous conversation that "
+                          "ran out of context. The summary below covers the earlier portion of the conversation."}},
+             {**base, "type": "attachment", "renderedRole": "user",
+              "attachment": {"type": "compact_file_reference", "filename": "/x/app.css", "displayPath": "app.css"}}]
+    if idle:
+        lines.append({**base, "type": "system", "subtype": "informational", "isMeta": False, "level": "notice",
+                      "content": "Compacted while idle, before the prompt cache expired", "tag": "compacted_while_away"})
+    return lines + [{"type": "last-prompt", "lastPrompt": "The user looked at the mock-up"}, {"type": "mode", "mode": "normal"}]
+
+
+class CompactionTest(WorkTest):
+    """A session Claude Code compacts by itself, and a worker left "running" that isn't."""
+
+    def setUp(self):
+        super().setUp()
+        self.info = {"status": "busy", "statusUpdatedAt": self.now * 1000}
+        for patch in (mock.patch.object(work, "alive", lambda pid: True),
+                      mock.patch.object(agents, "session_info", lambda session: self.info)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.session.on_type = lambda text: self.write(self.meta, {**prompt_line(text), "timestamp": iso(self.now)})
+
+    def say(self, text, stop="end_turn"):
+        self.write(self.meta, {**reply_line(text, stop), "timestamp": iso(self.now)})
+
+    def idle(self):
+        self.info = {"status": "idle", "statusUpdatedAt": self.now * 1000}
+
+    def done(self, text):
+        self.say(text)
+        self.idle()
+
+    def look(self, seen):
+        """Keep the worker as recorded and as listed now."""
+        seen.append((self.store.load(self.meta["id"]), self.w.listing()[0]))
+
+    def test_compacted_while_idle_it_stays_idle_and_closes_on_time(self):
+        self.w, self.meta = self.started(close_after=600)
+        seen = []
+        self.steps = [lambda: self.done("All done."), *self.wait(300),
+                      lambda: self.write(self.meta, *compaction(self.now)), *self.wait(10), lambda: self.look(seen)]
+        out = self.workers().run(self.meta["id"])
+        (stored, _), = seen
+        self.assertEqual((stored["status"], stored["ended"], stored["reports"]), (work.IDLE, out["ended"], 1))
+        self.assertEqual((out["status"], out["closed"]), (work.CLOSED, "idle for 10 min"))
+        self.assertLess(self.now - out["ended"], 602)  # counted from the end of the turn, not from the compaction
+        self.assertEqual(len(FakeAgent.sent), 1)
+        messages, busy = self.w.conversation(stored)
+        self.assertEqual([m["role"] for m in messages], ["user", "assistant"])
+        self.assertFalse(busy)
+
+    def test_compacted_in_a_turn_it_stays_running_and_reports(self):
+        self.w, self.meta = self.started()
+        seen = []
+        self.steps = [lambda: self.say("Looking.", "tool_use"), lambda: self.write(self.meta, *compaction(self.now, idle=False)),
+                      *self.wait(work.STUCK_SEC + 60), lambda: self.look(seen), lambda: self.done("Found it."),
+                      *self.wait(work.SETTLE_SEC + 1), lambda: setattr(self.session, "up", False)]
+        out = self.workers().run(self.meta["id"])
+        self.assertEqual([m["status"] for m in seen[0]], [work.RUNNING] * 2)
+        self.assertEqual((len(FakeAgent.sent), out["reports"]), (1, 1))
+        self.assertIn("done] Found it.", FakeAgent.sent[0][1])
+
+    def test_running_with_no_turn_goes_back_to_idle_without_a_second_report(self):
+        """A slash command told to it starts no turn, so no end comes."""
+        self.w, self.meta = self.started()
+        self.idle()
+        seen, told = [], []
+        self.steps = [lambda: self.done("All done."), *self.wait(10),
+                      lambda: (setattr(self.session, "on_type", None), self.w.tell(self.meta["id"], "/compact"),
+                               told.append(self.now)),
+                      *self.wait(20), lambda: self.look(seen), *self.wait(work.STUCK_SEC), lambda: self.look(seen),
+                      lambda: setattr(self.session, "up", False)]
+        out = self.workers().run(self.meta["id"])
+        self.assertEqual([s["status"] for s, _ in seen], [work.RUNNING, work.IDLE])
+        self.assertEqual(seen[0][1]["status"], work.RUNNING)  # just told: given time to start
+        self.assertEqual(seen[1][0]["ended"], told[0])
+        self.assertEqual((len(FakeAgent.sent), out["reports"]), (1, 1))
+
+    def test_a_turn_whose_end_was_not_seen_is_reported_once(self):
+        self.w, self.meta = self.started()
+        self.steps = [lambda: (self.say("The answer.", None), self.idle()), *self.wait(work.STUCK_SEC + 20),
+                      lambda: setattr(self.session, "up", False)]
+        self.workers().run(self.meta["id"])
+        self.assertEqual(len(FakeAgent.sent), 1)
+        self.assertIn("done] The answer.", FakeAgent.sent[0][1])
+
+    def stuck(self):
+        """As a supervisor from before the fix leaves it: replied, reported, compacted, recorded as running."""
+        self.w, self.meta = self.started()
+        self.write(self.meta, {**prompt_line("go"), "timestamp": iso(self.now)})
+        self.done("All done.")
+        ended = self.now
+        self.now += 3300
+        self.write(self.meta, *compaction(self.now))
+        self.store.update(self.meta["id"], pid=1, reports=1)
+        return ended
+
+    def test_one_an_older_supervisor_left_running_is_shown_idle(self):
+        ended = self.stuck()
+        self.assertEqual(self.w.listing()[0]["status"], work.RUNNING)  # only just compacted
+        self.now += work.STUCK_SEC + 1
+        m = self.w.listing()[0]
+        self.assertEqual((m["status"], round(m["ended"])), (work.IDLE, round(ended)))
+        self.assertEqual(self.store.load(m["id"])["status"], work.RUNNING)  # its supervisor's to write
+        self.assertEqual(self.w.dismiss(m["id"])["status"], work.CLOSED)  # and it can be dismissed
+
+    def test_it_stays_running_while_busy_unknown_or_waiting_on_the_background(self):
+        self.stuck()
+        self.now += work.STUCK_SEC + 1
+        idle = self.info
+        for info in (None, {}, {**idle, "status": "busy"}, {**idle, "status": "waiting"},
+                     {**idle, "statusUpdatedAt": self.now * 1000}):
+            self.info = info
+            self.assertEqual(self.w.listing()[0]["status"], work.RUNNING, info)
+        self.info = idle
+        self.session.screens = ["❯ \n  ⏵⏵ auto mode on · 1 shell"]
+        self.assertEqual(self.w.listing()[0]["status"], work.RUNNING)
+        self.session.screens = ["❯ \n  ⏵⏵ auto mode on"]
+        self.write(self.meta, background_bash("b1"))
+        self.assertEqual(self.workers().listing()[0]["status"], work.RUNNING)
+        self.write(self.meta, notification("b1", queued=True))
+        self.assertEqual(self.workers().listing()[0]["status"], work.IDLE)
+
+    def test_a_worker_that_never_replied_is_not_called_done(self):
+        self.w, self.meta = self.started()
+        self.write(self.meta, {**prompt_line("go"), "timestamp": iso(self.now)})
+        self.store.update(self.meta["id"], pid=1)
+        self.idle()
+        self.now += 3600
+        self.assertEqual(self.w.listing()[0]["status"], work.RUNNING)
 
 
 class BackgroundTest(WorkTest):

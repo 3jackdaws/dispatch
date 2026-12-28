@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -148,6 +149,28 @@ class FollowingATranscript(unittest.TestCase):
         fresh = agent.Transcript(self.dir, self.projects).poll()[1]
         self.assertEqual([(m["role"], m["text"], m.get("output")) for m in fresh],
                          [("user", "list the files", None), ("tool", "Bash ls", "a.txt")])
+
+    def test_compacting_is_not_a_prompt_and_leaves_the_turn_as_it_was(self):
+        compacted = [{"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted", "isMeta": False,
+                      "compactMetadata": {"trigger": "auto"}},
+                     {**user("This session is being continued from a previous conversation that ran out of context."),
+                      "isSidechain": False, "isVisibleInTranscriptOnly": True, "isCompactSummary": True}]
+        self.write(user("go"), reply("done"))
+        self.assertIsNone(self.write(*compacted))  # idle: nothing changed, nothing to show
+        self.write(user("more"), tool())
+        self.assertIsNone(self.write(*compacted))
+        self.assertTrue(self.t.busy)  # in a turn: still in it
+        self.assertEqual(self.texts(self.write(reply("all of it"))), [("assistant", "all of it")])
+        self.assertFalse(self.t.busy)
+
+    def test_what_a_session_says_of_itself_by_its_id(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(agent, "SESSIONS", d):
+            for pid, sid in ((os.getpid(), "ours"), (99999999, "died")):
+                with open(os.path.join(d, f"{pid}.json"), "w", encoding="utf-8") as f:
+                    json.dump({"pid": pid, "sessionId": sid, "status": "idle"}, f)
+            self.assertEqual(agent.session_info("ours")["status"], "idle")
+            self.assertIsNone(agent.session_info("died"))
+            self.assertIsNone(agent.session_info("another"))
 
     def test_interrupting_ends_the_turn(self):
         self.write(user("long job"), tool())

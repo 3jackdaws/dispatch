@@ -12,6 +12,9 @@ hasn't come, or the count in Claude Code's footer), it pastes a report into the 
 for <endpoint> when one was given (Claude gets it as hook context). The session then stays up for follow-ups (`dispatch work tell`), each
 reported the same way, until it's closed: `dispatch work close`, or after `close_after` seconds idle (default 2 hours).
 
+Claude Code compacting a session (by itself while idle, or in a turn) is neither a prompt nor a turn (agent.turn_start).
+As a safety net, a worker recorded as running whose Claude Code has said "idle" for a while is idle (Workers.settled).
+
 Statuses: running (in a turn), idle (done, waiting for follow-ups), failed (didn't start, or Claude Code exited in a
 turn), cancelled (stopped with Escape; it can still be told more), closed (its screen session has ended). A worker
 that isn't running can be dismissed (`dismissed` in its meta.json): it drops out of the lists, its session is closed if
@@ -63,6 +66,8 @@ CLOSE_AFTER = 2 * 60 * 60  # an idle (or cancelled) worker's session is closed a
 READY_MARK = "Claude Code v"  # in the window once Claude Code is up (its banner, with the version)
 BACKGROUND_STALE = 30 * 60  # a background task the transcript says is out, with the footer showing none and the
 # transcript quiet this long, is taken as lost: the turn is reported
+STUCK_SEC = 120  # a running worker whose Claude Code has said "idle", with nothing new in its transcript, this long isn't
+# in a turn (Workers.settled)
 FOOTER_LINES = 4  # of the window's last lines, where Claude Code's footer counts the background tasks
 # The footer's count of background tasks ("⏵⏵ auto mode on · 1 shell", "· 2 agents")
 FOOTER_TASKS = re.compile(r"·\s*(\d+)\s+(?:background\s+|local\s+)?(?:shells?|agents?|tasks?|monitors?)\b")
@@ -214,6 +219,16 @@ def latest(path):
     """A worker's latest activity, the same idea as a sub-agent's "doing": its last tool call (labelled as the Agent
     tab labels them) or text, from the end of its transcript. "" when there is none yet."""
     return _from_tail(path, lambda lines: (progress(lines) or [""])[-1])
+
+
+def replied(path):
+    """When a worker last said something (the time of its last text), or None."""
+    def pick(lines):
+        for raw in reversed(lines):
+            if '"assistant"' in raw and last_reply([raw]):
+                return agents._epoch(json.loads(raw).get("timestamp"))
+        return None
+    return _from_tail(path, pick) or None
 
 
 def reply(path):
@@ -372,14 +387,17 @@ class Store:
 
 
 def alive(pid):
-    """Whether pid is still one of ours (pids get reused, so the command has to be a dispatch worker)."""
+    """Whether pid is still one of ours (pids get reused, so the command has to be a dispatch worker). The full path and
+    close_fds=False make subprocess use posix_spawn: a fork copies the page tables of the service, which has gigabytes of
+    models loaded, and took 170 ms a worker with everything else in it stopped meanwhile."""
     if not pid:
         return False
     try:
         os.kill(pid, 0)
     except OSError:
         return False
-    out = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+    out = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True,
+                         close_fds=False).stdout
     return "work.py" in out
 
 
@@ -412,6 +430,8 @@ class Workers:
         self.environ = os.environ if environ is None else environ
         self.titler = titler or self.model_title
         self._doing = {}  # transcript path -> (its size, latest()), for row
+        self._tasks = {}  # worker id -> its Background, for status
+        self._settled = {}  # worker id -> (what it was judged on, when it finished), for status
 
     # -- the calling agent's side
 
@@ -437,7 +457,9 @@ class Workers:
 
     def status(self, meta):
         """The status as it is now: a worker whose supervisor is gone (the Mac restarted) has failed if it was in a
-        turn, and is closed otherwise. One that has no supervisor pid yet is given a minute to get one."""
+        turn, and is closed otherwise. One that has no supervisor pid yet is given a minute to get one. One recorded
+        as running that has settled is idle: only shown so, not written, as its supervisor owns that (one still running
+        the code from before settled() would write "running" again)."""
         starting = meta.get("pid") is None and self.clock() - (meta.get("started") or 0) < STARTUP_SEC
         if meta["status"] in OPEN and not starting and not alive(meta.get("pid")):
             running = meta["status"] == RUNNING
@@ -445,7 +467,39 @@ class Workers:
                 meta["id"], status=FAILED if running else CLOSED, ended=meta.get("ended") or self.clock(),
                 error="its supervisor stopped before it finished" if running else meta.get("error"),
                 closed=None if running else "its supervisor stopped")
+        elif meta["status"] == RUNNING and not starting:
+            ended = self.settled(meta)
+            if ended:
+                return {**meta, "status": IDLE, "ended": ended, "background": None}
         return meta
+
+    def settled(self, meta, background=None, session=None):
+        """When a worker recorded as running really finished, if it isn't in a turn after all: its Claude Code has said
+        "idle" for STUCK_SEC, its transcript and its follow-ups are as old, and no background task is out. None
+        otherwise, and for one that has never replied (its task wasn't taken up: not done). A safety net for a turn that
+        never started (a slash command told to it, say) or whose end wasn't seen. background and session: the
+        supervisor's own."""
+        path, now, told = self.transcript_of(meta), self.clock(), meta.get("told") or 0
+        if not path or now - max(agents.last_active(path), told) < STUCK_SEC:
+            return None
+        info = agents.session_info(meta["session"])
+        since = (info or {}).get("statusUpdatedAt")
+        if not since or info.get("status") != "idle" or now - since / 1000 < STUCK_SEC:
+            return None
+        key = (os.path.getsize(path), since, told)
+        if self._settled.get(meta["id"], (None,))[0] == key:
+            return self._settled[meta["id"]][1]
+        last = replied(path)
+        if not last:
+            return None
+        if background is None:
+            background = self._tasks.setdefault(meta["id"], Background(self.clock))
+            background.poll(path)
+            background.grew = agents.last_active(path)  # not when this reader first looked
+        if self.waiting(background, session or self.make_worker(meta), agents.last_active(path)):
+            return None
+        self._settled[meta["id"]] = (key, max(last, told))
+        return self._settled[meta["id"]][1]
 
     def tell(self, ref, text):
         """Paste a follow-up into a worker's session. Claude Code queues it if the worker is in a turn, and starts a
@@ -461,7 +515,7 @@ class Workers:
             raise ValueError(f"worker {meta['id']}'s session has ended: start a new one")
         session.type(text)
         return self.store.update(meta["id"], status=RUNNING, ended=None, error=None, tells=lambda n: (n or 0) + 1,
-                                 last_tell=text)
+                                 last_tell=text, told=self.clock())
 
     def cancel(self, ref):
         """Interrupt the turn under way (Escape, as the user would). It's not reported, and the session stays up
@@ -576,6 +630,15 @@ class Workers:
                         meta = self.finished(meta, transcript.file)
             if n % SCREEN_EVERY == 1 and not session.running():
                 return self.ended(meta)
+            if n % SCREEN_EVERY == 1 and meta["status"] == RUNNING:
+                ended = self.settled(meta, background, session)
+                if ended:
+                    transcript.busy, pending, quiet = False, False, None
+                    said = replied(transcript.file)
+                    if said > (meta.get("reported") or 0) and said >= (meta.get("told") or 0):  # its end wasn't seen
+                        meta = self.finished(meta, transcript.file, ended)
+                    else:  # reported already: just idle again, since then
+                        meta = self.store.update(wid, status=IDLE, ended=ended, error=None, background=None)
             if meta["status"] == CLOSED:
                 return meta
             idle_since = meta.get("ended") if meta["status"] in (IDLE, CANCELLED) and not pending else None
@@ -598,14 +661,14 @@ class Workers:
             shown = 0
         return shown or (len(background.out) if fresh else 0)
 
-    def finished(self, meta, file):
-        """A turn ended and nothing more came: the worker is idle, and reports its last reply. A cancelled turn isn't
-        reported."""
+    def finished(self, meta, file, ended=None):
+        """A turn ended (at ended, default now) and nothing more came: the worker is idle, and reports its last reply. A
+        cancelled turn isn't reported."""
         if meta["status"] == CANCELLED:
             return meta
         follow_up = (meta.get("reports") or 0) > 0
-        meta = self.store.update(meta["id"], status=IDLE, ended=self.clock(), error=None,
-                                 reports=lambda n: (n or 0) + 1)
+        meta = self.store.update(meta["id"], status=IDLE, ended=ended or self.clock(), error=None,
+                                 background=None, reported=replied(file), reports=lambda n: (n or 0) + 1)
         return self.report(meta, "done", reply(file), follow_up)
 
     def ended(self, meta):
@@ -705,12 +768,12 @@ class Workers:
 
     def conversation(self, meta):
         """A worker's session as the Agent tab shows the front agent's: (messages, busy), read the same way
-        (agent.Transcript, pinned to its session)."""
+        (agent.Transcript, pinned to its session). Only a running worker is busy (see settled)."""
         if not meta.get("session"):
             return [{"role": "user", "text": meta["prompt"].strip(), "time": None}], False
         t = self.transcript(meta)
         got = t.poll()
-        return (got[1] if got else []), t.busy
+        return (got[1] if got else []), t.busy and meta["status"] == RUNNING
 
 
 def _when(t):

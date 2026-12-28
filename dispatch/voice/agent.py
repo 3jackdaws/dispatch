@@ -46,6 +46,7 @@ SESSION_ENV = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_COD
 TRUST_PROMPT = "trust this folder"  # Claude Code's first run in a directory: only the user may answer that
 STAMPS = os.path.expanduser("~/Library/Caches/com.ian.dispatch")  # when each session last got a prompt
 PROJECTS = os.path.expanduser("~/.claude/projects")
+SESSIONS = os.path.expanduser("~/.claude/sessions")  # <pid>.json: what each running Claude Code says of itself (Agent.info)
 WORKERS = os.environ.get("DISPATCH_WORKERS") or os.path.expanduser("~/.local/state/dispatch/workers")  # work.py's state
 MAX_MESSAGES = 300  # of a transcript, kept for the app
 TOOL_ARGS = ["description", "command", "file_path", "path", "pattern", "url", "query", "prompt"]  # what a tool call shows
@@ -199,6 +200,21 @@ class Agent:
         self.start()
 
 
+def session_info(session):
+    """What the running Claude Code with this session id says of itself (its file in SESSIONS; "status" is "idle", "busy" or
+    "waiting", since "statusUpdatedAt" in ms), or None. Without the screen, so any process can ask cheaply."""
+    for path in glob.glob(os.path.join(SESSIONS, "*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                info = json.load(f)
+            if isinstance(info, dict) and info.get("sessionId") == session:
+                os.kill(int(info["pid"]), 0)  # a file left by one that died says nothing
+                return info
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
 def transcript_dirs(path, projects=PROJECTS):
     """Where Claude Code keeps the transcripts of sessions in path (as given, and with symlinks resolved)."""
     return [os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", p)) for p in dict.fromkeys([path, os.path.realpath(path)])]
@@ -336,7 +352,7 @@ def messages(entry, calls=None):
     ctx = hook_context(entry)
     if ctx:
         return [{"role": "context", "text": ctx, "time": entry.get("timestamp")}]
-    if kind not in ("user", "assistant") or entry.get("isMeta") or entry.get("isSidechain"):
+    if kind not in ("user", "assistant") or entry.get("isMeta") or entry.get("isSidechain") or entry.get("isCompactSummary"):
         return []
     content = msg.get("content")
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
@@ -396,11 +412,16 @@ def turn_end(entry):
     return entry.get("type") == "user" and text.lstrip().startswith(INTERRUPTED)
 
 
+# Slash commands Claude Code runs itself (session_commands.py types them): their lines, and their output's, start no turn
+LOCAL_COMMAND = re.compile(r"\s*<(?:local-command-\w+|command-name>/(?:clear|compact|model|effort|status)<)")
+
+
 def turn_start(entry):
     """A transcript line that starts a turn -> "notice" (a background task finished, e.g. Claude's own `say`)
     or "prompt"; None for any other line."""
     content = (entry.get("message") or {}).get("content")
-    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
+    if (entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or entry.get("isCompactSummary")
+            or isinstance(content, str) and LOCAL_COMMAND.match(content)):
         return None
     texts = [content] if isinstance(content, str) else [
         b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"]

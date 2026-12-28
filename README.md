@@ -289,6 +289,12 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
   counts (`· 1 shell`). The worker stays `running` meanwhile (`show`: "waiting on 1 background task"), and the turn
   the notification starts is reported when it ends. A task the transcript has out that the footer doesn't show, with
   the transcript quiet for 30 minutes, is taken as lost and the turn is reported.
+- **Compaction**: Claude Code summarises a long session by itself, also about an hour after it went idle. That is
+  neither a prompt nor a turn: an idle worker stays `idle` (and its `--close-after` keeps counting from when it
+  finished), and one in a turn stays `running` and reports when the turn ends.
+- **Safety net**: a worker recorded as `running` whose Claude Code has said it is idle for 2 minutes, with nothing new
+  in its transcript and no background task out, goes back to `idle`, dated from when it finished. Its last reply is
+  reported only if it hadn't been.
 - **Statuses**: `running` (in a turn), `idle` (done, waiting for follow-ups), `failed`, `cancelled` (stopped with
   Escape; it can still be told more), `closed` (its session has ended: `close`, `--close-after` idle, or Claude Code
   quit). A worker whose supervisor is gone (after a restart of the Mac, say) shows as failed if it was running, and as
