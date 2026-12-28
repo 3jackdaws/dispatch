@@ -17,7 +17,7 @@
 /* buttons and fields as the rest of the app has them (.btn, .pick) */
 .desk button { font: inherit; font-size: 13.5px; font-weight: 500; padding: 6px 12px; border-radius: 10px; border: 0;
   box-shadow: inset 0 0 0 1px var(--rim-2), var(--shadow); background: var(--well); color: var(--ink); cursor: pointer; white-space: nowrap; }
-.desk button.primary { background: var(--teal); color: #fff; box-shadow: none; }
+.desk button.primary { background: var(--teal); color: #000; box-shadow: none; }
 .desk button.danger { color: var(--bad); }
 .desk button.on { background: var(--bad); color: #fff; box-shadow: none; }
 .desk button:disabled { opacity: .45; cursor: default; }
