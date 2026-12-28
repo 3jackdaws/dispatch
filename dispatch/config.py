@@ -6,9 +6,13 @@ explicit choice, not a fallback. An endpoint is a microphone and a speaker with 
 import copy
 import json
 import os
+import shutil
 import threading
 
 from . import endpoints
+from .log import get as get_log
+
+log = get_log("config")
 
 PATH = os.environ.get("DISPATCH_CONFIG") or os.path.expanduser("~/.config/dispatch/config.json")
 SPEAKERPHONE = "EMEET OfficeCore M0 Plus"
@@ -55,9 +59,19 @@ class Config:
         try:
             with open(path) as f:
                 self.data = _merge(DEFAULTS, json.load(f))
-        except (OSError, ValueError):
-            pass  # first run, or unreadable: the defaults (the next save rewrites the file)
+        except FileNotFoundError:
+            pass  # first run: the defaults
+        except (OSError, ValueError) as e:  # a mistake in an edit by hand, say: the next save rewrites the file, so keep it
+            self._keep_unreadable(e)
         self.data["endpoints"] = [endpoints.normalise(e) for e in self.data["endpoints"]]
+
+    def _keep_unreadable(self, error):
+        kept = self.path + ".bad"
+        try:
+            shutil.copy2(self.path, kept)
+        except OSError:
+            kept = None
+        log.error("can't read %s (%s): starting with the defaults%s", self.path, error, f"; it is kept as {kept}" if kept else "")
 
     def get(self):
         with self.lock:

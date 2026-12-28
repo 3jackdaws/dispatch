@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from dispatch.config import Config
 from dispatch.service import Bus, Service
+from dispatch.voice.targets import AgentRegistry
 from dispatch.web import check_voice
 
 
@@ -45,6 +46,25 @@ class CheckVoiceTest(unittest.TestCase):
         self.assertTrue(check_voice({"home_mode": ""})[1])
 
 
+class UnreadableFile(unittest.TestCase):
+    def test_a_file_with_a_mistake_in_it_is_kept_before_the_defaults_replace_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            with open(path, "w") as f:
+                f.write('{"hud": {"height": 70},}')  # a comma too many
+            with self.assertLogs("dispatch.config", "ERROR"):
+                config = Config(path)
+            self.assertEqual(config.get()["hud"]["height"], 50)
+            config.update({"hud": {"height": 60}})
+            with open(path + ".bad") as f:
+                self.assertIn('"height": 70', f.read())
+
+    def test_a_first_run_says_nothing(self):
+        with tempfile.TemporaryDirectory() as d, self.assertNoLogs("dispatch.config"):
+            Config(os.path.join(d, "config.json"))
+            self.assertEqual(os.listdir(d), [])
+
+
 def fake_service(enabled=True):
     """A Service without audio, TTS or models: only what settings, commands and transcripts use."""
     tmp = tempfile.mkdtemp()
@@ -60,6 +80,14 @@ def fake_service(enabled=True):
     published = []
     svc.bus.publish = lambda channel, ev: published.append(ev)
     return svc, published
+
+
+class AgentWindow(unittest.TestCase):
+    def test_a_changed_window_reaches_a_session_already_in_use(self):
+        registry = AgentRegistry()
+        first = registry.get("/tmp/x", 1800, None)
+        self.assertIs(registry.get("/tmp/x", 300, None), first)
+        self.assertEqual(first.agent.window, 300)
 
 
 class ServiceTest(unittest.TestCase):

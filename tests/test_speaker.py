@@ -6,6 +6,7 @@ from TV_BASE up), and the pipelines are the ones test_wake_window builds. Run wi
 """
 import json
 import os
+import queue
 import sys
 import tempfile
 import unittest
@@ -421,6 +422,16 @@ class Enrolling(unittest.TestCase):
         vi.command({"cmd": "enroll-cancel"})
         self.assertEqual(got, [{"ok": False, "error": "cancelled"}])
         self.assertEqual([v["name"] for v in vi.gate.voices.list()], ["Ian"])
+
+    def test_the_endpoint_muted_or_removed_ends_it(self):
+        vi = make_gated()
+        got = []
+        vi.command({"cmd": "enroll", "name": "Sam", "seconds": 5, "done": got.append})
+        vi.mic = mock.Mock()
+        vi.cmds = queue.Queue()
+        vi.cmds.put(None)  # Service.sync_pipelines stops the pipeline
+        vi.run()
+        self.assertEqual(got, [{"ok": False, "error": "the endpoint was muted or removed"}])
 
 
 class Settings(unittest.TestCase):

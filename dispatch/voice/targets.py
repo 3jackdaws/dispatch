@@ -162,6 +162,7 @@ class AgentRegistry:
         with self.lock:
             if path not in self.targets:
                 self.targets[path] = AgentTarget(agent.Agent(path, window), emit)
+            self.targets[path].agent.window = window  # the setting may have changed since the session's first prompt
             return self.targets[path]
 
 
