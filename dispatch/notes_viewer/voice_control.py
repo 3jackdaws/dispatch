@@ -505,6 +505,27 @@ def _can_tell(status, directory=None):
     return True, None
 
 
+def worker_dismiss(wid, directory=None):
+    """Take a finished notes worker off the lists, closing its session if it's still up, as the X on the Mac does ->
+    (HTTP status, {dismissed} or {error}). Only while the phone may type to the notes agent, as worker_tell."""
+    status, found = _worker(wid, directory)
+    if status != 200:
+        return status, found
+    if found.get("status") == "running":
+        return 409, {"error": "it is running again"}
+    if not directory:
+        code, info = prompt_info()
+        if code != 200 or not info.get("allowed"):
+            return 409, {"error": info.get("reason") or "the phone can't type to the agent"}
+    try:
+        status, reply = _call("POST", f"/v1/workers/{wid}/dismiss", {}, timeout=15.0)
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status != 200:
+        return status, {"error": reply.get("error") or f"HTTP {status}"}
+    return 200, {"dismissed": True}
+
+
 def worker_tell(wid, body, directory=None):
     """A follow-up typed to a notes worker: {text} -> (HTTP status, {sent, status} or {error}). Only the text is passed
     on, at most PROMPT_MAX characters, and only when _can_tell allows it."""

@@ -1,0 +1,27 @@
+/* A picture full screen over the page (viewer.js). It is a modal dialog, so it lies over everything and the page under it
+   takes nothing, with no change to the page itself. */
+.viewer {
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+  overflow: hidden; background: none; color: #fff; touch-action: none; overscroll-behavior: contain;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; outline: none;
+}
+.viewer::backdrop { background: none; }
+@media (display-mode: standalone), (display-mode: fullscreen) { .viewer { bottom: auto; height: max(100%, 100dvh); } } /* as the page (app.css) */
+.viewer .ground { position: absolute; inset: 0; background: #0b0d0c; }
+/* where a picture is fitted: clear of the status bar, the home indicator and a phone's strip at the side */
+.viewer .stage { position: absolute; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); pointer-events: none; }
+.viewer .shown { position: absolute; left: 0; top: 0; max-width: none; max-height: none; transform-origin: 0 0; will-change: transform; -webkit-user-drag: none; cursor: zoom-in; }
+.viewer.zoomed .shown { cursor: grab; }
+.viewer button {
+  position: absolute; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 22px;
+  background: rgba(40, 46, 43, 0.82); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28); color: #fff; cursor: pointer;
+}
+.viewer button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.viewer button:focus-visible { outline: 2px solid #7feadf; outline-offset: 2px; }
+.viewer .x { top: max(12px, calc(env(safe-area-inset-top) + 6px)); right: max(12px, calc(env(safe-area-inset-right) + 10px)); }
+.viewer :is(.prev, .next) { top: calc(50% - 22px); }
+.viewer .prev { left: max(12px, calc(env(safe-area-inset-left) + 8px)); } .viewer .next { right: max(12px, calc(env(safe-area-inset-right) + 8px)); }
+@media (hover: none) and (pointer: coarse) { .viewer :is(.prev, .next) { opacity: 0; pointer-events: none; } } /* a swipe there */
+.viewer .count { position: absolute; left: 50%; transform: translateX(-50%); padding: 3px 11px; border-radius: 12px; background: rgba(40, 46, 43, 0.82); bottom: max(14px, calc(env(safe-area-inset-bottom) + 4px)); margin: 0; font-size: 13px; pointer-events: none; }
+.viewer button[hidden], .viewer .count[hidden] { display: none; }
+img.quiet:focus-visible { outline: none; }

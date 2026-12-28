@@ -1,15 +1,26 @@
 // Service worker for the notes viewer. Bump CACHE when the shell changes.
 // App shell: network first (so a change shows on the next open), the cached copy when offline.
-// Content (/api/*): network first, cached copy when offline.
-const CACHE = 'notes-viewer-v34';
+// Content (/api/*): network first, cached copy when offline, marked X-From-Cache: 1 so the page doesn't put it in place of
+// a newer copy it has in memory. Never /api/voice/ or /api/desk/.
+// An answer is read to its end before it is handed on or kept, never passed through as it comes: Safari ends a worker that
+// a new version replaces, and a picture it was still passing through stayed broken. One that came short is asked for again.
+const CACHE = 'notes-viewer-v53';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
   '/static/app.css',
   '/static/desk.css',
   '/static/mac-window.css',
+  '/static/glass.css',
+  '/static/moves.css',
+  '/static/viewer.css',
   '/static/agent.js',
   '/static/desk.js',
+  '/static/glass.js',
+  '/static/dismiss.js',
+  '/static/memory.js',
+  '/static/moves.js',
+  '/static/viewer.js',
   '/static/app.js',
   '/static/mac-window.js',
   '/static/phone.js',
@@ -49,37 +60,56 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith('/api/voice/') || url.pathname.startsWith('/api/desk/')) {
-    return; // the voice controls, the Mac's and the live streams: always the network, never cached
+  if (url.pathname.startsWith('/api/voice/') || url.pathname.startsWith('/api/desk/') || url.searchParams.has('download')) {
+    return; // the voice controls, the Mac's, the live streams and downloads: always the network, never cached
   } else if (url.pathname.startsWith('/api/')) {
-    event.respondWith(networkFirst(req));
+    url.searchParams.delete('again'); // a picture asked for again (app.js) is the same picture
+    event.respondWith(networkFirst(event, url.href));
   } else if (url.pathname.startsWith('/static/') || SHELL.includes(url.pathname)) {
-    event.respondWith(shellFirst(req));
+    // shell files are keyed by path alone, so the app's ?token= start page still finds them
+    event.respondWith(networkFirst(event, url.pathname).catch(() => Response.error()));
   }
 });
 
-async function networkFirst(req) {
-  const cache = await caches.open(CACHE);
-  try {
+const LARGEST = 30 * 1024 * 1024; // bytes held here at once: a larger file goes through as it comes, and isn't kept
+
+// An answer's length is what it says it is (a compressed one says how long it is compressed)
+const whole = (res, body) => {
+  const length = res.headers.get('Content-Length');
+  return length === null || res.headers.has('Content-Encoding') || Number(length) === body.byteLength;
+};
+
+// {res, body}: a 200 with all of it. body is null for any other answer, and for one too large to hold
+async function load(req) {
+  for (let left = 1; ; left--) {
     const res = await fetch(req);
-    if (res.status === 200) cache.put(req, res.clone());
-    return res;
-  } catch (err) {
-    const cached = await cache.match(req);
-    if (cached) return cached;
-    throw err;
+    if (res.status !== 200 || Number(res.headers.get('Content-Length')) > LARGEST) return { res, body: null };
+    try {
+      const body = await res.arrayBuffer();
+      if (whole(res, body)) return { res, body };
+    } catch (err) {
+      if (!left) throw err;
+    }
+    if (!left) throw new TypeError('the answer came short');
   }
 }
 
-async function shellFirst(req) {
-  // shell files are keyed by path alone, so the app's ?token= start page still finds them
-  const key = new URL(req.url).pathname;
+async function networkFirst(event, key) {
+  const req = event.request;
   const cache = await caches.open(CACHE);
   try {
-    const res = await fetch(req);
-    if (res.status === 200) cache.put(key, res.clone());
-    return res;
+    const { res, body } = await load(req);
+    if (!body) return res;
+    const { status, statusText, headers } = res;
+    event.waitUntil(cache.put(key, new Response(body, { status, statusText, headers })).catch(() => { /* no room */ }));
+    return new Response(body, { status, statusText, headers });
   } catch (err) {
-    return (await cache.match(key)) || Response.error();
+    const cached = await cache.match(key);
+    if (!cached) throw err;
+    const body = await cached.arrayBuffer();
+    if (!whole(cached, body)) throw err;
+    const headers = new Headers(cached.headers);
+    if (key.includes('/api/')) headers.set('X-From-Cache', '1');
+    return new Response(body, { status: cached.status, statusText: cached.statusText, headers });
   }
 }

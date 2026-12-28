@@ -1,0 +1,47 @@
+/* The two animations between pages (moves.js), as same-document View Transitions. How long they take is here only.
+   The names are given only while one runs (html.move), so nothing is layered differently the rest of the time. */
+:root {
+  --move-fade: 120ms;  /* another section, or another note beside its list */
+  --move-slide: 250ms; /* into a folder or a note, and back out */
+  --move-ease: cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+
+/* what moves: the content. A note beside its list: the note's side alone. A folder beside a note's place: its column slides */
+html.move:not(.move-note, .move-cols) .app { view-transition-name: page; }
+html.move-note .preview { view-transition-name: page; }
+html.move-cols .fcol { view-transition-name: page; }
+html.move-cols .preview { view-transition-name: beside; }
+
+/* what stays still, each over the content as it is on the page: the new one shows from the start, live */
+html.move .topbar { view-transition-name: topbar; }
+html.move .tabbar { view-transition-name: tabbar; }
+html.move .micbar { view-transition-name: micbar; }
+html.move .side-head { view-transition-name: side-head; }
+html.move .edge { view-transition-name: edge; }
+html.move .menu { view-transition-name: menu; }
+html.move .scrim { view-transition-name: scrim; }
+html.move .undo { view-transition-name: undo; }
+::view-transition-group(*) { animation-duration: 0s; }
+::view-transition-old(*) { display: none; animation: none; }
+::view-transition-new(*) { animation: none; mix-blend-mode: normal; }
+/* the glass is drawn by the group, which takes the blur from the slab but not its corners */
+html[data-glass]::view-transition-group(tabbar) { border-radius: 30px; }
+html[data-glass]::view-transition-group(micbar) { border-radius: 32px; }
+html:not([data-glass])::view-transition-group(micbar) { border-radius: 22px; }
+
+/* taps go to the page under it (moves.js ends the animation at one) */
+::view-transition { pointer-events: none; }
+
+::view-transition-group(page) { overflow: clip; } /* a page sliding stays off the sidebar and the other column */
+::view-transition-old(page), ::view-transition-old(beside) { display: block; animation: move-out var(--move-fade) linear both; }
+::view-transition-new(page), ::view-transition-new(beside) { animation: move-in var(--move-fade) linear both; }
+html:is(.move-in, .move-out)::view-transition-old(page) { animation: move-to-left var(--move-slide) var(--move-ease) both; }
+html:is(.move-in, .move-out)::view-transition-new(page) { animation: move-from-right var(--move-slide) var(--move-ease) both; }
+html.move-out::view-transition-old(page) { animation-name: move-to-right; }
+html.move-out::view-transition-new(page) { animation-name: move-from-left; }
+@keyframes move-out { to { opacity: 0; } }
+@keyframes move-in { from { opacity: 0; } }
+@keyframes move-to-left { to { transform: translateX(-100%); } }
+@keyframes move-to-right { to { transform: translateX(100%); } }
+@keyframes move-from-right { from { transform: translateX(100%); } }
+@keyframes move-from-left { from { transform: translateX(-100%); } }

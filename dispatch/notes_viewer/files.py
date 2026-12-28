@@ -6,6 +6,7 @@ and no component may start with a dot (that hides .claude, .git and the like).
 import mimetypes
 import os
 import re
+import struct
 import threading
 from pathlib import Path
 from urllib.parse import unquote
@@ -145,8 +146,71 @@ def note_title(path: Path, st=None):
     return title
 
 
+_sizes = {}  # path -> ((mtime_ns, size), (width, height) or None)
+
+
+def picture_size(path: Path, st):
+    """(width, height) of a PNG, GIF, WebP or JPEG as it is shown, from its first bytes; None for another kind or one that
+    can't be read. The page leaves the picture's room with it before it has loaded. Cached by its mtime and size."""
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _sizes.get(str(path))
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        with open(path, "rb") as f:
+            size = _picture_size(f.read(256 * 1024))
+    except (OSError, struct.error, IndexError):
+        size = None
+    size = size if size and all(0 < n < 100_000 for n in size) else None
+    _sizes[str(path)] = (sig, size)
+    return size
+
+
+def _picture_size(b: bytes):
+    if b.startswith(b"\x89PNG\r\n\x1a\n") and b[12:16] == b"IHDR":
+        return struct.unpack(">II", b[16:24])
+    if b[:6] in (b"GIF87a", b"GIF89a"):
+        return struct.unpack("<HH", b[6:10])
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        if b[12:16] == b"VP8X":
+            return int.from_bytes(b[24:27], "little") + 1, int.from_bytes(b[27:30], "little") + 1
+        if b[12:16] == b"VP8L":
+            n = int.from_bytes(b[21:25], "little")
+            return (n & 0x3FFF) + 1, (n >> 14 & 0x3FFF) + 1
+        if b[12:16] == b"VP8 ":
+            w, h = struct.unpack("<HH", b[26:30])
+            return w & 0x3FFF, h & 0x3FFF
+    if b[:2] == b"\xff\xd8":
+        at, turned = 2, False
+        while b[at] == 0xFF:
+            kind, length = b[at + 1], struct.unpack(">H", b[at + 2:at + 4])[0]
+            part = b[at + 4:at + 2 + length]
+            if kind == 0xE1 and part.startswith(b"Exif\0\0"):
+                turned = _exif_orientation(part[6:]) >= 5
+            elif 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):
+                h, w = struct.unpack(">HH", part[1:5])
+                return (h, w) if turned else (w, h)
+            at += 2 + length
+    return None
+
+
+def _exif_orientation(tiff: bytes) -> int:
+    """1 to 8, as the camera was held (5 and over: on its side, so width and height change places); 1 when it isn't said."""
+    try:
+        end = "<" if tiff[:2] == b"II" else ">"
+        at = struct.unpack(end + "I", tiff[4:8])[0]
+        for i in range(struct.unpack(end + "H", tiff[at:at + 2])[0]):
+            tag, _, _, value = struct.unpack(end + "HHIH", tiff[at + 2 + 12 * i:at + 12 + 12 * i])
+            if tag == 0x0112:
+                return value
+    except struct.error:
+        pass
+    return 1
+
+
 def list_dir(rel: str) -> dict:
-    """Entries of one folder, newest first, hidden and unreadable entries left out. A markdown note has its title."""
+    """Entries of one folder, newest first, hidden and unreadable entries left out. A markdown note has its title, a
+    picture its width and height (picture_size)."""
     target = resolve(rel)
     if not target.is_dir():
         raise NotFound("not a folder")
@@ -177,14 +241,66 @@ def list_dir(rel: str) -> dict:
                 "size": None if is_dir else st.st_size,
                 "mtime": st.st_mtime,
             })
+            size = picture_size(real, st) if kind == "image" else None
+            if size:
+                entries[-1].update(width=size[0], height=size[1])
     entries.sort(key=lambda e: e["mtime"], reverse=True)
     parent = None if current_rel == "" else rel_of(target.parent)
     return {"path": current_rel, "parent": parent, "entries": entries}
 
 
+# ---- the whole folder at once, for the page to keep in memory (/api/tree) -------------------------------------------
+
+TREE_FILE = 128 * 1024  # bytes: a larger note is left out, and loads when it is opened
+TREE_TOTAL = 2 * 1024 * 1024  # bytes of notes in one answer, the newest first
+TREE_FOLDERS = 500
+SCAN_LIMIT = 5000  # files looked at in one scan, so a huge folder can't hold a request for long
+
+
+def tree() -> dict:
+    """{"folders": {path: its list_dir}, "complete"}: the listing of every folder, by the same rules as one listing. A
+    folder is there once, under its real path, so a symlink to one above it can't go round. complete is False when a limit
+    cut it short."""
+    folders, queue, seen, complete = {}, [""], 0, True
+    while queue:
+        if len(folders) >= TREE_FOLDERS or seen >= SCAN_LIMIT:
+            complete = False
+            break
+        rel = queue.pop(0)
+        try:
+            if rel_of(resolve(rel)) in folders:
+                continue
+            listing = list_dir(rel)
+        except (Forbidden, NotFound, OSError):  # gone meanwhile, or not readable
+            continue
+        folders[listing["path"]] = listing
+        seen += len(listing["entries"])
+        queue += [e["path"] for e in listing["entries"] if e["type"] == "dir"]
+    return {"folders": folders, "complete": complete}
+
+
+def tree_texts(folders: dict) -> dict:
+    """{path: text} of the markdown and text files in those listings, newest first within TREE_FILE and TREE_TOTAL. HTML
+    notes, images and PDFs are never in it."""
+    notes = [e for listing in folders.values() for e in listing["entries"] if e["kind"] in ("markdown", "text")]
+    texts, total = {}, 0
+    for e in sorted(notes, key=lambda e: e["mtime"], reverse=True):
+        if e["size"] > TREE_FILE or total + e["size"] > TREE_TOTAL:
+            continue
+        try:
+            with open(resolve(e["path"]), "rb") as f:
+                raw = f.read(TREE_FILE + 1)
+        except (Forbidden, OSError):
+            continue
+        if len(raw) > TREE_FILE or total + len(raw) > TREE_TOTAL:  # it grew since it was listed
+            continue
+        total += len(raw)
+        texts[e["path"]] = raw.decode("utf-8", "replace").removeprefix("\ufeff")  # as a browser decodes /api/raw
+    return texts
+
+
 # ---- across the folder: search, and the notes that link to one ----------------------------------------------------
 
-SCAN_LIMIT = 5000  # files looked at in one scan, so a huge folder can't hold a request for long
 SCAN_READ = 512 * 1024  # a note's content is searched, and its links read, in its start only
 _MD_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*)?\)")  # [text](target "title")
 _WIKI_LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")  # [[name#heading|text]]

@@ -7,6 +7,8 @@ Routes:
   /manifest.webmanifest  web app manifest (start_url carries the token, so the home screen icon works)
   /sw.js                 service worker (must be at the root for the whole site's scope)
   /api/list?path=        folder listing
+  /api/tree              every folder's listing and the text of the markdown and text notes in them (within files.py's
+                         TREE_ limits), for the page to keep in memory (ETag: a 304 while nothing in the folder changed)
   /api/raw?path=         one file, as stored (add &download=1 to force a download)
   /api/search?q=         files whose name, title or (a note's) content has every word, with the line found on
   /api/backlinks?path=   the markdown notes that link to that file, each with the line its link is on
@@ -18,6 +20,7 @@ Routes:
                          sub-agents, and whether it's working (ETag, so polling is cheap). No other session is served.
                          The notes agent's; ?dir= another agent's, from the Mac itself only (403 otherwise)
   /api/voice/status      Dispatch: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
+  /api/voice/summary     the Voice tab's simplified status: rows of fixed words, and the service's memory and CPU (summary.py)
   /api/voice/levels      each endpoint's microphone level as Dispatch last heard it (opens no microphone)
   /api/voice/events      server-sent events: only Dispatch's transcription (what is being dictated), read-only
   POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.dispatch
@@ -57,6 +60,7 @@ it has no cookie, no localStorage, and no same-origin request, so it cannot reac
 frame has the same sandbox attribute. Relative links in a note go to /n/<pass>/..., and a pass covers only the note's
 folder (and its subfolders) and expires after passes.LIFETIME_S. The access log shows /n/<pass> and no query string.
 """
+import hashlib
 import json
 import logging
 import logging.handlers
@@ -70,7 +74,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import agent_view, auth, desk, files, passes, shortcut, voice_control
+from . import agent_view, auth, desk, files, passes, shortcut, summary, voice_control
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOG_PATH = os.path.expanduser("~/Library/Logs/dispatch-notes.log")
@@ -258,6 +262,8 @@ def make_handler(token: str):
                 if path == "/api/list":
                     body = files.list_dir(query.get("path", [""])[0])
                     return self._json(200, body, head, extra)
+                if path == "/api/tree":
+                    return self._tree(head, extra)
                 if path == "/api/search":
                     return self._json(200, files.search(query.get("q", [""])[0]), head, extra)
                 if path == "/api/backlinks":
@@ -274,6 +280,8 @@ def make_handler(token: str):
                     return self._agent(head, extra, self._picked_dir(query))
                 if path == "/api/voice/status":
                     return self._json(200, voice_control.status(), head, extra)
+                if path == "/api/voice/summary":
+                    return self._json(200, summary.reader.get(), head, {**extra, "Cache-Control": "no-store"})
                 if path == "/api/voice/levels":
                     status, result = voice_control.levels()
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
@@ -327,9 +335,9 @@ def make_handler(token: str):
                 "start_url": f"/?token={quote(token)}",
                 "scope": "/",
                 "display": "standalone",
-                "orientation": "portrait",
-                "background_color": "#0d1117",
-                "theme_color": "#0d1117",
+                "orientation": "any",  # an iPhone that opens is wider than tall
+                "background_color": "#121514",
+                "theme_color": "#121514",
                 "icons": [
                     {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
                     {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
@@ -355,6 +363,22 @@ def make_handler(token: str):
                        "Content-Disposition": "attachment; filename=\"Dispatch.shortcut\""}
             return self._send(200, SHORTCUT_PATH.read_bytes(), "application/octet-stream", headers, head)
 
+        def _unchanged(self, etag):
+            """True when the request's If-None-Match has this ETag. A proxy that compresses the answer (Cloudflare) makes
+            the ETag weak (W/"..."), and the page sends it back so."""
+            given = (self.headers.get("If-None-Match") or "").split(",")
+            return etag in [g.strip().removeprefix("W/") for g in given]
+
+        def _tree(self, head, extra):
+            """The whole folder for the page to keep. The listings have each file's time and size, so the ETag is theirs
+            and the notes are read only when something changed."""
+            found = files.tree()
+            etag = '"' + hashlib.sha1(json.dumps(found, sort_keys=True).encode()).hexdigest()[:20] + '"'
+            headers = {**extra, "ETag": etag, "Cache-Control": "private, no-cache"}
+            if self._unchanged(etag):
+                return self._send(304, b"", headers=headers, head=head)
+            return self._json(200, {**found, "texts": files.tree_texts(found["folders"])}, head, headers)
+
         def _raw(self, rel, download, head, extra):
             target = files.resolve(rel)
             if not target.is_file():
@@ -370,7 +394,12 @@ def make_handler(token: str):
             headers["Content-Security-Policy"] = CSP_HTML if kind == "html" else CSP_OTHER
             disposition = "attachment" if download or kind == "binary" else "inline"
             headers["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(target.name)}"
-            size = target.stat().st_size
+            st = target.stat()
+            size = st.st_size
+            # an opened picture is asked for each time (no-cache), and answered with a 304 while the file is the same
+            headers["ETag"] = f'"{st.st_mtime_ns:x}-{size:x}"'
+            if self._unchanged(headers["ETag"]):
+                return self._send(304, b"", ctype, headers, head)
             if head:
                 self.send_response(200)
                 for k, v in BASE_HEADERS.items():
@@ -564,7 +593,7 @@ def make_handler(token: str):
             etag = etag[:-1] + ("-busy" if busy else "") + '"'
             body["busy"] = busy
             headers = {**extra, "ETag": etag, "Cache-Control": "no-cache"}
-            if self.headers.get("If-None-Match") == etag:
+            if self._unchanged(etag):
                 return self._send(304, b"", headers=headers, head=head)
             return self._json(200, body, head, headers)
 
@@ -698,6 +727,17 @@ def make_handler(token: str):
                 text = body.get("text") if isinstance(body, dict) else None
                 log.info("worker follow-up from %s to %s: %s characters -> %s", self.client_address[0], wid[:40],
                          len(text) if isinstance(text, str) else "?", status)
+                return self._json(status, result, headers=cookies)
+            if rest.startswith("workers/") and rest.endswith("/dismiss"):
+                if body != {}:
+                    return self._json(400, {"error": "expected {}"}, headers=cookies)
+                wid = rest[len("workers/"):-len("/dismiss")]
+                try:
+                    directory = self._picked_dir(query)
+                except PermissionError as e:
+                    return self._json(403, {"error": str(e)}, headers=cookies)
+                status, result = voice_control.worker_dismiss(wid, directory)
+                log.info("worker dismissed from %s: %s -> %s", self.client_address[0], wid[:40], status)
                 return self._json(status, result, headers=cookies)
             if rest == "schedule/cancel":
                 status, result = voice_control.schedule_cancel(body)

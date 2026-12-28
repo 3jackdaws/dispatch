@@ -10,13 +10,19 @@
  *   #/schedule             the timers, alarms and scheduled requests, counting down, each with a cancel button
  *   #/voice-input #/endpoints #/transcripts #/activity #/status
  *                          the desktop's tabs (desk.js), on the Mac itself only: Dispatch's settings and controls
+ * Files and the Agent page are drawn at once from what the page keeps in memory (memory.js: pages seen before, and the
+ * notes folder and the conversation preloaded when idle), then asked for again and redrawn only if they changed.
+ * A page opened moves in (moves.js): route() says how, and the page's first drawing goes through enter().
  */
 (() => {
   'use strict';
 
   const AV = window.agentView; // the Agent view (agent.js): one for the phone and the Mac
   const { h } = AV;
+  const glass = window.glass; // the touch layout (glass.js): both columns are drawn, and glass.css shows one or two
   const onMac = document.body.classList.contains('on-mac'); // the server says so (server.py, _local)
+  const memory = window.pageMemory.create(); // memory.js
+  const moves = window.moves; // moves.js
   const app = document.getElementById('app');
   const titleEl = document.getElementById('title');
   const backBtn = document.getElementById('back');
@@ -52,6 +58,7 @@
   let passTimer = null; // renews the pass of the HTML note on screen
   let passExpires = 0; // unix seconds
   let passRenew = null; // renews it now, if it is close to running out (set while an HTML note is open)
+  let freshen = null; // brings the folder or file on screen up to what is in memory now (set by its page)
 
   // ---- small helpers -------------------------------------------------------------------------------------
 
@@ -103,38 +110,245 @@
   // ---- api -----------------------------------------------------------------------------------------------
 
   async function api(url, opts = {}) {
-    const res = await fetch(url, { credentials: 'same-origin', ...opts });
+    const ask = () => fetch(url, { credentials: 'same-origin', ...opts });
+    // a new service worker taking over ends what the old one was on: a read is asked for once more
+    const res = await (opts.method ? ask() : ask().catch(() => new Promise((done) => { setTimeout(done, 500); }).then(ask)));
     if (res.status === 304) return res;
     if (res.status === 401) {
-      throw new Error('Not authorised on this device. Open the link that includes ?token= once.');
+      memory.clear();
+      throw Object.assign(new Error('Not authorised on this device. Open the link that includes ?token= once.'), { lost: true, status: 401 });
     }
     if (!res.ok) {
       let msg = `Error ${res.status}`;
-      try { msg = (await res.json()).error || msg; } catch (_) { /* not json */ }
-      throw new Error(msg);
+      let ours = false; // the notes server's own answer, not a proxy's page
+      try { msg = (await res.json()).error || msg; ours = true; } catch (_) { /* not json */ }
+      // lost: what was asked for isn't there (any more). Any other failure leaves a saved copy on screen
+      throw Object.assign(new Error(msg), { lost: ours && [403, 404].includes(res.status), status: res.status });
     }
     return res;
   }
 
+  // ---- asked for and put in memory (memory.js) -----------------------------------------------------------------
+
+  // the service worker's copy, as the network didn't answer (sw.js): it may be older than the one in memory
+  const fromCache = (res) => res.headers.get('X-From-Cache') === '1';
+
+  async function askList(path) {
+    const at = memory.ask();
+    let res;
+    try {
+      res = await api(`/api/list?path=${enc(path)}`);
+    } catch (e) {
+      if (e.lost) memory.dropList(path);
+      throw e;
+    }
+    const data = await res.json();
+    if (!fromCache(res) || !memory.list(path)) memory.putList(path, data, at);
+    return memory.list(path);
+  }
+
+  async function askText(entry) {
+    const at = memory.ask();
+    const res = await api(rawUrl(entry.path));
+    const text = await res.text();
+    if (!fromCache(res)) memory.putText(entry.path, text, entry, at);
+    else if (memory.text(entry.path) === null) memory.putText(entry.path, text, null, at);
+  }
+
+  async function askTree() {
+    const at = memory.ask();
+    const res = await api('/api/tree', { headers: memory.treeTag ? { 'If-None-Match': memory.treeTag } : {}, cache: 'no-store' });
+    if (res.status !== 304) memory.putTree(await res.json(), at, res.headers.get('ETag'), fromCache(res));
+  }
+
+  // dir: an agent's directory, null for the notes agent
+  async function askConv(dir) {
+    const at = memory.ask();
+    const { etag, data } = memory.conv(dir || '');
+    const res = await api(`/api/agent${dir ? `?dir=${enc(dir)}` : ''}`, { headers: etag ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
+    if (res.status === 304 || (data && fromCache(res))) return;
+    memory.putConv(dir || '', await res.text(), res.headers.get('ETag'), at);
+  }
+
+  async function askAgents() {
+    memory.putAgents((await (await api('/api/agents', { cache: 'no-store' })).json()).agents || []);
+  }
+
+  async function askWorkers() {
+    const at = memory.ask();
+    const dir = agentDir || '';
+    const rows = (await (await api(`/api/voice/workers${dirQuery()}`, { cache: 'no-store' })).json()).workers || [];
+    memory.putJobs(dir, rows, at);
+    return memory.jobs(dir);
+  }
+
+  // When the page is idle, what the other pages will need: the notes folder (listings and texts; a 304 when nothing in it
+  // changed), and the conversation while another section is open. Once after the first page, then when the app is come
+  // back to, not on a timer.
+  const PRELOAD_AGAIN_MS = 15_000;
+  let preloaded = 0;
+  function preload() {
+    if (document.hidden || Date.now() - preloaded < PRELOAD_AGAIN_MS) return;
+    preloaded = Date.now();
+    const quiet = () => { /* it loads when it is opened */ };
+    askTree().then(() => freshen && freshen()).catch(quiet);
+    if (!voiceWas) askVoice().catch(quiet);
+    if (!schedWas) askSched().catch(quiet);
+    if (parseHash().section === 'agent') return;
+    askConv(agentDir).catch(quiet);
+    askWorkers().catch(quiet);
+    if (onMac) askAgents().catch(quiet);
+  }
+  const whenIdle = (f) => (window.requestIdleCallback ? requestIdleCallback(f, { timeout: 2000 }) : setTimeout(f, 200));
+
+  // ---- a finger that is down: what it came down on would be gone when it lifts, and no click comes of that. So a redraw
+  // that the reader didn't ask for waits until the finger is up and its click is over ------------------------------
+  const FINGER_MS = 3000; // it waits this long at most
+  const held = new Map(); // name -> the redraw that waits
+  let finger = null; // the timer that ends the waiting
+  const lifted = () => {
+    clearTimeout(finger);
+    finger = null;
+    const all = [...held.values()];
+    held.clear();
+    all.forEach((f) => f());
+  };
+  document.addEventListener('pointerdown', (ev) => {
+    if (!ev.target.closest || !ev.target.closest('#app, .topbar')) return;
+    clearTimeout(finger);
+    finger = setTimeout(lifted, FINGER_MS);
+  }, true);
+  document.addEventListener('pointerup', () => { if (finger) { clearTimeout(finger); finger = setTimeout(lifted, 350); } }, true); // the click comes after
+  document.addEventListener('pointercancel', () => { if (finger) lifted(); }, true); // it scrolls
+  document.addEventListener('click', () => { if (finger) { clearTimeout(finger); finger = setTimeout(lifted, 0); } }, true);
+  const wait = (name, redraw) => { if (finger) held.set(name, redraw); return !!finger; };
+
+  // ---- the place on a page: kept as it is left, and put back when it is come back to -----------------------------
+  // Come back to: with Back or Forward (the history's entry is marked), the app's own back button, the folders above, or
+  // the menu and the tabs. A link to a note opens it at its top.
+
+  const SCROLLERS = ['.fcol', '.preview', '.agent-log', '.panel-list']; // and the page itself
+  const places = new Map(); // hash -> {at: [[scroller, scrollTop]], end, session}
+  let visiting = { hash: '', back: false }; // the page being opened
+  let returning = null; // the hash a back button or a tab goes to
+  let shown = null; // {hash, session}: the page on screen
+  let touched = 0; // how often the reader scrolled, tapped or typed
+
+  for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+    document.addEventListener(type, () => { touched += 1; }, { capture: true, passive: true });
+  }
+  document.addEventListener('click', (ev) => {
+    const a = ev.target.closest && ev.target.closest('#menu a, #tabbar a, .crumbs a');
+    if (a) returning = a.getAttribute('href');
+  }, true);
+  const goBack = (hash) => { returning = hash; location.hash = hash; };
+
+  const scrolls = () => [['', app.scrollTop], ...SCROLLERS.map((s) => [s, app.querySelector(s)]).filter(([, el]) => el)
+    .map(([s, el]) => [s, el.scrollTop])];
+
+  function scrollAll(at) {
+    for (const [s, y] of at) {
+      const el = s ? app.querySelector(s) : app;
+      if (!el || (s === '.fcol' && !y)) continue; // a hidden list has no place: it is where the one before was
+      el.scrollTop = y;
+      glass.keep(el);
+    }
+  }
+
+  // a page is about to be opened: the place on the one on screen, and whether the new one is come back to
+  function leave() {
+    const from = visiting.hash;
+    if (shown) places.set(shown.hash, { at: scrolls(), end: nearEnd(), session: shown.session });
+    const marked = !!(history.state && history.state.nv);
+    visiting = { hash: location.hash, back: marked || returning === location.hash };
+    if (from !== visiting.hash) window.viewer.shut(); // a picture open over the page that goes
+    returning = null;
+    move = moves.shown() ? null
+      : moves.kind(from, visiting.hash, { back: visiting.back, beside: glass.on ? glass.two : wide.matches, cols: glass.two });
+    if (!marked) history.replaceState({ ...history.state, nv: 1 }, '');
+  }
+
+  // the first drawing of the page route() opens, moving in as route() said; a later one is just drawn. full: it fills the
+  // page (an HTML note, a PDF). Resolves when it is drawn, or when another page was opened meanwhile and it isn't
+  let move = null;
+  function enter(draw, full = false) {
+    const id = renderId;
+    // to or from a page with no list beside it, there is no side of its own to fade
+    const how = /note|cols/.test(move || '') && (full || app.classList.contains('full')) ? 'tab' : move;
+    move = null;
+    return moves.run(how, () => {
+      if (id !== renderId) return;
+      settle();
+      app.classList.toggle('full', full);
+      draw();
+    });
+  }
+
+  // a folder or a file was just drawn: at its top, or where it was left. Images above it move it as they load
+  function arrived() {
+    const was = visiting.back && places.get(visiting.hash);
+    shown = { hash: visiting.hash };
+    if (!was) { app.scrollTop = 0; return; }
+    scrollAll(was.at);
+    const n = touched, id = renderId;
+    for (const img of app.querySelectorAll('.md img')) {
+      if (!img.complete) img.addEventListener('load', () => { if (n === touched && id === renderId) scrollAll(was.at); }, { once: true });
+    }
+  }
+
+  // draws the page on screen again, with its place and the folds that were open
+  function redrawn(draw) {
+    const at = scrolls();
+    const name = (d) => { const s = d.querySelector('summary'); return s ? s.textContent.replace(/ · \d+$/, '') : ''; };
+    const open = new Map([...app.querySelectorAll('details')].map((d) => [name(d), d.open]));
+    draw();
+    for (const d of app.querySelectorAll('details')) if (open.has(name(d))) d.open = open.get(name(d));
+    scrollAll(at);
+  }
+
   // ---- chrome: title, back button, actions, and the menu's current section ------------------------------
 
-  function setChrome({ title, back = null, actions = [], tab = null }) {
+  // What is around the page (its title, back button and buttons, the message box) changes together with what is in it: route()
+  // begins a page, and until its first drawing (settle) only the tab lights up. Changed at once, the page still on screen
+  // would jump while the new one is on its way.
+  let opening = null; // {was: the tab shown, mode, chrome}
+
+  function setChrome(chrome) {
+    markTab(chrome.tab || null);
+    if (!opening) { dress(chrome); return; }
+    opening.chrome = chrome;
+    backBtn.onclick = chrome.back ? () => goBack(chrome.back) : null; // a second tap goes on from the page that comes
+  }
+
+  function settle() {
+    if (!opening) return;
+    const { mode, chrome } = opening;
+    opening = null;
+    if (mode) applyMode(...mode);
+    if (chrome) dress(chrome);
+    drawHud();
+  }
+
+  function markTab(tab) {
+    for (const a of [...menu.querySelectorAll('a'), ...tabbar.querySelectorAll('a')]) {
+      a.classList.toggle('on', a.dataset.tab === tab);
+      if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    }
+  }
+
+  function dress({ title, back = null, actions = [] }) {
     titleEl.textContent = title;
     document.title = title === 'Dispatch' ? 'Dispatch' : `${title} - Dispatch`;
     if (back) {
       backBtn.hidden = false;
-      backBtn.onclick = () => { location.hash = back; };
+      backBtn.onclick = () => goBack(back);
     } else {
       backBtn.hidden = true;
       backBtn.onclick = null;
     }
     document.body.classList.toggle('has-back', !!back); // a section's own page has the large title, as the phone's apps
     actionsEl.replaceChildren(...actions.filter(Boolean)); // an action may be null (the picker, off the Mac)
-    for (const a of [...menu.querySelectorAll('a'), ...tabbar.querySelectorAll('a')]) {
-      a.classList.toggle('on', a.dataset.tab === tab);
-      if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
-      else a.removeAttribute('aria-current');
-    }
   }
 
   // ---- the menu: slides over from the left; a tap outside it, a swipe to the left or Escape closes it -------
@@ -222,8 +436,18 @@
   }
 
   function showError(msg) {
+    settle();
+    app.classList.remove('full');
     app.replaceChildren(h('div', { class: 'center' }, h('p', null, msg)));
   }
+
+  // what scrolls the conversation: the page, or on a wide screen the Agent page's own column (beside its panel)
+  function scroller() {
+    const log = app.querySelector(':scope > .agent-page > .agent-log');
+    return log && getComputedStyle(log).overflowY === 'auto' ? log : app;
+  }
+  const nearEnd = () => { const s = scroller(); return s.scrollHeight - s.scrollTop - s.clientHeight < 160; };
+  const toEnd = () => { const s = scroller(); s.scrollTop = s.scrollHeight; };
 
   function stopPolling() {
     if (pollTimer) clearInterval(pollTimer);
@@ -243,6 +467,7 @@
   let hudTimer = null; // ticks the working time
 
   function drawHud() {
+    if (opening) return; // with the page (settle)
     let parts = null;
     if (hud.listen) {
       const where = hud.names[hud.listen] || hud.listen;
@@ -299,9 +524,9 @@
       if (show && !inBox) {
         bubble.replaceChildren(d.text + (d.text && d.partial ? ' ' : ''), h('span', { class: 'partial' }, d.partial));
       }
-      const nearBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
+      const nearBottom = nearEnd();
       turn.hidden = !show || inBox;
-      if (show && nearBottom) app.scrollTop = app.scrollHeight;
+      if (show && nearBottom) toEnd();
     };
     liveSrc = new EventSource('/api/voice/events');
     liveSrc.onmessage = (m) => {
@@ -353,11 +578,48 @@
       back: path ? `#/files/${enc(parentOf(path))}` : null,
       tab: 'files',
     });
-    const data = await (await api(`/api/list?path=${enc(path)}`)).json();
-    if (id !== renderId) return;
-    app.replaceChildren(h('div', { class: 'column' }, path || wide.matches ? null : searchBox(''), crumbs(path),
-      folderList(data.entries)));
-    app.scrollTop = 0;
+    let on = null; // the listing on screen
+    const show = async () => {
+      const data = memory.list(path);
+      if (id !== renderId || !data || data === on) return;
+      const first = !on;
+      on = data;
+      if (!first) { // the rows only: the place and a search being typed stay
+        const rows = () => updateList(data.entries);
+        return wait('list', rows) || rows();
+      }
+      await enter(() => {
+        if (glass.on) {
+          app.replaceChildren(h('div', { class: 'split at-list' }, folderColumn(path, data.entries),
+            h('div', { class: 'preview none' }, h('p', null, 'Pick a note.'))));
+        } else {
+          app.replaceChildren(h('div', { class: 'column' }, path || wide.matches ? null : searchBox(''), crumbs(path),
+            folderList(data.entries)));
+        }
+        arrived();
+      });
+    };
+    const asked = askList(path);
+    asked.catch(() => { /* below */ });
+    await show(); // the saved copy, if there is one
+    try {
+      await asked;
+    } catch (e) {
+      if (!on || e.lost) throw e;
+    }
+    await show();
+    if (id === renderId) freshen = show;
+  }
+
+  // the rows of the list on screen, as the folder is now
+  function updateList(entries, open = null) {
+    const old = app.querySelector('[data-rows]');
+    if (!old) return;
+    const at = old.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+    const rows = folderList(entries, open);
+    old.replaceWith(rows);
+    const same = at && [...rows.querySelectorAll('a')].find((a) => a.getAttribute('href') === at);
+    if (same) same.focus({ preventScroll: true });
   }
 
   // ---- search: a box in the top bar on a wide screen, at the top of the notes folder on a phone; what it finds is
@@ -369,7 +631,8 @@
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       if (searchShow) {
-        history.replaceState(null, '', `#/search/${enc(q)}`);
+        history.replaceState(history.state, '', `#/search/${enc(q)}`);
+        shown = null; // another page's place now
         searchShow(q);
       } else if (q.trim()) location.hash = `#/search/${enc(q)}`;
     }, 200);
@@ -388,8 +651,11 @@
     setChrome({ title: 'Search', back: '#/files/', tab: 'files' });
     const results = h('div', { class: 'results' });
     const box = wide.matches ? null : searchBox(q); // on a wide screen, the top bar's is the box
-    app.replaceChildren(h('div', { class: 'column' }, box, results));
-    if (box) box.querySelector('input').focus();
+    await enter(() => {
+      app.replaceChildren(h('div', { class: 'column' }, box, results));
+      if (box) box.querySelector('input').focus();
+    });
+    if (id !== renderId) return;
     if (document.activeElement !== topSearch) topSearch.value = q;
     let asked = 0;
     searchShow = async (text) => {
@@ -423,16 +689,37 @@
             fmtWhen(e.mtime)].filter(Boolean).join(' · ')),
         e.match ? h('div', { class: 'found' }, e.match) : null), // a search's, or a link's, line
       h('span', { class: 'chev' }, '›')));
-    return rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'muted' }, 'Nothing here yet.');
+    return rows.length ? h('div', { class: 'list', 'data-rows': true }, rows)
+      : h('p', { class: 'muted', 'data-rows': true }, 'Nothing here yet.');
+  }
+
+  // the list as a column of its own (the touch layout), scrolled where it was if it is the same folder's again
+  function folderColumn(path, entries, open = null) {
+    const old = app.querySelector('.fcol');
+    const y = old && old.dataset.dir === path ? old.scrollTop : 0;
+    const col = h('aside', { class: 'fcol', 'data-dir': path }, path ? null : searchBox(''), crumbs(path), folderList(entries, open));
+    if (y) requestAnimationFrame(() => { col.scrollTop = y; });
+    return col;
   }
 
   // On a wide screen a file opens beside its folder's list, as a preview; on a phone it has the page to itself.
   // HTML and PDF fill the page either way.
   function besideFolder(parent, entries, path, view) {
+    if (glass.on) { // both, whatever the width: opening or closing a folding phone only changes what is shown
+      const back = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back',
+        onclick: () => goBack(`#/files/${enc(parentOf(parent))}`) }, '‹');
+      return h('div', { class: 'split at-note' },
+        h('div', { class: `side-head${parent ? ' in' : ''}` }, parent ? back : null, h('h1', null, parent ? baseName(parent) : 'Dispatch')),
+        folderColumn(parent, entries, path), h('div', { class: 'preview' }, view));
+    }
     if (!wide.matches) return view;
-    const list = h('aside', { class: 'fcol' }, crumbs(parent), folderList(entries, path));
+    const old = app.querySelector('.fcol');
+    const y = old && old.dataset.dir === parent ? old.scrollTop : 0;
+    const again = y && old.querySelector(`.row.on[href="#/view/${enc(path)}"]`); // the same note, redrawn
+    const list = h('aside', { class: 'fcol', 'data-dir': parent }, crumbs(parent), folderList(entries, path));
     requestAnimationFrame(() => {
-      const on = list.querySelector('.row.on');
+      if (y) list.scrollTop = y;
+      const on = !again && list.querySelector('.row.on');
       if (on) on.scrollIntoView({ block: 'nearest' });
     });
     return h('div', { class: 'split' }, list, h('div', { class: 'preview' }, view));
@@ -440,13 +727,55 @@
 
   // ---- one file ------------------------------------------------------------------------------------------
 
-  function renderMarkdown(text, dir) {
+  // A picture: its room is left before it has loaded, when the folder's listing says how large it is; one that fails, or
+  // doesn't come, is asked for again; and a tap (or Enter) opens it full screen (viewer.js), unless it is a link
+  const PICTURE_AGAIN_MS = [600, 4000]; // after the first and the second failure
+  const PICTURE_SLOW_MS = 45_000;
+
+  function picture(img, path) {
+    if (path != null) {
+      const entry = (memory.list(parentOf(path)) || { entries: [] }).entries.find((e) => e.path === path);
+      if (entry && entry.width && !img.hasAttribute('width') && !img.hasAttribute('height')) {
+        img.setAttribute('width', entry.width);
+        img.setAttribute('height', entry.height);
+      }
+      let tries = 0;
+      const again = (ms) => setTimeout(() => {
+        if (img.isConnected && !(img.complete && img.naturalWidth)) img.src = `${rawUrl(path)}&again=${++tries}`;
+      }, ms);
+      img.addEventListener('error', () => { if (tries < PICTURE_AGAIN_MS.length) again(PICTURE_AGAIN_MS[tries]); });
+      const slow = setTimeout(() => { if (!tries && !img.complete) again(0); }, PICTURE_SLOW_MS);
+      img.addEventListener('load', () => clearTimeout(slow));
+      img.setAttribute('src', rawUrl(path));
+    }
+    if (img.closest('a')) return;
+    img.setAttribute('data-opens', '');
+    img.setAttribute('role', 'button');
+    img.setAttribute('tabindex', '0');
+    img.setAttribute('aria-haspopup', 'dialog');
+    if (!img.alt) img.setAttribute('aria-label', 'Picture');
+    const open = () => window.viewer.open(img, [...app.querySelectorAll('[data-opens]')]);
+    img.addEventListener('click', open);
+    img.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); } });
+  }
+
+  function renderMarkdown(text, dir, opens = false) {
     const html = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }));
-    const body = h('div', { class: 'md' });
-    body.innerHTML = html;
-    for (const img of body.querySelectorAll('img')) {
+    const inert = document.createElement('template'); // nothing in it loads: a picture's own address isn't the site's
+    inert.innerHTML = html;
+    const local = new Map(); // picture -> its path in the notes folder
+    for (const img of inert.content.querySelectorAll('img')) {
       const src = img.getAttribute('src');
-      if (isLocalRef(src)) img.setAttribute('src', rawUrl(resolveRel(dir, src.split('#')[0])));
+      if (!isLocalRef(src)) continue;
+      local.set(img, resolveRel(dir, src.split('#')[0]));
+      img.removeAttribute('src');
+    }
+    const body = h('div', { class: 'md' });
+    const pictures = [...inert.content.querySelectorAll('img')];
+    body.append(inert.content);
+    for (const img of pictures) {
+      if (opens) picture(img, local.get(img));
+      else if (local.has(img)) img.setAttribute('src', rawUrl(local.get(img)));
     }
     for (const a of body.querySelectorAll('a[href]')) {
       const href = a.getAttribute('href');
@@ -491,71 +820,162 @@
     schedule(pass.expires);
   }
 
+  // Raw and Download (and a note's headings) behind one button, on a touch screen
+  function moreMenu(links) {
+    const contents = h('button', { type: 'button', hidden: true, onclick: () => {
+      const at = app.querySelector('.outline.below details');
+      if (at) { at.open = true; at.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    } }, 'On this page');
+    const list = h('div', { class: 'more-menu' }, contents, ...links.map((a) => { a.className = ''; return a; }));
+    const btn = h('button', { type: 'button', class: 'gbtn', 'aria-label': 'More', 'aria-expanded': 'false', onclick: () => {
+      contents.hidden = !app.querySelector('.outline.below details');
+      btn.setAttribute('aria-expanded', String(box.classList.toggle('open')));
+    } }, AV.icon('more'));
+    const box = h('div', { class: 'overflow' }, btn, list);
+    return box;
+  }
+  document.addEventListener('click', (ev) => closeMore(ev.target));
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeMore(null); });
+  function closeMore(at) {
+    const box = actionsEl.querySelector('.overflow.open');
+    if (!box || (at && at.closest('.gbtn') && box.contains(at))) return;
+    box.classList.remove('open');
+    box.querySelector('.gbtn').setAttribute('aria-expanded', 'false');
+  }
+
+  const passes = new Map(); // an HTML note -> its last pass, {url, expires}, used again while it has long to run
+  const livePass = (path) => {
+    const pass = passes.get(path);
+    return pass && pass.expires * 1000 - Date.now() > 2 * PASS_RENEW_MS ? pass : null;
+  };
+  const filePath = (entry) => h('div', { class: 'file-path' }, h('span', null, entry.path),
+    h('span', null, [`Edited ${fmtWhen(entry.mtime)}`, entry.size != null ? fmtSize(entry.size) : null].filter(Boolean).join(' · ')));
+
   async function renderFile(path, id) {
     const parent = parentOf(path);
     const name = baseName(path);
-    const listing = await (await api(`/api/list?path=${enc(parent)}`)).json();
-    if (id !== renderId) return;
-    const entry = listing.entries.find((e) => e.path === path);
-    if (!entry) return showError('That file is not in the notes folder any more.');
-    if (entry.type === 'dir') { location.hash = `#/files/${enc(path)}`; return; }
-
     const back = `#/files/${enc(parent)}`;
-    // an HTML note opens under a pass for its folder (server.py), so its relative links work in the frame and in Raw
-    const pass = entry.kind === 'html' ? await (await api(`/api/pass?path=${enc(path)}`)).json() : null;
+    let on = null; // what is on screen: {listing, entry, text}
+
+    const find = (listing) => listing && listing.entries.find((e) => e.path === path);
+    const tooLarge = (entry) => entry.size != null && entry.size > TEXT_LIMIT;
+    const isText = (entry) => ['markdown', 'text'].includes(entry.kind) && !tooLarge(entry);
+    const gone = () => {
+      on = null;
+      app.classList.remove('full');
+      setChrome({ title: name, back, tab: 'files' });
+      showError('That file is not in the notes folder any more.');
+    };
+
+    // the page, from its listing, and its text or pass
+    const draw = (listing, entry, text, pass) => {
+      const first = !on;
+      on = { listing, entry, text };
+      const actions = [
+        h('a', { class: 'btn', href: pass ? pass.url : rawUrl(path), target: '_blank', rel: 'noopener' }, 'Raw'),
+        h('a', { class: 'btn', href: rawUrl(path, true) }, 'Download'),
+      ];
+      setChrome({ title: entry.title || name, back, actions: glass.on ? [moreMenu(actions)] : actions, tab: 'files' });
+      const full = entry.kind === 'html' || entry.kind === 'pdf';
+      const put = () => { paint(listing, entry, text, pass); if (first) arrived(); };
+      if (first) return enter(put, full);
+      app.classList.toggle('full', full);
+      put();
+    };
+
+    const paint = (listing, entry, text, pass) => {
+      const show = (view) => app.replaceChildren(besideFolder(parent, listing.entries, path, view));
+      if (entry.kind === 'html') {
+        const frame = h('iframe', { class: 'fill', src: pass.url, title: name, sandbox: NOTE_SANDBOX });
+        app.replaceChildren(frame);
+        watchPass(frame, path, pass, id);
+      } else if (entry.kind === 'image') {
+        const img = h('img', { class: 'image-view', alt: name });
+        show(h('div', { class: 'column' }, img));
+        picture(img, path);
+      } else if (entry.kind === 'pdf') {
+        app.replaceChildren(h('iframe', { class: 'fill', src: rawUrl(path), title: name }));
+      } else if (!isText(entry)) {
+        show(h('div', { class: 'center' },
+          h('p', null, entry.kind === 'binary' ? 'This file type cannot be shown here.' : 'This file is too large to show here.'),
+          h('a', { class: 'btn primary', href: rawUrl(path, true) }, `Download ${fmtSize(entry.size)}`)));
+      } else if (entry.kind === 'markdown') {
+        // the title is in the top bar; where it is and when it changed, here
+        const body = renderMarkdown(text, parent, true);
+        const note = h('div', { class: 'column reader' }, filePath(entry), body);
+        if (wide.matches) show(h('div', { class: 'with-outline' }, note, noteSide(body, path, id)));
+        else { note.append(noteSide(body, path, id, true)); show(note); }
+      } else {
+        show(h('pre', { class: 'text-view' }, text));
+      }
+    };
+
+    // draws the file as listing has it, or brings what is on screen up to it
+    const bring = async (listing) => {
+      const entry = find(listing);
+      if (!entry) return gone();
+      if (entry.type === 'dir') { location.hash = `#/files/${enc(path)}`; return; }
+      if (isText(entry) && !memory.fresh(entry)) {
+        try {
+          await askText(entry);
+        } catch (e) {
+          if (id === renderId && e.status === 404 && e.lost) return gone();
+          if (!on || e.lost) throw e;
+        }
+      }
+      // an HTML note opens under a pass for its folder (server.py), so its relative links work in the frame and in Raw
+      let pass = null;
+      if (entry.kind === 'html' && !(on && on.entry.kind === 'html')) {
+        pass = livePass(path) || await (await api(`/api/pass?path=${enc(path)}`)).json();
+        passes.set(path, pass);
+      }
+      if (id !== renderId) return;
+      const text = isText(entry) ? memory.text(path) : null;
+      if (on && on.entry.kind === entry.kind && on.text === text && isText(on.entry) === isText(entry)) {
+        if (on.listing === listing) return;
+        on = { listing, entry, text };
+        const again = () => {
+          updateList(listing.entries, path);
+          const line = app.querySelector('.file-path');
+          if (line) line.replaceWith(filePath(entry));
+        };
+        if (!wait('list', again)) again();
+      } else if (on) {
+        const again = () => redrawn(() => draw(listing, entry, text, pass));
+        if (!wait('note', again)) again();
+      }
+      else await draw(listing, entry, text, pass);
+    };
+
+    // the saved copy, when all of it is there
+    const saved = memory.list(parent);
+    const asked = askList(parent);
+    asked.catch(() => { /* below */ });
+    const was = find(saved);
+    if (was && was.type === 'file' && (was.kind !== 'html' || livePass(path)) && (!isText(was) || memory.text(path) !== null)) {
+      await draw(saved, was, isText(was) ? memory.text(path) : null, was.kind === 'html' ? livePass(path) : null);
+    }
+    let listing;
+    try {
+      listing = await asked;
+    } catch (e) {
+      if (id === renderId && on && e.status === 404 && e.lost) return gone(); // its folder is gone
+      if (!on || e.lost) throw e;
+    }
     if (id !== renderId) return;
-    const actions = [
-      h('a', { class: 'btn', href: pass ? pass.url : rawUrl(path), target: '_blank', rel: 'noopener' }, 'Raw'),
-      h('a', { class: 'btn', href: rawUrl(path, true) }, 'Download'),
-    ];
-    setChrome({ title: entry.title || name, back, actions, tab: 'files' });
-    app.scrollTop = 0;
-
-    if (entry.kind === 'html') {
-      app.classList.add('full');
-      const frame = h('iframe', { class: 'fill', src: pass.url, title: name, sandbox: NOTE_SANDBOX });
-      app.replaceChildren(frame);
-      watchPass(frame, path, pass, id);
-      return;
-    }
-    app.classList.remove('full');
-
-    const show = (view) => app.replaceChildren(besideFolder(parent, listing.entries, path, view));
-    if (entry.kind === 'image') {
-      show(h('div', { class: 'column' }, h('img', { class: 'image-view', src: rawUrl(path), alt: name })));
-      return;
-    }
-    if (entry.kind === 'pdf') {
-      app.classList.add('full');
-      app.replaceChildren(h('iframe', { class: 'fill', src: rawUrl(path), title: name }));
-      return;
-    }
-    if (entry.kind === 'binary' || (entry.size != null && entry.size > TEXT_LIMIT)) {
-      show(h('div', { class: 'center' },
-        h('p', null, entry.kind === 'binary' ? 'This file type cannot be shown here.' : 'This file is too large to show here.'),
-        h('a', { class: 'btn primary', href: rawUrl(path, true) }, `Download ${fmtSize(entry.size)}`)));
-      return;
-    }
-
-    const text = await (await api(rawUrl(path))).text();
+    if (listing) await bring(listing);
     if (id !== renderId) return;
-    if (entry.kind === 'markdown') {
-      // the title is in the top bar; where it is and when it changed, here
-      const body = renderMarkdown(text, parent);
-      const note = h('div', { class: 'column reader' },
-        h('div', { class: 'file-path' }, h('span', null, path),
-          h('span', null, [`Edited ${fmtWhen(entry.mtime)}`, entry.size != null ? fmtSize(entry.size) : null].filter(Boolean).join(' · '))),
-        body);
-      if (wide.matches) show(h('div', { class: 'with-outline' }, note, noteSide(body, path, id)));
-      else { note.append(noteSide(body, path, id, true)); show(note); }
-    } else {
-      show(h('pre', { class: 'text-view' }, text));
-    }
-    app.scrollTop = 0;
+    freshen = () => {
+      const now = memory.list(parent);
+      if (id !== renderId) return;
+      if (now) bring(now).catch(() => { /* it stays as it is */ });
+      else gone();
+    };
   }
 
   // Beside a note on a wide screen: its headings, the one being read marked, and the notes that link to it; on a phone
   // (below) under the note, the headings folded away until opened
+  const backlinks = new Map(); // note -> the notes that link to it, as last read
   function noteSide(body, path, id, below = false) {
     const heads = [...body.querySelectorAll('h1, h2, h3')];
     const links = heads.map((el, i) => {
@@ -581,11 +1001,15 @@
       heads.forEach((el) => spy.observe(el));
       requestAnimationFrame(() => links[0].classList.add('on'));
     }
+    const showLinks = (notes) => linked.replaceChildren(...(notes.length ? [h('p', { class: 'ohead' }, 'Linked from'),
+      ...notes.map((n) => h('a', { class: 'blink', href: `#/view/${enc(n.path)}` },
+        h('b', null, n.title || n.name), h('span', null, n.match)))] : []));
+    if (backlinks.has(path)) showLinks(backlinks.get(path)); // the last ones, until they are read again
     api(`/api/backlinks?path=${enc(path)}`).then((r) => r.json()).then((data) => {
-      if (id !== renderId || !data.notes || !data.notes.length) return;
-      linked.replaceChildren(h('p', { class: 'ohead' }, 'Linked from'),
-        ...data.notes.map((n) => h('a', { class: 'blink', href: `#/view/${enc(n.path)}` },
-          h('b', null, n.title || n.name), h('span', null, n.match))));
+      const notes = data.notes || [];
+      const same = JSON.stringify(notes) === JSON.stringify(backlinks.get(path) || []);
+      backlinks.set(path, notes);
+      if (id === renderId && !same) showLinks(notes);
     }).catch(() => { /* no backlinks shown */ });
     return side;
   }
@@ -633,66 +1057,115 @@
     return h('span', { class: `pill agent-pill${data.busy ? ' bad' : data.session ? ' ok' : ''}` }, text);
   }
 
+  // What was sent to an agent and isn't in its transcript yet (agent.js, stillWaiting)
+  const SENT = 'nv.sent'; // sessionStorage: {directory: {waiting, used}}
+  const sentBy = new Map();
+  function sentTo(dir) {
+    if (sentBy.has(dir)) return sentBy.get(dir);
+    let kept = {};
+    try { kept = JSON.parse(sessionStorage.getItem(SENT) || '{}')[dir] || {}; } catch (_) { /* none */ }
+    const s = { waiting: kept.waiting || [], used: new Map(kept.used || []) };
+    s.keep = () => {
+      const all = [...sentBy].filter(([, x]) => x.waiting.length).map(([d, x]) => [d, { waiting: x.waiting, used: [...x.used] }]);
+      try { if (all.length) sessionStorage.setItem(SENT, JSON.stringify(Object.fromEntries(all))); else sessionStorage.removeItem(SENT); } catch (_) { /* while the page is open */ }
+    };
+    sentBy.set(dir, s);
+    return s;
+  }
+
   // An agent's conversation: only its current session (/api/agent; Dispatch says which it is, so no other session can be
   // opened), refreshed while open, with the Sub-agents panel (under it on a phone, beside it on a wide screen) and a
   // text box to type to the agent. The notes agent's, or on the Mac the one picked.
   async function renderAgent(id) {
     setChrome({ title: 'Agent', tab: 'agent' });
+    const dir = agentDir;
+    const conv = memory.conv(dir || '');
+    const asked = askConv(dir); // beside the list of agents, as the one picked is known
+    asked.catch(() => { /* refresh says so */ });
     let agents = [];
     if (onMac) {
-      try { agents = (await (await api('/api/agents', { cache: 'no-store' })).json()).agents || []; } catch (_) { /* the notes agent */ }
+      const listed = askAgents().catch(() => { /* the ones there were */ });
+      if (!memory.agents) await listed;
       if (id !== renderId) return;
-      if (agentDir && !agents.some((a) => a.directory === agentDir)) agentDir = null;
+      agents = memory.agents || [];
+      if (dir && memory.agents && !agents.some((a) => a.directory === dir)) { // it is no agent any more
+        agentDir = null;
+        return renderAgent(id);
+      }
+      listed.then(() => { // the list as it is now, when the saved one was used
+        if (id !== renderId || !memory.agents || memory.agents === agents) return;
+        agents = memory.agents;
+        if (dir && !agents.some((a) => a.directory === dir)) { agentDir = null; route(); return; }
+        meet();
+        if (last) draw(last);
+      });
     }
     const picker = () => agentPicker(agents, () => route());
-    const where = agentDir || (agents.find((a) => a.notes) || {}).directory || '';
-    const named = agents.find((a) => a.directory === where);
-    const who = where ? where.replace(/\/+$/, '').split('/').pop() : 'notes';
-    if (onMac) {
+    let where = '', named = null, who = 'notes'; // the agent's folder, its entry in the list, and its name
+    const screen = h('div', { class: 'agent-where', hidden: true });
+    const meet = () => {
+      where = dir || (agents.find((a) => a.notes) || {}).directory || '';
+      named = agents.find((a) => a.directory === where);
+      who = where ? where.replace(/\/+$/, '').split('/').pop() : 'notes';
+      if (!onMac) return;
       hud.ready = named && named.wake ? `Ready · say “${named.wake}”, or type` : 'Ready · type, or say its wake phrase';
       drawHud();
-    }
+      screen.hidden = !(named && named.name);
+      if (!screen.hidden) screen.replaceChildren(h('code', { title: 'Run this in a terminal to watch or take over; ctrl-a d leaves it running' }, `screen -r ${named.name}`));
+    };
+    meet();
     api('/api/voice/status', { cache: 'no-store' }).then((r) => r.json()).then((s) => {
       hud.names = Object.fromEntries((s.endpoints || []).map((e) => [e.id, e.name]));
     }).catch(() => { /* the endpoint's id stands for its name */ });
     const box = h('div', { class: 'chat' });
     const live = liveTurn();
     const panel = agentPanel(id);
-    const screen = onMac && named && named.name
-      ? h('div', { class: 'agent-where' }, h('code', { title: 'Run this in a terminal to watch or take over; ctrl-a d leaves it running' }, `screen -r ${named.name}`))
-      : null;
     // on a wide screen, a bar over the conversation: whose it is, its state, its folder and screen, and the picker
     const ctx = h('div', { class: 'agent-ctx' });
     const drawCtx = (data) => ctx.replaceChildren(...[h('b', {}, who), agentPill(data), h('span', { class: 'grow' }),
       where ? h('code', {}, where.replace(/^\/Users\/[^/]+/, '~')) : null,
       named && named.name ? h('span', { title: 'Run screen -r with this in a terminal to watch or take over' }, `screen ${named.name}`) : null,
       picker()].filter(Boolean));
-    app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, ctx, screen, box, live), panel.node));
-    let etag = null;
-    let showing = SHOW_LAST;
-    let first = true;
-    let last = null;
-    const opened = new Set(); // the tool runs and Bash calls open, kept open as the conversation is redrawn
+    const page = h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, ctx, screen, box, live), panel.node);
+    let placed = false; // it goes on the page with its conversation, not before
+    const put = () => {
+      placed = true;
+      return enter(() => {
+        shown = null; // until the conversation is drawn
+        app.replaceChildren(page);
+        show();
+      });
+    };
+    let last = null; // the conversation as it is drawn
+    conv.showing = conv.showing || SHOW_LAST;
 
     // A prompt sent to the notes agent shows in its conversation at once, as pending: a typed one when it is sent, a
     // spoken one when it is submitted. draw drops it once the transcript has it (a user turn after the ones there were
     // when it was sent), or after a while if the transcript never does.
-    const PENDING_MS = 2 * 60_000;
-    const words = (s) => s.split(/\s+/).join(' ');
-    let waiting = []; // {text, after: the user turns there were when sent, at}
+    const sent = sentTo(dir || ''); // kept while another page is shown, and when the page is loaded again
     const addPending = (text) => {
-      const p = { text, after: last ? last.turns.filter((t) => t.role === 'user').length : 0, at: Date.now() };
-      waiting.push(p);
+      const p = AV.sentNow(text, last, Date.now());
+      sent.waiting.push(p);
+      sent.keep();
       if (last) draw(last);
       return p;
     };
     const dropPending = (p) => {
-      waiting = waiting.filter((x) => x !== p);
+      sent.waiting = sent.waiting.filter((x) => x !== p);
+      sent.keep();
       if (last) draw(last);
+    };
+    // the ones data has are done with -> whether there were any
+    const settleSent = (data) => {
+      const n = sent.waiting.length;
+      if (!n) return false;
+      sent.waiting = AV.stillWaiting(sent.waiting, sent.used, data, Date.now());
+      sent.keep();
+      return sent.waiting.length !== n;
     };
     const onSubmitted = (text) => {
       addPending(text);
-      app.scrollTop = app.scrollHeight;
+      toEnd();
       quickPoll();
     };
 
@@ -709,28 +1182,30 @@
           quickTimer = null;
           return;
         }
-        refresh(false);
+        refresh();
       }, 1000);
     };
 
     // the bubble for what's being dictated to the agent shown
-    startLive(live, (dir) => (where ? AV.sameDir(dir, where) : /(^|\/)notes\/?$/.test(dir)), { submitted: onSubmitted });
+    startLive(live, (dir) => (where ? AV.sameDir(dir, where) : /(^|\/)notes\/?$/.test(dir)), {
+      submitted: onSubmitted,
+    });
 
     const draw = (data) => {
+      if (id !== renderId) return;
+      const { opened } = conv;
       if (wide.matches) drawCtx(data);
-      setChrome({ title: 'Agent', tab: 'agent', actions: wide.matches ? [] : [picker(), agentPill(data)] });
+      setChrome({ title: 'Agent', tab: 'agent', actions: wide.matches ? [] : [picker(), agentPill(data), glass.on ? panel.button : null] });
       const turns = data.turns;
-      const users = turns.filter((t) => t.role === 'user');
-      waiting = waiting.filter((p) => Date.now() - p.at < PENDING_MS
-        && !users.slice(p.after).some((t) => words(t.text).includes(words(p.text))));
-      const start = Math.max(0, turns.length - showing);
+      settleSent(data);
+      const start = Math.max(0, turns.length - conv.showing);
       const nodes = [];
       if (start > 0) {
-        nodes.push(h('button', { class: 'btn more', onclick: () => { showing += SHOW_LAST; last = null; refresh(true); } },
+        nodes.push(h('button', { class: 'btn more', onclick: () => { conv.showing += SHOW_LAST; draw(last); } },
           `Show ${Math.min(start, SHOW_LAST)} earlier`));
       }
       for (const t of turns.slice(start)) nodes.push(AV.turnNode(t, turnOpts(opened)));
-      for (const p of waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
+      for (const p of sent.waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
       if (data.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), 'Working…'));
       // the message box's status row: how long since the last prompt, and the steps since
       const lastUser = turns.map((t) => t.role === 'user' && !t.report).lastIndexOf(true);
@@ -740,46 +1215,67 @@
         calls: turns.slice(lastUser + 1).flatMap((t) => (t.role === 'assistant' && t.calls) || []),
       } : null;
       drawHud();
-      if (!turns.length && !waiting.length) {
+      if (!turns.length && !sent.waiting.length) {
         nodes.push(h('p', { class: 'muted empty' }, 'Nothing yet: say the agent\'s wake phrase, a request, then the submit word, or type below.'));
       }
       box.replaceChildren(...nodes);
       panel.subagents(data.subagents || []);
     };
 
-    const refresh = async (force = false) => {
-      if (document.hidden && !force) return;
-      try {
-        const res = await api(`/api/agent${dirQuery()}`, { headers: etag && !force ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
-        if (id !== renderId) return;
-        if (res.status === 304) return;
-        const data = await res.json();
-        etag = res.headers.get('ETag');
-        const nearBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
-        const moved = last && last.session !== data.session; // the agent is in a new session: start at its end
-        draw(data);
-        last = data;
-        if (first || nearBottom || moved) app.scrollTop = app.scrollHeight;
-        first = false;
-      } catch (e) {
-        if (id === renderId && !last) showError(e.message);
+    // the conversation in memory, if it isn't the one on screen
+    const show = () => {
+      const { data } = conv;
+      if (data && data === last && settleSent(data)) { if (!wait('conversation', () => draw(last))) draw(last); return; } // one never came
+      if (!data || data === last || (last && wait('conversation', show))) return;
+      const from = last;
+      const nearBottom = nearEnd();
+      draw(data);
+      last = data;
+      shown = { hash: visiting.hash, session: data.session };
+      if (from) {
+        if (nearBottom || from.session !== data.session) toEnd(); // a new session: start at its end
+        return;
       }
+      // at its end, or where it was left if it is come back to and that wasn't at the end
+      const was = visiting.back && places.get(visiting.hash);
+      if (was && !was.end && was.session === data.session) scrollAll(was.at); else toEnd();
     };
 
-    await refresh(true);
+    const refresh = async (asking = null) => { // asking: the answer already on its way
+      if (!asking && document.hidden) return;
+      try {
+        await (asking || askConv(dir));
+      } catch (e) { // a saved copy stays, unless this device isn't let in any more
+        if (id === renderId && (!last || e.status === 401)) { last = null; shown = null; placed = false; showError(e.message); }
+        return;
+      }
+      if (id !== renderId) return;
+      if (placed) show();
+      else await put(); // the first answer, or one after it failed
+    };
+
+    let begun = false;
+    const start = () => { // what the page does while it is open
+      if (begun) return;
+      begun = true;
+      pollTimer = setInterval(() => {
+        refresh();
+        panel.workers();
+      }, POLL_MS);
+      levelTimer = followLevels(id); // the status row's level bars, while it listens
+      setupPrompt(id, where, quickPoll, (text) => {
+        // shown as it is sent; the returned function takes it back if the send fails
+        const p = addPending(text);
+        toEnd();
+        return () => dropPending(p);
+      });
+    };
+
+    if (conv.data) await put(); // the saved copy
     if (id !== renderId) return;
-    stopPolling();
-    pollTimer = setInterval(() => {
-      refresh(false);
-      panel.workers();
-    }, POLL_MS);
-    levelTimer = followLevels(id); // the status row's level bars, while it listens
-    setupPrompt(id, where, quickPoll, (text) => {
-      // shown as it is sent; the returned function takes it back if the send fails
-      const p = addPending(text);
-      app.scrollTop = app.scrollHeight;
-      return () => dropPending(p);
-    });
+    if (last) start();
+    await refresh(asked);
+    if (id === renderId) start();
   }
 
   // ---- the text box: typed to the notes agent as if it came by voice from the phone (POST /api/voice/prompt) ----
@@ -809,8 +1305,15 @@
 
   function fitPrompt() {
     promptText.style.height = 'auto';
-    promptText.style.height = `${Math.min(promptText.scrollHeight + 2, 132)}px`;
+    promptText.style.height = `${Math.min(promptText.scrollHeight + 2, glass.tallest())}px`;
   }
+
+  // a half-typed message outlives the page (iOS may drop it when the phone is opened, closed or left alone)
+  const DRAFT = 'nv.draft'; // sessionStorage
+  const keepDraft = () => { try { sessionStorage.setItem(DRAFT, promptText.value); } catch (_) { /* only while it is open */ } };
+  try { if (glass.on && !promptText.value) promptText.value = sessionStorage.getItem(DRAFT) || ''; } catch (_) { /* none */ }
+
+  let promptInfo = null; // whether the text box can send, as last answered: it is set by that until it is asked again
 
   async function setupPrompt(id, directory, sent, pending) {
     promptFor = { id, sent, pending };
@@ -823,22 +1326,26 @@
       syncPrompt();
       return;
     }
+    const apply = (info) => {
+      promptText.disabled = !info.allowed;
+      promptText.placeholder = info.allowed ? 'Type to the agent' : `Can't type: ${info.reason || 'Dispatch is not answering'}`;
+      syncPrompt();
+    };
+    setPromptNote(null);
+    if (promptInfo) apply(promptInfo);
     let info;
     try {
       const res = await fetch('/api/voice/prompt', { credentials: 'same-origin', cache: 'no-store' });
       info = await res.json().catch(() => ({}));
       if (res.status === 401) info = { reason: 'Not authorised on this device.' };
+      promptInfo = res.ok ? info : null;
     } catch (_) {
       info = { reason: 'The notes viewer is not answering.' };
     }
-    if (id !== renderId) return;
-    promptText.disabled = !info.allowed;
-    promptText.placeholder = info.allowed ? 'Type to the agent' : `Can't type: ${info.reason || 'Dispatch is not answering'}`;
-    setPromptNote(null);
-    syncPrompt();
+    if (id === renderId) apply(info);
   }
 
-  promptText.addEventListener('input', () => { fitPrompt(); syncPrompt(); });
+  promptText.addEventListener('input', () => { fitPrompt(); syncPrompt(); keepDraft(); });
   promptText.addEventListener('keydown', (ev) => {
     // Enter sends, Shift+Enter is a new line (not while an input method is composing)
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
@@ -858,6 +1365,7 @@
     try {
       await voiceControl(at.url || '/api/voice/prompt', at.body ? at.body(text) : { text });
       promptText.value = '';
+      keepDraft();
       fitPrompt();
       if (at.id === renderId) at.sent();
     } catch (e) {
@@ -868,14 +1376,29 @@
     syncPrompt();
   });
 
-  // Keyboard-safe: while the text box has the keyboard, the page is the part of the screen above it (iOS leaves the
-  // page under the keyboard), so the box stays in view; the conversation keeps its bottom in view if it was there.
+  // Keyboard-safe: while a text box has the keyboard, the page is the part of the screen above it (iOS leaves the page
+  // under the keyboard), so the box stays in view; the conversation keeps its bottom in view if it was there.
+  const FIELD = 'textarea, input[type="search"], input[type="text"], input:not([type])';
+  let unused = 0;
+  let fitted = ''; // the width and height last fitted, in the touch layout
+  let again = 0;
   function fitViewport() {
     const vv = window.visualViewport;
     if (!vv) return;
+    if (window.innerWidth !== fitViewport.width) { // the same words take other lines (a phone opened or closed)
+      fitViewport.width = window.innerWidth;
+      if (promptText.value) requestAnimationFrame(fitPrompt);
+    }
     const s = document.body.style;
-    const atBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
-    const kb = document.activeElement === promptText && vv.height < window.innerHeight - 40;
+    const atBottom = nearEnd();
+    const typing = !!document.activeElement && document.activeElement.matches(FIELD);
+    const root = document.documentElement.clientHeight, inner = window.innerHeight;
+    // what of the page is out of sight. iOS counts innerHeight only to the document's end: a page it moved up has less
+    const hidden = Math.max(inner, root) - vv.height * (vv.scale || 1);
+    // a home-screen app's visual viewport can be a status bar short with no keyboard: that much is not one
+    if (!typing) unused = glass.installed() ? Math.min(100, Math.max(0, inner - vv.height)) : 0;
+    const bar = glass.installed() && inner - root > 20 && Math.abs(hidden - (inner - root)) < 4;
+    const kb = typing && !bar && hidden > unused + 40;
     if (kb) {
       s.top = `${vv.offsetTop}px`;
       s.bottom = 'auto';
@@ -884,19 +1407,49 @@
       s.top = s.bottom = s.height = '';
     }
     document.body.classList.toggle('kb', kb); // the tab bar is under the keyboard: the composer sits on it instead
-    if (atBottom) app.scrollTop = app.scrollHeight;
+    clearTimeout(again);
+    if (kb) again = setTimeout(fitViewport, 500); // iOS doesn't always say that the keyboard went
+    if (glass.on) {
+      document.body.classList.toggle('tight', document.activeElement === promptText && vv.height < 420); // Android's page shrinks itself
+      const size = `${window.innerWidth} ${vv.height}`;
+      if (size === fitted) return; // only the page moved
+      fitted = size;
+      if (promptText.value) fitPrompt();
+      glass.settle();
+    } else if (atBottom) toEnd();
+  }
+  // the keyboard came or went, or the app is back: looked at now and when iOS has settled. What it moved the page up for the
+  // keyboard, it can leave so (https://bugs.webkit.org/show_bug.cgi?id=329518)
+  let resting = 0;
+  function refit() {
+    setTimeout(fitViewport, 50);
+    clearTimeout(resting);
+    resting = setTimeout(() => {
+      fitViewport();
+      const vv = window.visualViewport;
+      if (vv && glass.installed() && (vv.scale || 1) < 1.01 && !(document.activeElement && document.activeElement.matches(FIELD))
+        && (window.scrollY > 1 || vv.offsetTop > 1)) window.scrollTo(0, 0);
+    }, 600);
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', fitViewport);
     window.visualViewport.addEventListener('scroll', fitViewport);
   }
+  window.addEventListener('resize', refit);
+  window.addEventListener('pageshow', refit);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refit(); });
+  document.addEventListener('focusin', refit);
+  document.addEventListener('focusout', refit);
   // the composer floats over the page: the page leaves its height free at the bottom (app.css, --dock-h)
   const micbar = document.querySelector('.micbar');
+  fitViewport.width = window.innerWidth;
   if (window.ResizeObserver) {
-    new ResizeObserver(() => document.body.style.setProperty('--dock-h', `${micbar.offsetHeight}px`)).observe(micbar);
+    new ResizeObserver(() => {
+      const atEnd = !glass.on && document.body.matches('.in-session, .to-worker') && nearEnd();
+      document.body.style.setProperty('--dock-h', `${micbar.offsetHeight}px`);
+      if (atEnd) toEnd(); // the last lines stay clear of it, also when its height is known only after they are drawn
+    }).observe(micbar);
   }
-  promptText.addEventListener('focus', () => setTimeout(fitViewport, 50));
-  promptText.addEventListener('blur', () => setTimeout(fitViewport, 50));
 
   // ---- the Sub-agents panel, and a worker's transcript --------------------------------------------------------
   // The session's sub-agents, then the dispatch work workers reporting to the agent (/api/voice/workers), each a card
@@ -904,6 +1457,7 @@
   // typed to while its session is up; a sub-agent's card opens its report.
 
   const WORKER_POLL_MS = 2000; // a worker's transcript while it is open
+  const runKey = (e) => e.id || `${e.description}|${e.started}`; // a sub-agent's or a worker's own
   const PANEL_OPEN = 'nv.agentPanel'; // localStorage: the Sub-agents panel was left open
 
   // The panel docked under the conversation (beside it on a wide screen, where it is always open): its head
@@ -916,29 +1470,47 @@
     const list = h('ol', { class: 'panel-list' });
     const head = h('button', { type: 'button', class: 'panel-head', 'aria-expanded': String(open) },
       h('span', { class: 'panel-title' }, 'Sub-agents'), count, h('span', { class: 'panel-chev', 'aria-hidden': 'true' }, '▴'));
+    if (glass.on) head.append(h('span', { class: 'panel-x', 'aria-hidden': 'true' }, '×')); // there a sheet, or a column
+    // what opens the sheet: how many run, in the top bar
+    const button = h('button', { type: 'button', class: 'gbtn word subs', onclick: () => glass.sheet(true) });
     const node = h('aside', { class: `agent-panel${open ? ' open' : ''}` }, head, list);
     let runs = [];
     let jobs = [];
     let shown = '';
-    const expanded = new Set(); // the sub-agents whose report is open
+    const dir = agentDir || '';
+    const { expanded } = memory.conv(dir); // the sub-agents whose report is open
+    let allRuns = [], allJobs = memory.jobs(dir); // with the ones taken off the list on a phone (dismiss.js)
     const draw = () => {
+      if (shown && wait('panel', draw)) return;
+      runs = allRuns; jobs = allJobs;
+      if (glass.on) {
+        if (dismissing.holds([...runs, ...jobs].filter((e) => e.status === 'running').map(runKey))) return; // a row is under a finger
+        runs = runs.filter((r) => !dismissing.hides('subagent', { id: runKey(r) }, r.status === 'running'));
+        jobs = jobs.filter((w) => !dismissing.hides('worker', w, w.status === 'running'));
+      }
       const key = JSON.stringify([runs, jobs, [...expanded]]) + Math.floor(Date.now() / 60_000); // the ages move on too
       if (key === shown) return;
       shown = key;
       const running = AV.runningCount(runs, jobs);
       count.textContent = running ? `${running} running` : runs.length + jobs.length ? 'none running' : 'none';
       count.className = `pill${running ? ' running' : ''}`;
+      const all = runs.length + jobs.length;
+      button.replaceChildren(AV.icon('worker'), running ? `${running} running` : String(all));
+      button.setAttribute('aria-label', `Sub-agents: ${count.textContent}`);
       const cards = [
         ...runs.map((r) => {
           const key = r.id || r.description;
           const report = expanded.has(key)
             ? h('div', { class: 'sub-report' }, r.report ? renderMarkdown(r.report, '') : h('p', { class: 'meta' }, r.status === 'running' ? 'Still running.' : 'No report.'))
             : null;
-          return AV.entryCard(AV.subagentFacts(r), (e) => {
+          const f = AV.subagentFacts(r);
+          const card = AV.entryCard(f, (e) => {
             if (e && e.target.closest && e.target.closest('.sub-report')) return;
             if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
             draw();
           }, report);
+          if (glass.on && !f.running) canGo(card, f, { kind: 'subagent', id: runKey(r), verb: 'Hide', said: 'Hidden' });
+          return card;
         }),
         ...jobs.map(workerCard),
       ];
@@ -946,23 +1518,43 @@
         : [h('li', { class: 'empty' }, 'None yet: the sub-agents Claude Code starts in this session show here, and the workers dispatch work starts for it.')]));
     };
     head.onclick = () => {
+      if (glass.on) return glass.sheet(false);
       open = !open;
       node.classList.toggle('open', open);
       head.setAttribute('aria-expanded', String(open));
       try { localStorage.setItem(PANEL_OPEN, open ? '1' : '0'); } catch (_) { /* not remembered */ }
     };
+    // The touch layout: a finished one goes with a swipe or its X, and an Undo (dismiss.js)
+    const canGo = (card, f, { kind, id: ref, verb, said, send }) => {
+      const go = () => {
+        if (kind === 'worker' && location.hash === `#/agent/worker/${enc(ref)}`) location.hash = '#/agent'; // its page goes too
+        dismissing.start({ kind, id: ref, title: f.title, verb: said, send });
+      };
+      dismissing.row(card, ref, verb, go);
+      card.querySelector('.top').append(h('button', {
+        type: 'button', class: 'dismiss', 'aria-label': `${verb} ${f.title}`,
+        onkeydown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); go(); },
+      }, '×'));
+    };
     // A worker's card; on the Mac, one that is no longer working has an X that dismisses it (takes it off the list)
     const workerCard = (w) => {
       const f = AV.workerFacts(w);
       const card = AV.entryCard(f, () => { location.hash = `#/agent/worker/${enc(w.id)}`; });
-      if (onMac && f.dismissable) {
+      if (glass.on && location.hash === `#/agent/worker/${enc(w.id)}`) card.classList.add('on');
+      if (glass.on && f.dismissable) {
+        const up = ['idle', 'cancelled'].includes(w.status); // its session is open, and closes with it
+        canGo(card, f, { kind: 'worker', id: w.id, verb: up ? 'Close' : 'Dismiss', said: up ? 'Closed' : 'Dismissed',
+          send: (leaving) => api(`/api/voice/workers/${enc(w.id)}/dismiss${dirQuery()}`, { method: 'POST', headers: CONTROL_HEADERS, body: '{}', keepalive: leaving })
+            .then(() => memory.dropJob(dir, w.id)) });
+      } else if (onMac && f.dismissable) {
         card.querySelector('.top').append(h('button', {
           type: 'button', class: 'dismiss', title: 'Dismiss: take it off the list', 'aria-label': `Dismiss ${f.title}`,
           onkeydown: (e) => e.stopPropagation(), // Enter on the X isn't Enter on the card
           onclick: async (e) => {
             e.stopPropagation();
             const res = await fetch(`/api/desk/v1/workers/${enc(w.id)}/dismiss`, { method: 'POST', headers: CONTROL_HEADERS, body: '{}' });
-            if (!res.ok) alert((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+            if (res.ok) memory.dropJob(dir, w.id);
+            else alert((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
             workers();
           },
         }, '×'));
@@ -971,27 +1563,43 @@
     };
     const workers = async () => {
       if (document.hidden) return;
-      try { jobs = await workersJson(); } catch (_) { return; }
-      if (id === renderId) draw();
+      try { await askWorkers(); } catch (_) { return; }
+      if (id !== renderId) return;
+      allJobs = memory.jobs(dir);
+      draw();
     };
+    if (glass.on) dismissing.ondraw(() => { if (id === renderId) draw(); });
     draw();
     workers();
-    return { node, workers, subagents: (list) => { runs = list; draw(); } };
+    return { node, button, workers, subagents: (list) => { allRuns = list; draw(); } };
   }
-
-  const workersJson = async () => (await (await api(`/api/voice/workers${dirQuery()}`, { cache: 'no-store' })).json()).workers || [];
 
   // A worker's transcript in place of the conversation (the desktop's viewer): "Worker: title · status" at the top,
   // back to the conversation, and the text box to the worker while it takes a follow-up.
   async function renderWorker(wid, id) {
-    const back = h('button', { type: 'button', class: 'btn', onclick: () => { location.hash = '#/agent'; } }, '← Conversation');
-    setChrome({ title: 'Agent', tab: 'agent', actions: [back] });
+    const back = h('button', { type: 'button', class: 'btn', onclick: () => goBack('#/agent') }, '← Conversation');
     const head = h('div', { class: 'worker-head' });
     const box = h('div', { class: 'chat' });
-    app.replaceChildren(head, box);
+    let panel = null; // in the touch layout, the sub-agents stay beside it when there is room
+    if (glass.on) {
+      panel = agentPanel(id);
+      setChrome({ title: 'Worker', back: '#/agent', tab: 'agent' });
+      await enter(() => app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, head, box), panel.node)));
+      const { data: talk } = memory.conv(agentDir || '');
+      if (talk) panel.subagents(talk.subagents || []);
+      askConv(agentDir).then(() => {
+        const { data } = memory.conv(agentDir || '');
+        if (id === renderId && data) panel.subagents(data.subagents || []);
+      }).catch(() => { /* the workers only */ });
+    } else {
+      setChrome({ title: 'Agent', tab: 'agent', actions: [back] });
+      await enter(() => app.replaceChildren(head, box));
+    }
+    if (id !== renderId) return;
     let shown = '';
     let first = true;
     let pending = []; // follow-ups sent, shown until the transcript has them
+    const matched = new Map(), talk = (w) => (w ? { session: wid, turns: w.messages, busy: w.busy } : null);
     let last = null;
     const opened = new Set(); // the tool runs and Bash calls open, kept open as the transcript is redrawn
     const draw = (w) => {
@@ -1001,8 +1609,6 @@
           h('span', { class: 'clip' }, `Worker: ${f.title} · ${w.status}`)),
         h('div', { class: 'meta' }, f.meta),
         f.doing && !w.busy ? h('div', { class: `doing${f.dot === 'bad' ? ' bad' : ''}` }, f.doing) : null].filter(Boolean));
-      const users = w.messages.filter((m) => m.role === 'user').map((m) => m.text).join('\n');
-      pending = pending.filter((p) => Date.now() - p.at < 120_000 && !users.includes(p.text));
       const nodes = AV.workerTurns(w.messages, turnOpts(opened));
       if (!w.messages.length) nodes.push(h('p', { class: 'muted' }, 'Nothing yet.'));
       for (const p of pending) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
@@ -1024,23 +1630,25 @@
         return;
       }
       if (id !== renderId) return;
+      pending = AV.stillWaiting(pending, matched, talk(w), Date.now());
       const key = JSON.stringify(w) + pending.length;
       if (key === shown && !force) return;
+      if (last && !force && wait('worker', () => refresh(false))) return;
       shown = key;
       last = w;
-      const nearBottom = app.scrollHeight - app.scrollTop - app.clientHeight < 160;
+      const nearBottom = nearEnd();
       draw(w);
-      if (first || nearBottom) app.scrollTop = app.scrollHeight;
+      if (first || nearBottom) toEnd();
       first = false;
     };
     promptFor = {
       id, url: `/api/voice/workers/${enc(wid)}/tell${dirQuery()}`, note: true,
       sent: () => refresh(true),
       pending: (text) => {
-        const p = { text, at: Date.now() };
+        const p = AV.sentNow(text, talk(last), Date.now());
         pending.push(p);
         if (last) draw(last);
-        app.scrollTop = app.scrollHeight;
+        toEnd();
         return () => { pending = pending.filter((x) => x !== p); if (last) draw(last); };
       },
     };
@@ -1048,7 +1656,7 @@
     await refresh(true);
     if (id !== renderId) return;
     stopPolling();
-    pollTimer = setInterval(() => refresh(false), WORKER_POLL_MS);
+    pollTimer = setInterval(() => { refresh(false); if (panel) panel.workers(); }, WORKER_POLL_MS);
   }
 
   // ---- voice: Dispatch's service, and each audio endpoint's mute -----------------------------------
@@ -1184,32 +1792,41 @@
         : h('p', { class: 'muted small' }, sched.error || 'No timers, alarms or scheduled requests. Set them by voice.'));
   }
 
+  let schedWas = null; // as last read, to draw at once
+  async function askSched() {
+    const sched = await (await api('/api/voice/schedule', { cache: 'no-store' })).json();
+    const now = Date.now();
+    // what is left changes at every poll, so it is left out; a due time moves only if the entry did
+    const entries = (sched.entries || []).map(({ left, ...e }) => ({ ...e, due: Math.round((now + left * 1000) / 1000) * 1000 }));
+    schedWas = { entries, error: sched.error || null };
+    return schedWas;
+  }
+
   async function renderSchedule(id) {
     setChrome({ title: 'Schedule', tab: 'schedule' });
     let shown = null; // the schedule's JSON as last drawn, so an unchanged poll doesn't redraw the page
     let last = null;
     let note = ''; // what the last cancel answered, if it failed
 
-    const draw = () => { if (last) app.replaceChildren(scheduleView(last, note, cancel)); };
+    let drawn = false;
+    const put = () => app.replaceChildren(scheduleView(last, note, cancel));
+    const draw = () => {
+      if (!last) return null;
+      if (drawn) return wait('page', put) || put();
+      drawn = true;
+      return enter(put);
+    };
 
     const load = async (force = false) => {
       if (document.hidden && !force) return;
-      let sched;
-      try {
-        sched = await (await api('/api/voice/schedule', { cache: 'no-store' })).json();
-      } catch (e) {
-        sched = { entries: [], error: e.message };
-      }
+      let data;
+      try { data = await askSched(); } catch (e) { data = { entries: [], error: e.message }; }
       if (id !== renderId) return;
-      const now = Date.now();
-      // what is left changes at every poll, so the key leaves it out; a due time moves only if the entry did
-      const entries = (sched.entries || []).map(({ left, ...e }) => ({ ...e, due: Math.round((now + left * 1000) / 1000) * 1000 }));
-      const data = { entries, error: sched.error || null };
       const key = JSON.stringify(data);
       if (!force && key === shown) return;
       shown = key;
       last = data;
-      draw();
+      await draw();
     };
 
     const cancel = async (eid, what) => {
@@ -1223,7 +1840,12 @@
       if (id === renderId) await load(true);
     };
 
-    await load(true);
+    if (schedWas && !schedWas.error) { // but what has rung since
+      last = { ...schedWas, entries: schedWas.entries.filter((e) => e.due > Date.now()) };
+      shown = JSON.stringify(last);
+      await draw();
+    }
+    await load(!last);
     if (id !== renderId) return;
     stopPolling();
     pollTimer = setInterval(() => load(false), VOICE_POLL_MS);
@@ -1322,20 +1944,89 @@
     return setInterval(tick, LEVEL_MS);
   }
 
-  function voiceView(data, busy, note, act, change, live) {
+  // How everything is, at a glance, beside the controls where there are two columns (GET /api/voice/summary): what is wrong
+  // first, with its reason, then the rest. Its rows are there before their words are, and are filled in where they stand.
+  const SUM_MS = 5000;
+  let sumWas = null; // as last read, to draw at once
+  let sumAsk = null; // asks again now, while the Voice page is open
+  const SUM_ROWS = [['voice', 'Voice service'], ['watchdog', 'Watchdog'], ['notes', 'Notes site'], ['home', 'Home Assistant'], ['models', 'Speech models']];
+  const LOAD_ROWS = [['memory', 'Memory'], ['cpu', 'CPU'], ['gpu', 'GPU']];
+  function summaryCard(id) {
+    const tile = h('span', { class: 'tile big' }), head = h('b'), under = h('span');
+    const rows = h('div', { class: 'sumrows' });
+    const el = h('section', { class: 'card summary', 'aria-label': 'Status' },
+      h('div', { class: 'ep-top' }, tile, h('div', { class: 'ep-name' }, head, under)), rows);
+    const rank = (r) => ({ down: 0, warn: 1 }[r.status] ?? 2);
+    const row = (r) => h('div', { class: `sumrow${rank(r) < 2 ? ' trouble' : ''}` },
+      h('span', { class: `dot ${{ ok: 'ok', warn: 'warn', down: 'bad' }[r.status] || ''}` }), h('b', null, r.name),
+      h('span', { class: 'say' }, r.say || ''), 'value' in r ? h('span', { class: 'num' }, r.value ?? '–') : null);
+    let drawn = '';
+    const draw = (lost = false) => {
+      const { checks, load } = sumWas || {};
+      const all = [...(checks || SUM_ROWS.map(([key, name]) => ({ key, name, status: 'off', say: '' }))),
+        ...(load || LOAD_ROWS.map(([key, name]) => ({ key, name, status: 'off', value: null })))]
+        .map((r, i) => [r, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([r]) => r);
+      const key = JSON.stringify([all, lost]);
+      if (key === drawn) return;
+      drawn = key;
+      const count = { down: all.filter((r) => r.status === 'down').length, warn: all.filter((r) => r.status === 'warn').length };
+      const tone = lost || !checks ? '' : count.down ? 'bad' : count.warn ? 'warn' : 'ok';
+      tile.className = `tile big ${tone}`;
+      tile.replaceChildren(AV.icon(tone === 'ok' || !tone ? 'check' : 'alert'));
+      head.textContent = lost ? 'No answer' : !checks ? 'Checking…' : window.deskView.statusHeadline(count);
+      under.textContent = lost ? 'These are from before' : 'Dispatch on the Mac';
+      rows.replaceChildren(...all.map(row));
+    };
+    const ask = async () => {
+      clearTimeout(sumTimer);
+      if (id !== renderId || !el.isConnected) return;
+      if (document.hidden || !glass.two) return; // asked again when it is seen
+      let early = true;
+      try {
+        const got = await (await api('/api/voice/summary', { cache: 'no-store' })).json();
+        sumWas = { checks: got.checks || (sumWas && sumWas.checks), load: got.load || (sumWas && sumWas.load) };
+        early = !got.checks || !got.load || got.load.some((r) => r.value === null);
+        if (id === renderId) draw();
+      } catch (_) { early = false; if (id === renderId) draw(true); }
+      if (id === renderId) { clearTimeout(sumTimer); sumTimer = setTimeout(ask, early ? 1200 : SUM_MS); }
+    };
+    draw();
+    sumAsk = ask;
+    return { el, ask };
+  }
+  let sumTimer = null;
+  matchMedia('(min-width: 640px)').addEventListener('change', () => { if (sumAsk) sumAsk(); }); // the phone was opened
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && sumAsk) sumAsk(); });
+
+  function voiceView(data, busy, note, act, change, live, sum) {
     const on = data.service.answering;
-    return h('div', { class: 'column' },
-      on ? live.el : null,
-      serviceCard(data, busy, act),
-      note ? h('p', { class: 'note small' }, note) : null,
+    const service = [on && live ? live.el : null, serviceCard(data, busy, act), note ? h('p', { class: 'note small' }, note) : null];
+    const endpoints = [
       h('h2', { class: 'section' }, 'Endpoints'),
       h('p', { class: 'muted small lede' }, on
         ? 'Muted closes the endpoint\'s microphone and refuses what it hears. It says "Muted" on its speaker, and "Unmuted" when it is back.'
         : 'Dispatch is not answering. Start it to change these.'),
       data.endpoints.length
         ? h('div', { class: 'list eps' }, data.endpoints.map((ep) => endpointRow(ep, on, change)))
-        : h('p', { class: 'muted' }, 'No endpoints.'));
+        : h('p', { class: 'muted' }, 'No endpoints.')];
+    return glass.on ? h('div', { class: 'column halves' }, sum.el, h('div', { class: 'controls' }, service, lookCard(), endpoints))
+      : h('div', { class: 'column' }, service, endpoints);
   }
+
+  // how the touch layout looks, on this device (glass.js keeps it)
+  function lookCard() {
+    const row = (name, label, on) => h('label', { class: 'switch' }, label,
+      h('input', { type: 'checkbox', role: 'switch', checked: on || null, onchange: (ev) => glass.set(name, ev.target.checked) }),
+      h('span', { class: 'track' }));
+    return h('div', { class: 'card look' }, h('div', { class: 'card-head' }, 'Look on this device'),
+      row('wash', 'Colour behind the page', glass.look.wash), row('solid', 'Solid bars, no glass', glass.look.solid),
+      h('details', { ontoggle: (ev) => { ev.target.lastChild.textContent = glass.numbers(); } },
+        h('summary', null, 'Screen numbers'),
+        h('pre')));
+  }
+
+  let voiceWas = null; // the status as last read, to draw at once
+  const askVoice = async () => { voiceWas = await (await api('/api/voice/status', { cache: 'no-store' })).json(); return voiceWas; };
 
   async function renderVoice(id) {
     setChrome({ title: 'Voice', tab: 'voice' });
@@ -1343,25 +2034,31 @@
     let shown = null; // its JSON, so an unchanged poll doesn't redraw the page
     let note = ''; // what the last action said
     let busy = false; // a service action is in flight
-    const live = liveWell();
+    // what is heard has no place on a touch screen's page: it looks like the message box, which isn't here
+    const live = glass.on ? null : liveWell();
+    const sum = glass.on ? summaryCard(id) : null;
 
+    let drawn = false;
+    const put = () => app.replaceChildren(voiceView(last, busy, note, act, change, live, sum));
     const draw = () => {
-      if (!last) return;
-      live.names(last.endpoints);
-      app.replaceChildren(voiceView(last, busy, note, act, change, live));
+      if (!last) return null;
+      if (live) live.names(last.endpoints);
+      if (drawn) return wait('page', put) || put();
+      drawn = true;
+      return enter(put);
     };
 
     const load = async (force = false) => {
       if (document.hidden && !force) return;
       try {
-        const data = await (await api('/api/voice/status', { cache: 'no-store' })).json();
+        const data = await askVoice();
         if (id !== renderId) return;
         const key = JSON.stringify(data);
         const picking = document.activeElement && document.activeElement.tagName === 'SELECT';
         if (!force && (key === shown || picking)) return; // don't close an open device list under the finger
         shown = key;
         last = data;
-        draw();
+        await draw();
       } catch (e) {
         if (id === renderId) showError(e.message);
       }
@@ -1392,11 +2089,20 @@
       if (id === renderId) await load(true); // the page shows what the service now has, even after an error
     };
 
-    await load(true);
+    if (voiceWas) {
+      last = voiceWas;
+      shown = JSON.stringify(last);
+      await draw();
+      if (sum) sum.ask();
+    }
+    await load(!last);
+    if (id !== renderId) return;
+    if (sum && !sumTimer) sum.ask();
     stopPolling();
     pollTimer = setInterval(() => load(false), VOICE_POLL_MS);
     levelTimer = followLevels(id);
     stopLive();
+    if (!live) return;
     liveSrc = new EventSource('/api/voice/events'); // closed with the page (route, stopLive)
     liveSrc.onmessage = (m) => {
       try { live.event(JSON.parse(m.data)); } catch (_) { /* not an event */ }
@@ -1417,7 +2123,11 @@
 
   // the phone's microphone (phone.js) is only there while an agent's conversation is open, and the text box while the
   // notes agent's is, or a worker's (then without the microphone: speech goes to the agent, never to a worker)
-  function sessionMode(inSession, canType, toWorker = false) {
+  function sessionMode(...mode) {
+    if (opening) opening.mode = mode; else applyMode(...mode);
+  }
+
+  function applyMode(inSession, canType, toWorker = false) {
     document.body.classList.toggle('can-type', canType);
     document.body.classList.toggle('to-worker', toWorker);
     if (!canType) promptFor = null;
@@ -1427,15 +2137,32 @@
     }
   }
 
+  // A page that takes long to come from another section leaves its place to a word, so a tap is seen to have done something
+  const SLOW_MS = 500;
+  function begin(id) {
+    const mine = opening = { was: (tabbar.querySelector('a.on') || { dataset: {} }).dataset.tab };
+    setTimeout(() => {
+      if (id !== renderId || opening !== mine || !mine.chrome || mine.chrome.tab === mine.was) return;
+      shown = null; // the place on the page before is kept already (leave)
+      enter(() => app.replaceChildren(h('div', { class: 'center' }, h('p', { class: 'muted' }, 'Loading…'))));
+    }, SLOW_MS);
+  }
+
   async function route() {
+    leave();
     const id = ++renderId;
+    held.clear();
+    clearTimeout(sumTimer);
+    sumTimer = sumAsk = null;
+    glass.drawn();
+    begin(id);
     stopPolling();
+    freshen = null;
     stopLive();
     resetHud();
     window.deskView.stop();
     searchShow = null;
     closeMenu();
-    app.classList.remove('full');
     const { section } = parseHash();
     let { arg } = parseHash();
     if (section === 'audio') { // the Endpoints tab was Audio
@@ -1443,6 +2170,7 @@
       return route();
     }
     rememberSection(section);
+    if (!['files', 'view', 'agent'].includes(section) || (section === 'agent' && arg)) shown = null; // its place isn't kept
     try {
       if (section === 'house' || section === 'workers' || (section === 'agent' && arg && !arg.startsWith('worker/'))) {
         // an old link (a past session, the session list, the house agent's sessions, the workers' list): there is only
@@ -1467,7 +2195,7 @@
         sessionMode(false, false);
         setChrome({ title: DESK[section], tab: section });
         if (!onMac) throw new Error('This is only on the Mac itself.');
-        window.deskView.mount(section, app);
+        await enter(() => window.deskView.mount(section, app));
       } else if (section === 'search') {
         sessionMode(false, false);
         await renderSearch(arg, id);
@@ -1482,6 +2210,8 @@
       if (id === renderId) {
         const tab = section === 'agent' ? 'agent' : ['voice', 'schedule'].includes(section) || DESK[section] ? section : 'files';
         setChrome({ title: 'Dispatch', tab, back: tab === 'agent' && arg ? '#/agent' : null });
+        app.classList.remove('full');
+        shown = null;
         showError(e.message);
       }
     }
@@ -1496,8 +2226,8 @@
   async function sideFoot() {
     if (!wide.matches || document.hidden) return;
     const [status, workers] = await Promise.all([
-      api('/api/voice/status', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
-      workersJson().catch(() => null),
+      askVoice().catch(() => null),
+      askWorkers().catch(() => null),
     ]);
     const lines = [];
     if (status) {
@@ -1533,17 +2263,20 @@
 
   window.addEventListener('hashchange', route);
   wide.addEventListener('change', () => { if (location.hash.startsWith('#/view/')) route(); }); // beside its folder, or not
+  glass.onchange(route); // into the touch layout or out of it (a tablet turned)
   document.addEventListener('visibilitychange', () => {
     sideFoot();
     if (!document.hidden && /^#\/agent(\/|$)/.test(location.hash)) {
       route();
     }
     if (!document.hidden && passRenew) passRenew();
+    preload();
   });
+  window.addEventListener('focus', preload); // a window left on screen while another one was used
   if (!location.hash || location.hash === '#') {
     history.replaceState(null, '', lastSection());
   }
-  route();
+  route().then(() => whenIdle(preload));
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => { /* needs https or localhost; the app works without it */ });

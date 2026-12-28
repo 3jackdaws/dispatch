@@ -143,6 +143,77 @@ The session is kept for 30 minutes after the last request. Its transcripts are i
 `~/.claude/projects/-Users-ian--dispatch-house`. A failed, timed-out (90 s) or missing `claude` falls back to Assist
 for that request (`home.py`).
 
+## The notes site's pages in memory
+
+`notes_viewer/static/memory.js` keeps the folder listings, the notes' texts, and each agent's conversation and workers for as
+long as the page is open; `app.js` draws from it first and asks the server after. An answer is put in with a number taken when
+it was asked for, so a late one never replaces a newer one, and an unchanged one keeps its object, which is how `app.js` knows
+there is nothing to redraw. A note's text counts as current while its time and size are the listing's. Dismissing a worker
+takes a new number, so a list asked for before can't bring it back. `/api/tree` and `/api/agent` answer 304 to their ETag, also
+in the weak form (`W/"..."`) Cloudflare gives it when it compresses. Offline, the service worker's copies are marked
+`X-From-Cache: 1`, and only fill what isn't in memory.
+
+A worker's supervisor is looked up with `ps` (`work.alive`), started with `posix_spawn`: the service holds gigabytes of
+models, and forking it took about 170 ms a worker and stopped its other threads, every 2 s and at each `GET /v1/workers`.
+
+A message sent shows greyed under the conversation until the transcript has it (`stillWaiting` in `agent.js`). Its turn is the
+first one with its text that is newer than what the page had seen when it was sent, in whatever session: Dispatch sends
+`/clear` before a message when the agent was left alone for long. A turn settles one copy, so the same text sent twice waits for
+two. It is given up when the agent has been idle for two minutes, never while it is busy, and is kept in `sessionStorage`.
+
+## Moving between pages
+
+`moves.js` decides how a page moves in (`kind`, from the two addresses) and runs it as a same-document View Transition;
+`moves.css` has the names, given only while one runs, and the durations. `route()` sets the move and a page's first drawing
+goes through `enter()` in `app.js`, so the transition starts when the page is ready and a later redraw never moves. What is
+around the page (title, buttons, message box) is changed in that same drawing (`settle`), never before it, so a tab changes in one
+step; only the tab itself lights up at once. After 0.5 s without an answer the page says it is loading. A redraw nobody asked for
+waits while a finger is down (`wait`): replaced under it, a button would get no click. What is
+captured takes no taps: the overlay lets them through, the first touch ends the transition, a click that fell on nothing is
+given to what is there, and a transition is ended after 1 s whatever happens.
+
+## Pictures
+
+`viewer.js` shows a picture over the page in a modal `<dialog>`, which leaves the page under it as it is and gives the focus
+back. It has an entry of its own in the history at the same address, so Back closes it and `route()` hears nothing; `leave()`
+in `app.js` shuts it when another page is shown. It moves with element animations, not a View Transition, so a finger can take
+hold of it at any moment.
+
+The service worker (`sw.js`) reads the whole of a file before it answers with it, and compares it with `Content-Length`: a short
+one is asked for once more, and is never kept or given from the cache. A worker that only passed the bytes through ended
+the pictures still loading when a new version took over. Keeping the copy is under `waitUntil`. Files over 30 MB pass through
+and are not kept. `list_dir` reads a picture's size from its first bytes (`picture_size`), so the page leaves its room, and
+`/api/raw` answers 304 to its ETag.
+
+## Touch layout
+
+`notes_viewer/static/glass.js` puts `data-glass` on `<html>` when the page is under 1000 px wide, its pointer is a finger and
+it isn't Dispatch.app's window; every rule in `glass.css` is under that mark, so desktop browsers and the Mac window are not
+touched. Layouts go by size, never by a phone's name: two columns from 640 px, the folded tabs under 640 px wide and 640 px
+high, the upright tabs when iOS hands the page a wide inset at one side only (a folding phone's camera strip).
+
+- `app.js` draws both columns whatever the width (`.split`, `.agent-page`), and the stylesheet shows one or two, so
+  opening or closing a folding phone redraws nothing. `glass.js` keeps the reader's place as a block and how far into it, and
+  puts it back after a change of size; the half-typed message is measured again, and kept in `sessionStorage` in case iOS
+  drops the page.
+- The keyboard: iOS lays it over the page, and `fitViewport` (app.js) makes the page the part above it while a text box has the
+  focus. The viewport tag doesn't ask iOS for `interactive-widget=resizes-content`: Safari obeys it since 27.3, shortens the
+  whole layout, and can leave it short afterwards, with an empty bar under the page. `glass.js` asks for it elsewhere (Android).
+- iOS can lay a home-screen app out wrong when an open phone is turned from upright to its side: the page starts 82 px down the
+  screen, and taps miss. `glass.js` writes the viewport tag anew then (`heal`): only on an open phone, 1.2 s after the last
+  change of size, and only when `pageTop` or `scrollY` is below 0 or a finger lands 60 to 100 px from where the page has it. The
+  writing itself moves the page, so nothing less starts it. A `documentElement` 82 px short is no sign: it is always so upright,
+  and after most turns to the side with the page in its place. `make screen-log` says `ROOT 82 SHORT` and, for the first finger
+  after each change, whether it landed where the page is drawn. After a repair on a closed phone, or one being closed, iOS left
+  the page 0 px high three times: it is drawn, but a tap finds nothing on it. Then the click, which still comes to the root, is
+  given to what is drawn at that place, and a page that gets no click is loaded again, once a minute at most.
+- Open and upright iOS lays a strip 82 px high over the page. No touch on it reaches the page, so nothing to tap goes there: the
+  titles stand in it, the page starts right under it, and the buttons float on its first line (`data-high` in `glass.css`).
+- At most two layers are blurred: the message box and the tabs, or a sheet or menu over them. The colour behind the page
+  is one static gradient.
+- Safari has the fold's position (Viewport Segments) and posture behind flags only, so the design doesn't use them: the
+  columns meet in the middle with 40 px clear, except on Files and Agent, where the list takes 35% when wide.
+
 ## Phone endpoint
 
 While the notes app is open and in front, the page holds one session with the service (one per phone; a second page
@@ -180,7 +251,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
 | `dispatch/window_glass.py` | the window's glass: the native view, the page's mark and messages (its page half: `notes_viewer/static/mac-window.{css,js}`) |
 | `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
-| `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button) |
+| `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button; `glass.js` and `glass.css`: the touch layout) |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
 | `launchd/` | the four LaunchAgents (`make app`, `make notes-install` and `make watchdog-install` copy them to `~/Library/LaunchAgents`) |

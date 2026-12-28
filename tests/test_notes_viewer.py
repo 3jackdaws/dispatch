@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -192,6 +193,72 @@ class SearchAndBacklinks(unittest.TestCase):
         self.assertEqual({n["path"]: n["match"] for n in notes}["links-a.md"], "See [the doc](doc.md#hello) for more.")
         with self.assertRaises(files.NotFound):
             files.backlinks("sub")
+
+
+class PictureSizes(unittest.TestCase):
+    """The page leaves a picture's room before it has loaded."""
+
+    def test_from_the_first_bytes_of_each_kind(self):
+        u = struct.pack
+        tiff = b"MM\x00*" + u(">IH", 8, 1) + u(">HHIHH", 0x0112, 3, 1, 6, 0)
+        exif = b"\xff\xe1" + u(">H", 8 + len(tiff)) + b"Exif\0\0" + tiff
+        frame = b"\xff\xc0" + u(">HBHH", 11, 8, 300, 400) + b"\0" * 6
+        for data, want in ((b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + u(">II", 2240, 1427), (2240, 1427)),
+                           (b"GIF89a" + u("<HH", 30, 20), (30, 20)),
+                           (b"RIFF\0\0\0\0WEBPVP8X" + b"\0" * 8 + b"\x1f\x03\0\x57\x02\0", (800, 600)),
+                           (b"\xff\xd8" + frame, (400, 300)), (b"\xff\xd8" + exif + frame, (300, 400)),
+                           (b"\xff\xd8\xff\xe1", None), (b"\x89PNG", None), (b"<svg/>", None), (b"", None)):
+            path = TMP / "picture"
+            path.write_bytes(data)
+            files._sizes.clear()
+            with self.subTest(data=data[:12]):
+                self.assertEqual(files.picture_size(path, path.stat()), want)
+
+    def test_the_listing_has_it(self):
+        path = NOTES / "sub" / "real.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 64, 48))
+        try:
+            entries = {e["name"]: e for e in files.list_dir("sub")["entries"]}
+            self.assertEqual((entries["real.png"]["width"], entries["real.png"]["height"]), (64, 48))
+            self.assertNotIn("width", entries["pic.png"])  # not a real one
+        finally:
+            path.unlink()
+
+
+class Tree(unittest.TestCase):
+    """The whole folder at once (/api/tree), under the same rules as a listing."""
+
+    def test_every_folder_and_the_notes_texts(self):
+        got = files.tree()
+        self.assertEqual(set(got["folders"]), {"", "sub", "sub/deep"})
+        self.assertTrue(got["complete"])
+        self.assertEqual(got["folders"]["sub"], files.list_dir("sub"))
+        texts = files.tree_texts(got["folders"])
+        self.assertEqual(texts["doc.md"], "# Hello\n\n- [x] done\n")
+        self.assertEqual(set(texts), {"doc.md", "sub/up.md", "sub/deep/style.css", "sub/font.woff"})  # this font has only text in it; no HTML, image or binary
+
+    def test_hidden_files_and_links_out_of_the_folder_stay_out(self):
+        got = files.tree()
+        text = json.dumps({**got, "texts": files.tree_texts(got["folders"])})
+        for word in ("secret", "escape", "hiddenlink", ".claude", "localhost"):
+            self.assertNotIn(word, text)
+
+    def test_a_link_to_a_folder_above_does_not_go_round(self):
+        os.symlink("..", NOTES / "sub" / "loop")
+        try:
+            self.assertEqual(set(files.tree()["folders"]), {"", "sub", "sub/deep"})
+        finally:
+            os.unlink(NOTES / "sub" / "loop")
+
+    def test_the_limits(self):
+        folders = files.tree()["folders"]
+        with mock.patch.object(files, "TREE_FILE", 18):
+            self.assertEqual(set(files.tree_texts(folders)), {"sub/deep/style.css", "sub/font.woff"})
+        with mock.patch.object(files, "TREE_TOTAL", 23):
+            self.assertEqual(len(files.tree_texts(folders)), 1)
+        with mock.patch.object(files, "TREE_FOLDERS", 1):
+            got = files.tree()
+        self.assertEqual((set(got["folders"]), got["complete"]), ({""}, False))
 
 
 class Transcripts(unittest.TestCase):
@@ -385,6 +452,40 @@ class Http(unittest.TestCase):
         status, headers, _ = self.request("/api/raw?path=blob.bin", headers=self.cookie())
         self.assertIn("attachment", headers["Content-Disposition"])
 
+    def test_the_voice_tabs_summary_needs_the_token(self):
+        self.assertEqual(self.request("/api/voice/summary")[0], 401)
+        with mock.patch("dispatch.notes_viewer.summary.reader") as reader:
+            reader.get.return_value = {"checks": None, "load": None}
+            status, headers, body = self.request("/api/voice/summary", headers=self.cookie())
+        self.assertEqual((status, json.loads(body), headers["Cache-Control"]), (200, {"checks": None, "load": None}, "no-store"))
+
+    def test_a_file_is_a_304_until_it_changes_and_keeps_its_policy(self):
+        status, headers, body = self.request("/api/raw?path=sub/pic.png", headers=self.cookie())
+        self.assertEqual((status, int(headers["Content-Length"])), (200, len(body)))
+        again = {**self.cookie(), "If-None-Match": "W/" + headers["ETag"]}
+        status, after, body = self.request("/api/raw?path=sub/pic.png", headers=again)
+        self.assertEqual((status, body, after["Content-Security-Policy"]), (304, b"", headers["Content-Security-Policy"]))
+        os.utime(NOTES / "sub" / "pic.png", (1, 1))
+        self.assertEqual(self.request("/api/raw?path=sub/pic.png", headers=again)[0], 200)
+        self.assertEqual(self.request("/api/raw?path=sub/pic.png", headers={"If-None-Match": headers["ETag"]})[0], 401)
+
+    def test_the_tree_needs_the_token_and_answers_304_until_something_changes(self):
+        self.assertEqual(self.request("/api/tree")[0], 401)
+        status, headers, body = self.request("/api/tree", headers=self.cookie())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["texts"]["doc.md"], "# Hello\n\n- [x] done\n")
+        etag = headers["ETag"]
+        for given in (etag, "W/" + etag):  # Cloudflare makes it weak when it compresses
+            status, _, body = self.request("/api/tree", headers={**self.cookie(), "If-None-Match": given})
+            self.assertEqual((status, body), (304, b""))
+        (NOTES / "sub" / "more.md").write_text("more")
+        try:
+            status, headers, body = self.request("/api/tree", headers={**self.cookie(), "If-None-Match": etag})
+            self.assertEqual((status, json.loads(body)["texts"]["sub/more.md"]), (200, "more"))
+            self.assertNotEqual(headers["ETag"], etag)
+        finally:
+            (NOTES / "sub" / "more.md").unlink()
+
     def test_traversal_over_http_is_refused(self):
         for path in ("../../etc/passwd", "..%2F..%2Fetc%2Fpasswd", ".claude/settings.json", "escape"):
             with self.subTest(path=path):
@@ -564,6 +665,8 @@ class FakeService(http.server.BaseHTTPRequestHandler):
             return self._send({"sent": True, "allowed": True, "directory": body.get("expect"), "session": "s-1"})
         if self.path.startswith("/v1/workers/") and self.path.endswith("/tell"):
             return self._send({"sent": True, "id": self.path.split("/")[3], "status": "running"})
+        if self.path.startswith("/v1/workers/") and self.path.endswith("/dismiss"):
+            return self._send({"dismissed": True, "id": self.path.split("/")[3], "status": "closed"})
         if self.path == "/v1/agents/prompt":
             return self._send({"sent": True, "directory": body.get("directory"), "session": "s-2"})
         if self.path in ("/v1/audio/stop", "/v1/config"):
@@ -1106,6 +1209,23 @@ class Workers(_Relay):
         self.assertEqual(FakeService.seen, [("/v1/workers/1226-1500-abcd/tell", {"text": "secret words"})])
         self.assertTrue(any("1226-1500-abcd" in m and "14 characters" in m for m in logs.output), logs.output)
         self.assertFalse(any("secret" in m for m in logs.output), "the text isn't logged")
+
+    def test_a_phone_dismisses_a_finished_notes_worker_only(self):
+        FakeService.seen.clear()
+        url = lambda wid: f"/api/voice/workers/{wid}/dismiss"
+        self.assertEqual(self.call(url("1226-1500-abcd"), headers={"X-Notes-Viewer": "1"}, body={})[0], 401)
+        self.assertEqual(self.call(url("1226-1500-abcd"), headers={"Cookie": f"nv_auth={self.token}"}, body={})[0], 403)
+        for wid, body, code in (("1226-1300-cafe", {}, 404), ("fix-x", {}, 404), ("1226-1500-abcd", {"a": 1}, 400)):
+            with self.subTest(wid=wid):
+                self.assertEqual(self.call(url(wid), headers=self.ok_headers(), body=body)[0], code)
+        with mock.patch.object(voice_control, "prompt_info", return_value=(200, {"allowed": False, "reason": "Phone is muted"})):
+            self.assertEqual(self.call(url("1226-1500-abcd"), headers=self.ok_headers(), body={})[0], 409)
+        with mock.patch.object(voice_control, "_worker", return_value=(200, {"status": "running"})):
+            self.assertEqual(self.call(url("1226-1500-abcd"), headers=self.ok_headers(), body={})[0], 409)
+        self.assertFalse(any(p.endswith("/dismiss") for p, _ in FakeService.seen))
+        status, body = self.call(url("1226-1500-abcd"), headers=self.ok_headers(), body={})
+        self.assertEqual((status, json.loads(body)), (200, {"dismissed": True}))
+        self.assertEqual([p for p, _ in FakeService.seen if p.endswith("/dismiss")], ["/v1/workers/1226-1500-abcd/dismiss"])
 
     def test_a_follow_up_only_to_an_open_notes_worker_and_only_while_the_phone_may_type(self):
         FakeService.seen.clear()

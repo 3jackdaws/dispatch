@@ -324,7 +324,8 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
   isn't running has a small X at its card's top right (faint until hovered) that dismisses it (`POST
   /v1/workers/<id>/dismiss`, 409 for a running one): the `workers` event goes out at once, so it leaves both the Agent
   tab and the HUD, and if its transcript is open the conversation comes back. The HUD takes no clicks, so it only shows
-  the cards (no X).
+  the cards (no X). On a phone a swipe sideways does the same, or the X, after 5 s in which it can be undone; there a
+  finished sub-agent can be hidden the same way, on that phone only (it is Claude Code's own: nothing is closed).
 - **Reports in the conversation**: a worker's report, a prompt in the agent's session, isn't drawn as a speech bubble
   but as a compact card, collapsed to one line: the `worker` tag, the title, the status (`done`, `failed` or
   `follow-up`) and the start of the result. Clicking it shows the whole report; on the Agent page, clicking the title
@@ -343,18 +344,42 @@ Dispatch.
 - **Menu**: the button left of the title slides a menu over from the left with **Files**, **Agent**, **Voice** and
   **Schedule**. A tap outside it, a swipe to the left or Escape closes it. The app opens on the section used last
   (Agent the first time).
+- **Layout**: on a touch screen under 1000 px wide (phones, folding phones, small tablets) the message box and the tabs are
+  frosted glass that floats over the page; notes and the conversation stay on solid or nearly solid ground. From 640 px
+  there are two columns: the folder beside the note (about a third for the folder, the rest for the note), and the sub-agents
+  beside the conversation, meeting in the middle, where a folding phone has its crease. With little height (a closed folding phone) the tabs fold into one button beside the
+  message box while you read. Opening, closing or turning the phone keeps the page, the place in it and a half-typed
+  message. **Voice** has a **Look on this device** card: the colour behind the page (on unless switched off; the default is
+  `WASH` in `static/glass.js`) and solid bars. Increase contrast makes the bars solid by itself; Safari doesn't tell a page
+  about Reduce transparency, so that one is the switch.
+- **Fast switching**: the page keeps what it has read in memory: folders, notes and the agent's conversation are drawn at
+  once from there, then asked for again and redrawn only if they changed. When it is idle it preloads the whole notes
+  folder (`GET /api/tree`: the listings, and the text of markdown and text notes up to 128 KB each, 2 MB in all) and the
+  conversation, and again when the app is come back to; images, PDFs, HTML notes and larger files load when opened. Back
+  (the browser's or the app's), the folder trail and the tabs return to where you were on the page. When the network fails
+  a saved copy stays on screen; a deleted file or a refused device is said.
+- **Animations**: another section fades in (120 ms); a folder or a note slides in from the right and back out again
+  (250 ms), and where the note is beside its list only the note fades. The title, the tabs, the sidebar and the message box
+  stay still. Only opening a page moves, never an update of it. None with Reduce motion, while a phone is opened, closed or
+  turned, after iOS's own swipe back, or in a browser without View Transitions; a tap ends one. The durations are at the top
+  of `static/moves.css`.
+- **Pictures**: a tap on a picture in a note (or on a picture file's page) shows it full screen: pinch or double-tap to zoom,
+  drag to move a zoomed one, swipe sideways for the note's next picture. It closes with its X, a swipe down, a tap on the
+  dark ground, Escape or Back, and the note is where it was. On the Mac the wheel, a trackpad's pinch and `+` `-` `0` zoom, and
+  the arrow keys go from one to the next. A picture that is a link stays a link. Pictures leave their room in the note
+  before they have loaded (PNG, JPEG, GIF, WebP), and one that fails to load is asked for again twice.
 - **Files**: the notes folder, newest first. A markdown note is listed by its title (its front matter's `title:`, else
   its first `#` heading) with its file name under it, and its page has the title in the top bar and the file's path
   above the note; a note without a title shows its file name.
 - **Agent**, on the phone: the notes agent's current session only, the one Dispatch
   has it in now (`GET /api/agent`), with a pill in the top bar (`no session yet`, `working…` or `waiting`). There is no
   list of past sessions and no way to open one: the server has no route for it. When the agent moves to a new session,
-  the page follows it. Under the conversation, docked above the text box, is the **Sub-agents** panel: its head says how
-  many run (`2 running`, `none running`), and a tap opens the cards: the session's sub-agents, then the
+  the page follows it. A button in the top bar says how many **sub-agents** run (`2 running`), and a tap opens the cards
+  (with room for two columns they are always there, on the left): the session's sub-agents, then the
   `dispatch work` workers reporting to the notes agent (dashed border, `worker` tag), each with a dot for its state,
   its title, age and what it is doing; finished ones are faded. A sub-agent's card opens its report in place; a
   worker's opens its transcript in place of the conversation (`#/agent/worker/<id>`, live), headed `Worker: <title> ·
-  <status>`, with `← Conversation` to go back. Old links (`#/agent/<session>`, `#/agent/list`, `#/house`, `#/workers`)
+  <status>`, with a back button. Old links (`#/agent/<session>`, `#/agent/list`, `#/house`, `#/workers`)
   go to the agent page.
 - **Text box**: under the agent's conversation, next to the mic button. Enter (or Send) sends what you typed to the
   notes agent's current session as if it were said on the phone endpoint: Dispatch sends it from Phone (the hook context says so), checks the
@@ -363,7 +388,11 @@ Dispatch.
   agent. At most 2000 characters. While a worker's transcript is open the box is labelled "To the worker:" and sends a
   follow-up to it instead (no mic there); a worker whose session has ended (closed, failed) takes none.
 - **Schedule**: the timers, alarms and scheduled requests, counting down, each with a cancel button (asks first).
-- **Voice**: the service (start, stop, restart) and each endpoint's mute and devices.
+- **Voice**: the service (start, stop, restart) and each endpoint's mute and devices. Where there is room for two columns (an
+  open phone), a short status stands on the left: what is wrong first, with its reason, then the service, the watchdog, the
+  notes site, Home Assistant and the speech models, and the service's memory (a warning over 20 GB) and CPU (as in Activity
+  Monitor: 100% is one core) and how busy the Mac's GPU is. It is read every 5 s, only while it is on screen; the checks
+  every 30 s.
 - The **microphone button** says what it needs: a tap to allow the microphone, how to allow it when it is blocked, or that the
   speech models are still loading (only when the service says so).
 

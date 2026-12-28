@@ -67,7 +67,7 @@
   // Statuses: running (in a turn), idle (done, its session up for follow-ups), failed, cancelled, closed (and done, from
   // before workers had sessions).
   const WORKER_OK = ['idle', 'closed', 'done'];
-  // a worker that is no longer working can be dismissed (the X on its card on the HUD's page; not from a phone)
+  // a worker that is no longer working can be dismissed (the X on its card on the HUD's page; on a phone a swipe too)
   const WORKER_DISMISSABLE = ['idle', 'done', 'failed', 'cancelled', 'closed'];
   function workerFacts(w, now = Date.now()) {
     const running = w.status === 'running';
@@ -154,6 +154,7 @@
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     alarm: '<circle cx="12" cy="13" r="7"/><path d="M12 10v3l2 1M5 4 3 6M19 4l2 2"/>',
     bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+    more: '<circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/>',
   };
   const TOOL_ICON = { Bash: 'bash', Read: 'read', Grep: 'search', Glob: 'search', ToolSearch: 'search', Edit: 'edit',
     Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Agent: 'agent', Task: 'agent', WebFetch: 'web', WebSearch: 'web' };
@@ -228,9 +229,10 @@
   }
 
   // A worker's report to the agent: one line until tapped, then all of it; its title opens the worker's transcript
-  // (workerLink(id) gives the link, or nothing where it can't open)
-  function reportNode(t, when, workerLink) {
+  // (workerLink(id) gives the link, or nothing where it can't open); it stays open as the conversation is redrawn
+  function reportNode(t, when, workerLink, opened) {
     const r = t.report;
+    const key = `report|${r.id}|${t.time}`;
     const name = r.title || r.id;
     const href = workerLink && workerLink(r.id);
     const title = href
@@ -238,7 +240,7 @@
       : h('span', { class: 'name' }, name);
     const failed = r.status === 'failed';
     return h('div', { class: 'turn report' },
-      h('details', { class: `report-card${failed ? ' failed' : ''}` },
+      h('details', { class: `report-card${failed ? ' failed' : ''}`, open: opened.has(key), ontoggle: toggles(key, opened) },
         h('summary', null,
           h('span', { class: 'tile wk' }, icon('worker')),
           h('span', { class: 'rmain' },
@@ -255,7 +257,7 @@
   function turnNode(t, opts) {
     const opened = opts.opened || new Set();
     const clock = t.time ? opts.clock(t.time) : '';
-    if (t.role === 'user' && t.report) return reportNode(t, clock ? h('div', { class: 'stamp' }, clock) : null, opts.workerLink);
+    if (t.role === 'user' && t.report) return reportNode(t, clock ? h('div', { class: 'stamp' }, clock) : null, opts.workerLink, opened);
     if (t.role === 'user') {
       const src = [t.endpoint, clock].filter(Boolean).join(' · ');
       return h('div', { class: 'turn user' }, h('div', { class: 'bubble' }, t.text),
@@ -295,7 +297,51 @@
     extra || null);
   }
 
+  // ---- messages sent that the transcript doesn't have yet: each shows greyed under the conversation until its turn is there.
+  // Which turn that is goes by when it was written, not by how many there were: Dispatch starts a new session (/clear)
+  // before a message when the agent was left alone for long, and that one's turns are counted from nothing.
+  const LOST_MS = 120_000; // the agent idle this long and still no turn: it never came
+  const plain = (s) => ` ${String(s || '').split(/\s+/).filter(Boolean).join(' ')} `;
+  const when = (t) => (typeof t.time === 'number' ? t.time * 1000 : t.time ? Date.parse(t.time) : NaN);
+  const usersOf = (data) => ((data && data.turns) || []).filter((t) => t.role === 'user');
+
+  // One sent now, data being the conversation as last seen ({session, turns}, or null)
+  function sentNow(text, data, now) {
+    const users = usersOf(data), times = users.map(when).filter((t) => t > 0);
+    return { text, at: now, idle: 0, session: (data && data.session) || null, after: users.length, since: times.length ? Math.max(...times) : 0 };
+  }
+
+  // Those of waiting (oldest first) that data still doesn't have. A turn stands for as many of them as its text has: used
+  // (a Map the caller keeps with waiting) has what is left of the turns that were matched, so the same text sent twice waits for two
+  function stillWaiting(waiting, used, data, now) {
+    const users = usersOf(data), here = new Set();
+    for (const whole of [true, false]) { // the very same text first; then one among others (sent together, or with a tag)
+      for (const p of waiting) {
+        if (here.has(p)) continue;
+        const text = plain(p.text);
+        users.some((t, i) => {
+          const at = when(t);
+          if (at > 0 ? at <= p.since : p.session === data.session && i < p.after) return false; // it was there before
+          const key = `${data.session}|${at > 0 ? at : i}|${t.text}`;
+          const left = used.has(key) ? used.get(key) : plain(t.text);
+          if (whole ? left !== text : !left.includes(text)) return false;
+          used.set(key, left.replace(text, () => ' '));
+          here.add(p);
+          return true;
+        });
+      }
+    }
+    const rest = waiting.filter((p) => {
+      if (here.has(p)) return false;
+      if (data.busy) p.idle = 0; else p.idle = p.idle || now; // a busy agent takes it up when it can, however long that is
+      return data.busy || now - p.idle < LOST_MS;
+    });
+    if (!rest.length) used.clear();
+    return rest;
+  }
+
   Object.assign(exports, {
+    sentNow, stillWaiting,
     h, sameDir, elapsed, clip, subagentFacts, workerFacts, entries, runningCount, grouped, workerReport,
     toolCall, toolRun, stepLine, reportNode, turnNode, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
   });

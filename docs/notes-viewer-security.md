@@ -11,6 +11,15 @@
 - **Voice controls are an allowlist**: `service/start|stop|restart`, and `endpoints/<id>` with only `enabled`, `input`
   and `output` (the id must be a slug). The voice service's own paths are never passed through. The GETs are
   `/api/voice/status` and `/api/voice/events` (transcript events only).
+- **The whole folder**: `GET /api/tree` (token-gated) returns every folder's listing and the text of the markdown and text
+  notes in it, by the rules under Paths: each folder goes through the same `resolve` and `list_dir` as a single listing, so
+  hidden files and links out of the folder are left out. Limits: 128 KB a file, 2 MB of text, 500 folders. The page keeps it
+  in memory only and drops it on a 401. The service worker keeps the last answer for use offline, as it does those of
+  `/api/list` and `/api/raw`; it never keeps `/api/voice/` or `/api/desk/` answers.
+- **The Voice tab's status**: `GET /api/voice/summary` (`summary.py`, token-gated, read-only) has a row a subject: a fixed name,
+  ok, warn or down, and a few words from a fixed list, or a count. The checks' own text (`/v1/status`: paths, addresses, log
+  lines) is matched against and never passed on; the full page stays the Mac's own. The numbers are the service's memory and
+  CPU and the GPU's use.
 - **The schedule**: `GET /api/voice/schedule` lists the active entries with only what the page shows (no finished
   entries or their results). `POST /api/voice/schedule/cancel` with `{"id": ...}` cancels one entry; it is a control
   like the others (token and `X-Notes-Viewer: 1`), takes only an id (hex, so no label, `all` or path), and is logged.
@@ -42,8 +51,10 @@
   characters, body at most 16 KB) is a control like the typed prompt (token and `X-Notes-Viewer: 1`): it is passed on
   only while that worker's session is up (`running` or `idle`) and only while the text box itself may send
   (`GET /api/voice/prompt` says allowed), so a phone that can't type to the notes agent can't reach its workers either.
-  Each follow-up is logged with the client address, the worker id, its length and the status, not the text. Dismissing
-  or cancelling a worker is not offered here.
+  Each follow-up is logged with the client address, the worker id, its length and the status, not the text.
+  `POST /api/voice/workers/<id>/dismiss` with `{}` takes a finished worker off the lists and closes its session (a swipe
+  or the X on its card), under the same conditions, and is a 409 for a running one. Cancelling a worker is not offered
+  here.
 - **The phone endpoint** uses three more routes, all token-checked and relayed by `notes_viewer/voice_control.py`,
   which checks the endpoint id and the session id before any call: `GET /api/voice/web/<id>/events` (the session's
   stream), `POST /api/voice/web/<id>/audio?session=` (raw PCM, at most 16 KB, with the same header rule as the other

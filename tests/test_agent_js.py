@@ -116,5 +116,60 @@ class AgentView(unittest.TestCase):
         phone = css[css.index("@media (max-width: 599px) {\n  .fold-mini"):]
         self.assertIn(".fold-mini .short { display: inline;", phone)  # shown small on a phone, not hidden
 
+SENT = r"""
+const { sentNow, stillWaiting } = require(process.argv[1])
+const T = Date.parse('2026-12-27T23:24:00Z'), user = (text, s) => ({ role: 'user', text, time: new Date(T + s * 1000).toISOString() })
+const conv = (session, turns, busy = false) => ({ session, turns, busy })
+const long = conv('old', Array.from({ length: 40 }, (_, i) => user('question ' + i, i - 900)))
+const run = (sent, from, ...then) => { let w = sent.map(t => sentNow(t, from, T)); const used = new Map(); return then.map(([data, s]) => (w = stillWaiting(w, used, data, T + s * 1000)).map(p => p.text)) }
+const out = {
+  cleared: run(['hi there'], long, [long, 1], [conv('new', [user('hi there', 2)]), 3]),
+  normal: run(['hi there'], long, [conv('old', [...long.turns, user('hi  there', 2)]), 3]),
+  saidBefore: run(['question 3'], long, [long, 3], [conv('old', [...long.turns, user('question 3', 4)]), 5]),
+  busy: run(['later'], long, [{ ...long, busy: true }, 900], [long, 901], [long, 1000], [long, 1022]),
+  twice: run(['go', 'go'], long, [conv('new', [user('go', 2)]), 3], [conv('new', [user('go', 2)]), 4], [conv('new', [user('go', 2), user('go', 5)]), 6]),
+  together: run(['go', 'go', 'stop'], long, [conv('old', [...long.turns, user('go\n\ngo\n\nstop', 2)]), 3]),
+  part: run(['ok'], long, [conv('old', [...long.turns, user('look at it', 2)]), 3]),
+  untimed: run(['more'], conv('w', [{ role: 'user', text: 'more' }]), [conv('w', [{ role: 'user', text: 'more' }]), 1], [conv('w', [{ role: 'user', text: 'more' }, { role: 'user', text: 'more' }]), 2]),
+  nothingSeen: run(['hi'], null, [conv('new', [user('hi', 1)]), 2])
+}
+console.log(JSON.stringify(out))
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class SentMessages(unittest.TestCase):
+    """A message sent stays greyed under the conversation until its turn is in the transcript, and no longer."""
+
+    @classmethod
+    def setUpClass(cls):
+        done = subprocess.run([NODE, "-e", SENT, AGENT], capture_output=True, text=True, timeout=30)
+        if done.returncode:
+            raise AssertionError(done.stderr)
+        cls.out = json.loads(done.stdout)
+
+    def test_the_first_message_after_a_clear_is_found_in_the_new_session(self):
+        # its turns are counted from nothing: skipping as many as the old session had left a ghost over the text box
+        self.assertEqual(self.out["cleared"], [["hi there"], []])
+
+    def test_a_normal_one_and_the_same_words_said_earlier(self):
+        self.assertEqual(self.out["normal"], [[]])
+        self.assertEqual(self.out["saidBefore"], [["question 3"], []])
+        self.assertEqual(self.out["nothingSeen"], [[]])
+
+    def test_while_the_agent_is_busy_it_waits_as_long_as_it_takes(self):
+        self.assertEqual(self.out["busy"], [["later"], ["later"], ["later"], []])  # idle for two minutes and still not there: lost
+
+    def test_the_same_text_twice_is_two_messages(self):
+        self.assertEqual(self.out["twice"], [["go"], ["go"], []])
+        self.assertEqual(self.out["together"], [[]])  # taken up as one prompt
+
+    def test_a_word_in_another_message_is_not_it(self):
+        self.assertEqual(self.out["part"], [["ok"]])
+
+    def test_turns_without_a_time_are_told_apart_by_their_number(self):
+        self.assertEqual(self.out["untimed"], [["more"], []])
+
+
 if __name__ == "__main__":
     unittest.main()
