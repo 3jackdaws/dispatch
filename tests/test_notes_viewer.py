@@ -3,6 +3,7 @@
 Run: .venv/bin/python -m unittest discover -s tests -v
 """
 import http.server
+import io
 import json
 import logging
 import os
@@ -602,6 +603,19 @@ class Http(unittest.TestCase):
         status, headers, _ = self.request("/manifest.webmanifest", headers=self.cookie())
         self.assertEqual(status, 200)
         self.assertIn(f"token={self.token}", json.loads(self.request("/manifest.webmanifest", headers=self.cookie())[2])["start_url"])
+
+
+class ClientsThatLeave(unittest.TestCase):
+    def test_only_a_real_error_is_printed(self):
+        server_ = server.build("127.0.0.1", 0, "t")
+        self.addCleanup(server_.server_close)
+        for error, printed in ((BrokenPipeError(), False), (ConnectionResetError(), False), (ValueError("a bug"), True)):
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                try:
+                    raise error
+                except Exception:  # noqa: BLE001
+                    server_.handle_error(None, ("127.0.0.1", 1))
+            self.assertEqual("Traceback" in err.getvalue(), printed, error)
 
 
 class FakeService(http.server.BaseHTTPRequestHandler):

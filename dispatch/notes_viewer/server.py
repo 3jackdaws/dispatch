@@ -70,6 +70,7 @@ import mimetypes
 import os
 import re
 import ssl
+import sys
 import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -800,6 +801,10 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     tls = False
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):  # the browser went away in the middle: nothing is wrong
+            super().handle_error(request, client_address)
 
 
 def build(host: str, port: int, token: str, cert=None, key=None) -> Server:
