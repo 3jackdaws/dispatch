@@ -89,13 +89,17 @@ def heard(g):
 def _shown(r):
     """A record as the page shows it: its check with the alignment of the two texts (check.align), each sentence's score
     (check.sentences), and the agreement worked out again from that alignment, so records stored before a change to how
-    it's scored show the current score."""
+    it's scored show the current score. When the check has Parakeet's words, each column of the alignment ends with
+    its words' [canary confidence, parakeet confidence, volume] (check.signals); a record without them has 4 columns."""
     c = r.get("check")
     if not isinstance(c, dict) or "text" not in c:
         return r
     text, parakeet = r.get("text"), c["text"]
-    return {**r, "check": {**c, "agreement": round(compare.agreement(text, parakeet), 3),
-                           "alignment": compare.align(text, parakeet),
+    cols = compare.align(text, parakeet)
+    sig = compare.signals(text, parakeet, c.get("words"))
+    if sig is not None:
+        cols = [(*col, s) for col, s in zip(cols, sig)]
+    return {**r, "check": {**c, "agreement": round(compare.agreement(text, parakeet), 3), "alignment": cols,
                            "sentences": compare.sentences(text, parakeet)}}
 
 

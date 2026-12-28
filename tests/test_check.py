@@ -13,6 +13,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dispatch import check, transcripts  # noqa: E402
+from dispatch.voice import parakeet  # noqa: E402
 from dispatch.voice.parakeet import Checker  # noqa: E402
 from test_wake_window import Speech, hear, make_vi  # noqa: E402
 
@@ -21,14 +22,15 @@ class FakeParakeet:
     """A model that answers with a fixed text, after the gate opens (if there is one)."""
     model_name = "fake-parakeet"
 
-    def __init__(self, text, gate=None):
-        self.text, self.gate, self.calls = text, gate, []
+    def __init__(self, text, gate=None, words=None):
+        self.text, self.gate, self.words, self.calls = text, gate, words, []
 
     def transcribe(self, clip):
         self.calls.append(len(clip))
         if self.gate is not None:
             self.gate.wait(5)
-        return {"text": self.text, "mean_confidence": 0.9, "min_confidence": 0.4, "ms": 7.0}
+        return {"text": self.text, "mean_confidence": 0.9, "min_confidence": 0.4, "ms": 7.0,
+                **({"words": self.words} if self.words is not None else {})}
 
 
 class Agreement(unittest.TestCase):
@@ -289,6 +291,92 @@ class StoredCheck(unittest.TestCase):
         g = self.h.query(grouped=True)["transcripts"][0]
         self.assertIsNone(g["agreement"])
         self.assertEqual(g["silent"], 0)
+
+
+class Token:
+    """One of parakeet-mlx's AlignedTokens: its text (a leading space starts a word), times in seconds, confidence."""
+
+    def __init__(self, text, start, duration, confidence=1.0):
+        self.text, self.start, self.duration, self.confidence = text, start, duration, confidence
+        self.end = start + duration
+
+
+class WordSignals(unittest.TestCase):
+    """Each word's confidence and loudness: Parakeet's words from its tokens (parakeet.words), their levels from the
+    clip (parakeet.levels), kept on the check, and laid on the alignment's columns for the page (check.signals)."""
+
+    def test_tokens_become_words_with_their_span_and_the_geometric_mean_of_their_confidences(self):
+        ws = parakeet.words([Token(" t", 0.1, 0.1, 0.9), Token("urn", 0.2, 0.2, 0.4), Token(" on", 0.5, 0.2, 1.0),
+                             Token(".", 0.7, 0.1, 0.8)])
+        self.assertEqual([(w["w"], w["s"], w["e"]) for w in ws], [("turn", 0.1, 0.4), ("on.", 0.5, 0.8)])
+        self.assertAlmostEqual(ws[0]["c"], 0.6, places=3)  # sqrt(0.9 * 0.4)
+        self.assertAlmostEqual(ws[1]["c"], 0.894, places=3)
+
+    def test_volume_is_against_the_phrase_loudest_word_over_a_fixed_range_in_db(self):
+        import numpy as np
+        rate = parakeet.SAMPLE_RATE
+        tone = np.sin(np.arange(rate // 2) * 2 * np.pi * 220 / rate).astype(np.float32)
+        audio = np.concatenate([0.5 * tone, 0.05 * tone, 0.0005 * tone])  # 0, 20 and 60 dB down
+        ws = parakeet.levels(audio, [{"w": "a", "s": 0.0, "e": 0.5}, {"w": "b", "s": 0.5, "e": 1.0},
+                                     {"w": "c", "s": 1.0, "e": 1.5}])
+        self.assertEqual([w["v"] for w in ws], [1.0, round(1 - 20 / parakeet.LEVEL_RANGE_DB, 3), 0.0])
+        self.assertAlmostEqual(ws[0]["db"] - ws[1]["db"], 20.0, places=0)
+
+    def test_a_word_is_measured_by_its_loud_part_not_the_pause_after_it(self):
+        import numpy as np
+        rate = parakeet.SAMPLE_RATE
+        tone = 0.5 * np.sin(np.arange(rate // 2) * 2 * np.pi * 220 / rate).astype(np.float32)
+        audio = np.concatenate([tone, tone[: rate // 4], np.zeros(rate // 4, np.float32)])
+        ws = parakeet.levels(audio, [{"w": "a", "s": 0.0, "e": 0.5}, {"w": "b.", "s": 0.5, "e": 1.0}])
+        self.assertEqual(ws[1]["v"], 1.0)
+
+    def test_the_words_are_kept_on_the_check(self):
+        words = [{"w": "the", "s": 0.0, "e": 0.2, "c": 0.9, "db": -20.0, "v": 1.0}]
+        done, got = threading.Event(), []
+        checker = Checker(lambda: FakeParakeet("the", words=words))
+        checker.submit([0.0] * 10, "the", lambda c: (got.append(c), done.set()))
+        self.assertTrue(done.wait(5))
+        self.assertEqual(got[0]["words"], words)
+        self.assertNotIn("words", check.summary("the", "the"))  # a model that gives none: no words at all
+
+    def test_each_column_gets_canary_confidence_parakeet_confidence_and_volume(self):
+        words = [{"w": "turn", "c": 0.9, "v": 1.0}, {"w": "off", "c": 0.5, "v": 0.4},
+                 {"w": "the", "c": 0.8, "v": 0.9}, {"w": "light.", "c": 0.6, "v": 0.7}]
+        sig = check.signals("turn on the lights now", "turn off the light.", words)
+        cols = check.align("turn on the lights now", "turn off the light.")
+        self.assertEqual(len(sig), len(cols))
+        self.assertEqual(sig[0], [0.9, 0.9, 1.0])  # the same word: Parakeet's confidence
+        self.assertEqual(sig[1], [round(0.5 * cols[1][2], 3), 0.5, 0.4])  # on/off: part of it
+        self.assertEqual(sig[3], [round(0.6 * cols[3][2], 3), 0.6, 0.7])  # lights/light: a near-miss
+        self.assertEqual(sig[4], [0.0, None, None])  # Canary alone heard "now"
+
+    def test_a_word_parakeet_alone_heard_has_no_canary_confidence(self):
+        sig = check.signals("the lights", "the red lights", [{"w": "the", "c": 1, "v": 1}, {"w": "red", "c": 0.3, "v": 0.2},
+                                                             {"w": "lights", "c": 1, "v": 1}])
+        self.assertEqual(sig[1], [None, 0.3, 0.2])
+
+    def test_no_words_or_words_that_do_not_match_the_text_give_nothing(self):
+        self.assertIsNone(check.signals("a b", "a b", None))
+        self.assertIsNone(check.signals("a b", "a b", [{"w": "a", "c": 1, "v": 1}]))
+        self.assertIsNone(check.signals("a b", "a b", [{"w": "a", "c": 1, "v": 1}, {"w": "x", "c": 1, "v": 1}]))
+        sig = check.signals("a b", "a, b", [{"w": "a,", "c": 1, "v": 1}, {"w": ",", "c": 1, "v": 1},
+                                             {"w": "b", "c": 1, "v": 1}])  # punctuation alone isn't a word
+        self.assertEqual(len(sig), 2)
+
+    def test_the_page_gets_the_signals_as_a_fifth_column_and_old_records_keep_four(self):
+        with tempfile.TemporaryDirectory() as d:
+            h = transcripts.History(path=d, clock=lambda: 40 * 86400.0)
+            base = {"outcome": "dictated", "wake": "", "action": "type", "seconds": 1.0, "reason": "", "prompt": ""}
+            words = [{"w": "the", "c": 0.9, "v": 1.0}, {"w": "lights", "c": 0.7, "v": 0.5}]
+            h.add("office", "Office", {**base, "ts": 40 * 86400.0 - 2, "text": "the lights",
+                                       "check": check.summary("the lights", "the lights", words=words)})
+            h.add("office", "Office", {**base, "ts": 40 * 86400.0 - 1, "text": "the lights",
+                                       "check": check.summary("the lights", "the lights")})
+            new, old = sorted(h.query()["transcripts"], key=lambda r: r["ts"])
+            self.assertEqual([list(c) for c in new["check"]["alignment"]],
+                             [["the", "the", 1.0, "same", [0.9, 0.9, 1.0]],
+                              ["lights", "lights", 1.0, "same", [0.7, 0.7, 0.5]]])
+            self.assertEqual([len(c) for c in old["check"]["alignment"]], [4, 4])
 
 
 if __name__ == "__main__":

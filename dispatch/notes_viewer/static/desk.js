@@ -878,13 +878,16 @@
     // words they don't share highlighted, and Parakeet's confidence; without one, just the text
     // The two texts word by word, from the alignment (check.align): [canary line, parakeet line]. A word the models share
     // is plain; a near-miss is lightly marked, its tooltip the other model's word; a word only one of them wrote, or a pair
-    // that differs, is marked strongly.
-    function trLines(cols) {
+    // that differs, is marked strongly. Each word is dimmed the less sure or the quieter it was (trSignal). marks: false
+    // leaves the differences unmarked (a group's texts), only dimmed.
+    function trLines(cols, marks = true) {
       const side = who => cols.filter(c => c[who] != null).map(c => {
-        const w = c[who], st = c[3];
-        if (st === "same") return esc(w);
-        if (st === "near") return `<span class="near" title="${esc((who ? "Canary: " : "Parakeet: ") + (c[1 - who] || ""))}">${esc(w)}</span>`;
-        return `<mark>${esc(w)}</mark>`;
+        const w = c[who], st = marks ? c[3] : "same", q = trSignal(c[4], who);
+        const tip = [st === "near" ? (who ? "Canary: " : "Parakeet: ") + (c[1 - who] || "") : "", q ? q.title : ""].filter(Boolean).join(" · ");
+        const at = (tip ? ` title="${esc(tip)}"` : "") + (q ? q.style : "");
+        if (st === "same") return q ? `<span class="wq"${at}>${esc(w)}</span>` : esc(w);
+        if (st === "near") return `<span class="near${q ? " wq" : ""}"${at}>${esc(w)}</span>`;
+        return `<mark${q ? ` class="wq"` : ""}${at}>${esc(w)}</mark>`;
       }).join(" ");
       return [side(0), side(1)];
     }
@@ -905,13 +908,19 @@
       return `<div class="said two"><span class="who">Canary</span><span>${a || esc(text) || "<i>no words</i>"}</span>
         <span class="who">Parakeet</span><span class="pk">${b || "<i>nothing</i>"}${meta ? `<span class="meta">${esc(meta)}</span>` : ""}</span></div>`;
     }
-    // A group's texts: Canary-Qwen's joined, and Parakeet's joined from its parts' checks (when any part has one)
+    // A group's texts: Canary-Qwen's joined, and Parakeet's joined from its parts' checks (when any part has one), each
+    // part's words dimmed by their confidence and volume where its check has them (trLines)
     function trGroupSaid(g) {
       const checked = g.parts.filter(p => p.check && p.check.text !== undefined);
       if (!checked.length) return trSaid(g.text);
-      const pk = checked.map(p => p.check.text).filter(Boolean).join(" ");
-      return `<div class="said two"><span class="who">Canary</span><span>${esc(g.text) || "<i>no words</i>"}</span>
-        <span class="who">Parakeet</span><span class="pk">${esc(pk) || "<i>nothing</i>"}</span></div>`;
+      const part = (p, who) => {
+        const cols = (p.check && p.check.alignment) || [];
+        return cols.some(c => c[4]) ? trLines(cols, false)[who] : esc(who ? p.check.text : p.text);
+      };
+      const said = g.parts.filter(p => p.text).map(p => part(p, 0)).join(" ");
+      const pk = checked.filter(p => p.check.text).map(p => part(p, 1)).join(" ");
+      return `<div class="said two"><span class="who">Canary</span><span>${said || "<i>no words</i>"}</span>
+        <span class="who">Parakeet</span><span class="pk">${pk || "<i>nothing</i>"}</span></div>`;
     }
     function trRow(r) {
       const [label, tone] = TR_OUTCOMES[r.outcome] || [r.outcome, ""];
@@ -1112,11 +1121,25 @@
     if (c.warn) return `Running, with ${c.warn} ${c.warn === 1 ? "warning" : "warnings"}`;
     return "All systems running";
   }
+  // A transcript word's confidence and volume (check.signals: an alignment column's fifth item, [canary confidence,
+  // parakeet confidence, volume], who picks the confidence): its opacity from the worse of the two, floored so it stays
+  // readable, and both as percentages for its tooltip. null for a word without them (a record from before they were kept).
+  const TR_FLOOR = 0.35;
+  function trSignal(sig, who) {
+    if (!sig) return null;
+    const conf = sig[who], vol = sig[2], known = [conf, vol].filter(x => x != null);
+    if (!known.length) return null;
+    const worst = Math.min(...known);
+    const title = [conf == null ? "" : `confidence ${Math.round(conf * 100)}%`, vol == null ? "" : `volume ${Math.round(vol * 100)}%`]
+      .filter(Boolean).join(" · ");
+    return { title, style: worst < 1 ? ` style="--q:${(TR_FLOOR + (1 - TR_FLOOR) * worst).toFixed(2)}"` : "" };
+  }
 
   window.deskView = {
     SECTIONS,
     serviceOf,
     statusHeadline,
+    trSignal,
     // Shows section (one of SECTIONS) in app
     mount(section, app) {
       if (!root) page = build();

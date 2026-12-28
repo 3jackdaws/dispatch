@@ -139,6 +139,7 @@
 .desk #trList .said .pct.weak { color: var(--warn); font-weight: 600; }
 .desk #trList .said mark { background: color-mix(in srgb, var(--warn) 35%, transparent); color: inherit; border-radius: 3px; }
 .desk #trList .said .near { background: color-mix(in srgb, var(--teal) 14%, transparent); border-radius: 3px; }
+.desk #trList .said .wq { opacity: var(--q, 1); }  /* a word dimmed by its confidence or volume (desk.js trSignal) */
 .desk #trMore[hidden] { display: none; }
 
 /* Status: a summary (a tile for the worst state, what needs a look, when), then the checks by service, a well each,

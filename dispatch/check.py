@@ -160,16 +160,48 @@ def sentences(canary, parakeet):
     return result
 
 
-def summary(canary, parakeet_text, mean_confidence=None, min_confidence=None, ms=None, model=None):
+def signals(canary, parakeet, words):
+    """Each word's confidence and volume, for the alignment's columns (align(canary, parakeet)): one [canary confidence,
+    parakeet confidence, volume] per column, None where the column has no such word. words: Parakeet's words as the
+    check stores them ({w, c, v, ...}, parakeet.words and levels), in the order of its text.
+
+    Parakeet's confidence and volume are its word's own. Canary-Qwen gives neither (it's an LLM: no timestamps, and
+    its token scores would mean a slower generate on the voice path), so a Canary word's confidence is how sure Parakeet
+    was of the word it heard there, times how alike the two are: the word Parakeet heard too is Parakeet's confidence, a
+    near-miss part of it, and a word Parakeet heard differently or not at all is 0. Its volume is that of the Parakeet
+    word it's paired with (None when there isn't one). None when there are no words, or they don't line up with the
+    text (a record from before they were kept, or a text that isn't the words')."""
+    if not words:
+        return None
+    ws = [w for w in words if isinstance(w, dict) and "".join(normalise(w.get("w")))]
+    keys = [k for _, k in _words(parakeet)]
+    if len(ws) != len(keys) or any("".join(normalise(w["w"])) != k for w, k in zip(ws, keys)):
+        return None
+    out, j = [], 0
+    for a, b, sim, _ in align(canary, parakeet):
+        pc = vol = None
+        if b is not None:
+            pc, vol = ws[j].get("c"), ws[j].get("v")
+            j += 1
+        cc = None if a is None else 0.0 if pc is None else round(pc * sim, 3)
+        out.append([cc, pc, vol])
+    return out
+
+
+def summary(canary, parakeet_text, mean_confidence=None, min_confidence=None, ms=None, model=None, words=None):
     """The check stored on a transcript record: Parakeet's text, its token confidences (None if the model doesn't give
-    them), the agreement with Canary, whether Parakeet heard nothing, and how long it took."""
-    return {"text": str(parakeet_text or ""),
-            "agreement": round(agreement(canary, parakeet_text), 3),
-            "heard_nothing": not normalise(parakeet_text),
-            "mean_confidence": None if mean_confidence is None else round(float(mean_confidence), 3),
-            "min_confidence": None if min_confidence is None else round(float(min_confidence), 3),
-            "ms": None if ms is None else round(float(ms)),
-            "model": model}
+    them), the agreement with Canary, whether Parakeet heard nothing, how long it took, and when Parakeet gives them,
+    its words, each with its time span, confidence and loudness (parakeet.words and levels; see signals)."""
+    out = {"text": str(parakeet_text or ""),
+           "agreement": round(agreement(canary, parakeet_text), 3),
+           "heard_nothing": not normalise(parakeet_text),
+           "mean_confidence": None if mean_confidence is None else round(float(mean_confidence), 3),
+           "min_confidence": None if min_confidence is None else round(float(min_confidence), 3),
+           "ms": None if ms is None else round(float(ms)),
+           "model": model}
+    if words is not None:
+        out["words"] = list(words)
+    return out
 
 
 class Pending:
