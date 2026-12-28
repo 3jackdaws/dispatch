@@ -2013,6 +2013,12 @@
       : h('div', { class: 'column' }, service, endpoints);
   }
 
+  async function sendScreen(button) {
+    button.disabled = true;
+    try { await voiceControl('/api/voice/screen', glass.readings()); button.textContent = 'Sent'; } catch (e) { button.textContent = `Not sent: ${e.message}`; }
+    button.disabled = false;
+  }
+
   // how the touch layout looks, on this device (glass.js keeps it)
   function lookCard() {
     const row = (name, label, on) => h('label', { class: 'switch' }, label,
@@ -2022,7 +2028,7 @@
       row('wash', 'Colour behind the page', glass.look.wash), row('solid', 'Solid bars, no glass', glass.look.solid),
       h('details', { ontoggle: (ev) => { ev.target.lastChild.textContent = glass.numbers(); } },
         h('summary', null, 'Screen numbers'),
-        h('pre')));
+        h('button', { class: 'btn', type: 'button', onclick: (ev) => sendScreen(ev.target) }, 'Send to the Mac'), h('pre')));
   }
 
   let voiceWas = null; // the status as last read, to draw at once

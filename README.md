@@ -411,6 +411,14 @@ Open the URL once on the phone; a cookie keeps you signed in. To add it to the h
 
 Also: `make notes-status`, `notes-restart`, `notes-logs`, `notes-uninstall`.
 
+**Screen log**: the app installed on a phone's home screen records its screen at each transition (launch, opened, closed,
+turned, to the background and back, and the layout repairs of `static/glass.js`): sizes, insets and the layout's marks, a few
+samples while iOS settles. It is for finding what iOS does to the page on a phone that opens. `make screen-log` prints
+the last five launches as a timeline, with the taps on or near the bars: where, which button was drawn there, what the touch
+went to, and whether a click came of it (`make screen-log ARGS="--launches 20"`, or `ARGS=--raw` for JSON lines). Whether a
+phone is "open" or "closed" is guessed from the size; the numbers beside it are what the phone said. The file is
+`~/Library/Logs/dispatch-screen.jsonl` (at most 1 MB, and two older ones).
+
 **Security in short**: the token grants read access to the whole notes folder. Nothing can be changed except the voice
 controls (including cancelling a scheduled entry; nothing can be scheduled from the phone) and the text box, which
 reaches only the phone endpoint's notes agent, under the endpoint's permissions. HTML notes run in a sandbox and can't

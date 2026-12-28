@@ -413,6 +413,22 @@ class Http(unittest.TestCase):
     def test_health_needs_no_token(self):
         self.assertEqual(self.request("/healthz")[0], 200)
 
+    def test_screen_numbers_go_to_the_log_as_numbers_only(self):
+        def send(body, headers):
+            req = urllib.request.Request(self.base + "/api/voice/screen", json.dumps(body).encode(), headers)
+            try:
+                with urllib.request.urlopen(req) as res:
+                    return res.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        ok = {**self.cookie(), "X-Notes-Viewer": "1"}
+        with self.assertLogs("notes_viewer", "INFO") as logs:
+            self.assertEqual(send({"innerH": 669, "insetTop": 82, "scrollY": "x\ny", "other": 5}, ok), 200)
+        self.assertTrue(any('screen numbers: {"innerH": 669, "insetTop": 82}' in line for line in logs.output))
+        self.assertEqual(send({"other": 5}, ok), 400)
+        self.assertEqual(send({"innerH": 669}, self.cookie()), 403)
+        self.assertEqual(send({"innerH": 669}, {"X-Notes-Viewer": "1"}), 401)
+
     def test_everything_else_needs_the_token(self):
         for path in ("/", "/api/list?path=", "/api/raw?path=doc.md", "/api/agent"):
             with self.subTest(path=path):

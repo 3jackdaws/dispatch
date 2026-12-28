@@ -20,6 +20,15 @@
   ok, warn or down, and a few words from a fixed list, or a count. The checks' own text (`/v1/status`: paths, addresses, log
   lines) is matched against and never passed on; the full page stays the Mac's own. The numbers are the service's memory and
   CPU and the GPU's use.
+- **The screen log**: `POST /api/voice/screens` (`screen_log.py`), a control like the others (token and
+  `X-Notes-Viewer: 1`), takes an installed app's screen transitions: at most 20 entries and 32 KB a request, 40 requests a
+  minute. An entry has exactly an event, a state and marks from fixed lists, a random id for the launch, a count, times,
+  and numbers under fixed names (`NUMBERS`); the keyboard's coming and going has the kind of text box in
+  focus (`in-prompt`, `in-search`, `in-other`), never what is in it; the first finger after a change has only how far the page is from
+  where the screen has it (`offX`, `offY`), not where it was; a tap on or near the bars has its position and three fixed labels for what was
+  there (`KINDS`: back, tab, list ...), never a name or an address. Anything else refuses the whole request, so no note name, path, typed
+  text or token can be in it. It is written to `~/Library/Logs/dispatch-screen.jsonl` (rotated, 3 MB in all) and no route
+  reads it back.
 - **The schedule**: `GET /api/voice/schedule` lists the active entries with only what the page shows (no finished
   entries or their results). `POST /api/voice/schedule/cancel` with `{"id": ...}` cancels one entry; it is a control
   like the others (token and `X-Notes-Viewer: 1`), takes only an id (hex, so no label, `all` or path), and is logged.

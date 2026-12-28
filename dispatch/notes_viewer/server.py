@@ -41,6 +41,8 @@ Routes:
   /api/voice/web/<id>/events   the phone's page session: server-sent events, relayed from Dispatch (read-only)
   POST /api/voice/web/<id>/audio?session=<s>     the phone's microphone (raw 16 kHz PCM16, at most 16 KB a POST)
   POST /api/voice/web/<id>/control               the phone's talk button and listening: {session, action, tap?}
+  POST /api/voice/screen     {numbers}: the Voice page's Send to the Mac, a phone's screen numbers to the notes log
+  POST /api/voice/screens    {entries}: an installed app's screen transitions, to a log of their own (screen_log.py)
   POST /api/voice/shortcut   an iPhone Shortcut's recording (m4a, caf or wav, at most 2 minutes), said to the notes
                          agent on the iPhone endpoint; answers with the agent's reply as text (shortcut.py), or with
                          ?wait=0 as soon as it's sent. The token comes in the header Authorization: Bearer <token>,
@@ -74,7 +76,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import agent_view, auth, desk, files, passes, shortcut, summary, voice_control
+from . import agent_view, auth, desk, files, passes, screen_log, shortcut, summary, voice_control
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOG_PATH = os.path.expanduser("~/Library/Logs/dispatch-notes.log")
@@ -146,6 +148,7 @@ def setup_logging(path=LOG_PATH):
 
 def make_handler(token: str):
     limiter = shortcut.Limiter()
+    screens = screen_log.Log()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "notes-viewer"
@@ -677,7 +680,8 @@ def make_handler(token: str):
                 return self._json(400, {"error": "bad Content-Length"})
             tell = rest.startswith("workers/") and rest.endswith("/tell")  # a follow-up: as long as a typed prompt
             limit = WEB_AUDIO_LIMIT if rest.endswith("/audio") and web else \
-                PROMPT_BODY_LIMIT if rest in ("prompt", "desk-prompt") or tell else CONTROL_BODY_LIMIT
+                PROMPT_BODY_LIMIT if rest in ("prompt", "desk-prompt") or tell else \
+                screen_log.BODY_LIMIT if rest == "screens" else CONTROL_BODY_LIMIT
             if length > limit:
                 self.close_connection = True
                 return self._json(413, {"error": "too large"})
@@ -695,6 +699,21 @@ def make_handler(token: str):
             except ValueError:
                 return self._json(400, {"error": "expected JSON"}, headers=cookies)
 
+            if rest == "screen":  # what a phone says about its screen, one tap on the Voice page: numbers only, to the log
+                given = body if isinstance(body, dict) else {}
+                numbers = {k: given[k] for k in screen_log.NUMBERS if screen_log.is_number(given.get(k))}
+                if not numbers:
+                    return self._json(400, {"error": "no numbers"}, headers=cookies)
+                log.info("screen numbers: %s", json.dumps(numbers))
+                return self._json(200, {"ok": True}, headers=cookies)
+            if rest == "screens":  # its screen at each transition (static/screen-log.js), to the screen log
+                entries = screen_log.check(body)
+                if entries is None:
+                    return self._json(400, {"error": "not screen entries"}, headers=cookies)
+                if not screens.allowed():
+                    return self._json(429, {"error": "too many"}, headers=cookies)
+                screens.write(entries)
+                return self._json(200, {"ok": True}, headers=cookies)
             if rest.startswith("service/"):
                 action = rest[len("service/"):]
                 if action not in voice_control.ACTIONS:

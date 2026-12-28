@@ -17,6 +17,7 @@ const SHELL = [
   '/static/agent.js',
   '/static/desk.js',
   '/static/glass.js',
+  '/static/screen-log.js',
   '/static/dismiss.js',
   '/static/memory.js',
   '/static/moves.js',
