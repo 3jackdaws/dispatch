@@ -33,6 +33,7 @@ cp -cR "$ROOT/.venv/lib/python3.12/site-packages" "$STAGE/Contents/lib/python3.1
 #    notes viewer, which runs from the repo)
 rsync -a --exclude __pycache__ --exclude notes_viewer "$ROOT/dispatch" "$STAGE/Contents/Resources/dispatch/"
 cp "$ROOT/menubar.py" "$ROOT/app/entry.py" "$STAGE/Contents/Resources/dispatch/"
+printf '%s\n' "$ROOT" > "$STAGE/Contents/Resources/dispatch/checkout.txt"  # where this copy came from (dispatch/notes_site.py)
 "$PY" -m compileall -q "$STAGE/Contents/Resources/dispatch" >/dev/null || true
 
 # 4. the icon

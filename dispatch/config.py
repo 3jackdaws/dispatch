@@ -6,6 +6,7 @@ explicit choice, not a fallback. An endpoint is a microphone and a speaker with 
 import copy
 import json
 import os
+import shlex
 import shutil
 import threading
 
@@ -15,6 +16,7 @@ from .log import get as get_log
 log = get_log("config")
 
 PATH = os.environ.get("DISPATCH_CONFIG") or os.path.expanduser("~/.config/dispatch/config.json")
+SPEAK = os.path.expanduser("~/.local/bin/speak")  # the speech command, if it is installed: a wake phrase stops it
 SPEAKERPHONE = "EMEET OfficeCore M0 Plus"
 
 DEFAULTS = {
@@ -28,7 +30,7 @@ DEFAULTS = {
         "enabled": True, "wake": True,
         "wake_phrases": [{"phrase": "Input", "action": "type"}, {"phrase": "Computer", "action": "agent:~/notes"}],
         "submit_word": "submit", "auto_submit": "smart", "agent_window": 30, "submit_sound": "Blow",
-        "on_wake": "/Users/ian/.local/bin/speak --stop", "terminal": None,
+        "on_wake": f"{shlex.quote(SPEAK)} --stop" if os.access(SPEAK, os.X_OK) else "", "terminal": None,
         # home_mode: what a home wake phrase asks. "agent": the house agent (house.py), which falls back to "assist"
         # (Home Assistant's Assist) when it can't answer. "assist": Assist only.
         "home_mode": "agent",
@@ -42,7 +44,8 @@ DEFAULTS = {
     # height: the tallest it grows, in % of the screen, before the oldest messages go off the top.
     "hud": {"enabled": True, "height": 50},
     # The notes viewer. site: its public https address, which the phone opens (notes_site.py); empty: no phone setup.
-    "notes": {"site": ""},
+    # token_file: where its token is kept; empty: notes-viewer.token in the checkout.
+    "notes": {"site": "", "token_file": ""},
 }
 
 

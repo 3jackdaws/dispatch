@@ -4,8 +4,9 @@ import os
 import secrets
 from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parents[2]  # ~/ai/dispatch
-TOKEN_PATH = Path(os.environ.get("NOTES_VIEWER_TOKEN_FILE", PROJECT / "notes-viewer.token"))
+from .. import notes_site
+
+TOKEN_PATH = notes_site.token_file()
 COOKIE = "nv_auth"
 COOKIE_MAX_AGE = 10 * 365 * 24 * 3600  # long-lived, so an installed web app keeps working
 

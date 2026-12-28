@@ -1,14 +1,21 @@
-"""The notes site: the public address of the notes viewer (notes_viewer/), which the phone opens. It is a setting ("notes" in
-config.json), empty until it's set, and read here by the service, the status checks and the Shortcut builder. The site's
-token goes to that address, so only a plain https one counts. Stdlib only."""
+"""The notes site's two settings ("notes" in config.json), read here by everything that needs them. Stdlib only.
+
+site: the public address of the notes viewer (notes_viewer/), which the phone opens, empty until it's set. The site's token
+goes to that address, so only a plain https one counts.
+token_file: where the token is kept, for the notes viewer (which makes it), the service, the app, the Shortcut builder and
+the Makefile (python -m dispatch.notes_site prints the path). Each reads the setting when it starts.
+"""
 import json
+import os
 import re
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import config
 
 EXAMPLE = "https://notes.example.com"
 UNSET = f"the notes site's address isn't set: set it on the Status tab, under Phone setup, such as {EXAMPLE}"
+CODE = Path(__file__).resolve().parents[1]  # the checkout, or its copy in Dispatch.app
 HOST = re.compile(r"(?!-)[a-z0-9-]+(\.[a-z0-9-]+)*")
 
 
@@ -40,6 +47,22 @@ def site(settings=None):
     return clean_site(_notes(settings).get("site"))
 
 
+def checkout():
+    """The folder the repo is in. The code in Dispatch.app is a copy: app/build.sh writes where it came from beside it."""
+    try:
+        return Path((CODE / "checkout.txt").read_text(encoding="utf-8").rstrip("\n"))
+    except OSError:
+        return CODE
+
+
+def token_file(settings=None):
+    """The token's file: NOTES_VIEWER_TOKEN_FILE, else the token_file setting, else notes-viewer.token in the checkout. ~ is
+    the home folder, and a relative path starts at the checkout, whichever process asks."""
+    path = os.environ.get("NOTES_VIEWER_TOKEN_FILE") or _notes(settings).get("token_file")
+    path = path.strip() if isinstance(path, str) else ""
+    return checkout() / os.path.expanduser(path or "notes-viewer.token")
+
+
 def _notes(settings=None):
     if settings is None:
         try:
@@ -49,3 +72,7 @@ def _notes(settings=None):
             settings = {}
     notes = settings.get("notes") if isinstance(settings, dict) else None
     return notes if isinstance(notes, dict) else {}
+
+
+if __name__ == "__main__":
+    print(token_file())

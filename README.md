@@ -121,7 +121,7 @@ login.
 ### The app on the Mac
 
 Dispatch.app's window (opened from the menu bar) is the [notes viewer](#phone-app-notes-viewer), the same app as on
-the phone, at http://127.0.0.1:8890/ with its token (the window reads `notes-viewer.token`; http://127.0.0.1:8881/
+the phone, at http://127.0.0.1:8890/ with its token (the window reads the [token's file](#config); http://127.0.0.1:8881/
 sends this Mac's browser there too). A window 1000 px wide or more docks the menu as a sidebar and puts the Sub-agents
 panel beside the conversation. On the Mac itself it has more than on the phone: a picker of every agent on the Agent
 page, and an **On this Mac** part of the menu with the service's own tabs. These are only for a request from the Mac
@@ -313,7 +313,7 @@ Nothing waits on it: the command prints an id and exits. The worker's supervisor
 that started it, and the session stays up afterwards for follow-ups.
 
 ```sh
-dispatch work "Summarise the errors in the Dispatch log" -d ~/ai/dispatch -l logs -e Office -t "Summarise the log errors"
+dispatch work "Summarise the errors in the server log" -d ~/code/website -l logs -e Office -t "Summarise the log errors"
 dispatch work list                 # ids, status, label or title, when started, folder (--all: the dismissed too)
 dispatch work show logs            # status, the latest activity and reply, the screen and session (id, prefix or label)
 dispatch work tell logs "Which one is the oldest?"   # a follow-up; reported like the first answer
@@ -534,7 +534,7 @@ only while the service is stopped.
             "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,
             "speaker_wake_threshold": 0.60},
   "hud": {"enabled": true, "height": 50},
-  "notes": {"site": "https://notes.example.com"}
+  "notes": {"site": "https://notes.example.com", "token_file": ""}
 }
 ```
 
@@ -543,10 +543,14 @@ only while the service is stopped.
 - `home_mode`: `agent` (the house agent) or `assist` (Home Assistant's Assist at `DISPATCH_HOME_URL`, token in
   `~/.config/ha/token.txt`).
 - `terminal`: `com.apple.Terminal`, `com.googlecode.iterm2`, or null for the default.
-- `on_wake`: a command run on each wake phrase. The default stops speech.
+- `on_wake`: a command run on each wake phrase. The default is `~/.local/bin/speak --stop`, which stops speech, or nothing when `speak` isn't installed.
 - `notes`: `site` is the https address the phone opens the notes app at (a tunnel or proxy to port 8890), only the
   address, with nothing after it. Set it on the Status tab, under Phone setup. It is empty at first: then there is no
-  setup code for the Android app, no iPhone Shortcut and no check of the public site.
+  setup code for the Android app, no iPhone Shortcut and no check of the public site. `token_file` is where the notes
+  app's token is kept (`~` works): empty means `notes-viewer.token` in this folder. To move it, stop the service, change
+  the setting, move the file, then run `make app` and `make notes-restart`; without the old file the notes app makes a new
+  token, and the phone has to be set up again. The environment variable `NOTES_VIEWER_TOKEN_FILE` goes before the setting,
+  only for the process that has it.
 - `speaker_check`, `speaker_threshold`, `speaker_wake`, `speaker_wake_threshold`: see [Voices](#voices-speaker-recognition).
 
 ## Troubleshooting

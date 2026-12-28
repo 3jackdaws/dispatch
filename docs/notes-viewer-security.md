@@ -1,6 +1,6 @@
 # Notes viewer security
 
-- **Token**: `notes-viewer.token` (gitignored, created with mode 600 on first run; `NOTES_VIEWER_TOKEN_FILE` moves it).
+- **Token**: `notes-viewer.token` (gitignored, created with mode 600 on first run; the `notes` `token_file` setting moves it, see the README's Config).
   It is compared in constant time and accepted as `?token=` or as the cookie `nv_auth` (and, on the iPhone Shortcut's
   route only, as `Authorization: Bearer`, see below). Anyone with it can read the notes folder.
 - **Read-only, except the controls**: GET and HEAD only. The exceptions are POST on `/api/voice/...`, the voice

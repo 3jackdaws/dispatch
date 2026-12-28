@@ -38,8 +38,7 @@ def _sse_line(ev):
 ACTIONS_OK = ("type", "claude:", "agent:")
 TELL_MAX = 8000  # characters of a follow-up typed to a worker
 PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility"}
-# The notes viewer's token (notes_viewer/auth.py), named here: Dispatch.app's copy of the code has no notes_viewer
-NOTES_TOKEN = Path(os.environ.get("NOTES_VIEWER_TOKEN_FILE", os.path.expanduser("~/ai/dispatch/notes-viewer.token")))
+NOTES_TOKEN = notes_site.token_file()  # the notes viewer's token
 NOTES_LOCAL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the notes viewer on this Mac: the app's pages
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 

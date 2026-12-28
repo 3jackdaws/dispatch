@@ -42,11 +42,6 @@ class PhoneSetup(unittest.TestCase):
         r = self.get(client=("192.168.1.20", 50000))
         self.assertNotIn("s3cret", r.text)
 
-    def test_the_same_file_as_the_notes_viewer(self):
-        from dispatch.notes_viewer import auth
-        if "NOTES_VIEWER_TOKEN_FILE" not in os.environ and auth.PROJECT == Path(os.path.expanduser("~/ai/dispatch")):
-            self.assertEqual(Path(os.path.expanduser("~/ai/dispatch/notes-viewer.token")), auth.TOKEN_PATH)
-
     def test_no_site_no_link_and_the_token_isnt_read(self):
         for site, says in (("", "isn't set"), ("http://notes.example.com", "https://"), (7, "https://")):
             self.svc.config.update({"notes": {"site": site}})

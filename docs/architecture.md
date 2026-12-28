@@ -18,7 +18,7 @@ prompts name the app rather than `python`:
 - **Why two processes**: speech recognition held the GIL and froze the menu bar and HUD. The UI polls `/status`
   once a second from a worker thread, and counts the service as down only after 3 failed polls in a row.
 - **Windows**: a WKWebView window opened from the menu bar, on the notes viewer (`http://127.0.0.1:8890/?token=`, the token read
-  from `notes-viewer.token`; the log leaves it out), which shows the Mac's tabs to a request from the Mac itself. A second launch (from Finder, say) shows the
+  from its file, `dispatch/notes_site.py`; the log leaves it out), which shows the Mac's tabs to a request from the Mac itself. A second launch (from Finder, say) shows the
   running window instead (single-instance lock `~/Library/Caches/com.ian.dispatch/ui.lock`, then SIGUSR1). The app
   has no Dock icon (`LSUIElement`).
 - **Glass** (`dispatch/window_glass.py`): the page fills the window, under a transparent title bar with an empty toolbar,
@@ -281,6 +281,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/audio.py`, `devices.py` | the audio engine (watchdog, reopening, output, chimes); device list and IDs from CoreAudio |
 | `dispatch/endpoints.py` | endpoints: permissions, presets, and the check every action goes through |
 | `dispatch/config.py` | settings in `~/.config/dispatch/config.json` |
+| `dispatch/notes_site.py` | the notes viewer's public address and its token's file, for everything that needs them |
 | `dispatch/tts.py` | Kokoro generation and playback |
 | `dispatch/memory.py` | the limit on MLX's buffer cache, and the memory line in the log (see Memory) |
 | `dispatch/web.py` | the HTTP API and server-sent events |
@@ -306,5 +307,5 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `bin/dispatch` | the `dispatch` command: schedule, `work`, `heard`, `voices` and `hook` |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
-| `launchd/` | the four LaunchAgents (`make app`, `make notes-install` and `make watchdog-install` copy them to `~/Library/LaunchAgents`) |
+| `launchd/` | the four LaunchAgents (`make app`, `make notes-install` and `make watchdog-install` fill in the home folder and this one with `install.py`, into `~/Library/LaunchAgents`) |
 | `tests/` | the unit tests (`test_*.py`) and the by-hand scripts (see [development.md](development.md)) |
