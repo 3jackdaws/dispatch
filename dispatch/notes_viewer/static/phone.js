@@ -47,6 +47,10 @@
   let unheard = []; // reply pieces that came before there was an audio context to play them
   let nextAt = 0, playEnd = 0; // when the next piece of a reply starts, and when the last one ends (AudioContext time)
   let flashUntil = 0, flashTimer = null, stopTimer = null;
+  let allowed = ''; // the microphone, for this page: 'granted', 'prompt', 'denied', or '' where the browser doesn't say
+  let asks = null; // a press that asks for the microphone first: {tap: it was let go, and was a tap}
+  let models = null; // whether the speech models are loaded, as the service says; null: not known
+  let modelsTimer = null;
 
   const now = () => performance.now();
   // the microphone is wanted while a session is open and listening is on, or the button is held (or just was)
@@ -56,15 +60,22 @@
 
   function render() {
     let state = 'off';
-    let text = 'Hold to talk, or tap to keep listening';
+    const idle = 'Hold to talk, or tap to keep listening';
+    let text = idle;
     if (taken) {
       text = 'Another page has the phone. Tap to take it back.';
     } else if (!sid) {
       state = 'offline';
       text = es ? 'Connecting…' : 'Not connected. It reconnects while this page is in front.';
-    } else if (pipe.state === 'loading') {
+    } else if (pipe.state === 'loading' && models === false) {
       state = 'offline';
       text = 'Starting: the speech models are loading';
+    } else if (allowed === 'denied') {
+      state = 'offline';
+      text = HOW;
+    } else if (asks) {
+      state = 'offline';
+      text = 'Allow the microphone to talk';
     } else if (pressing || (!continuous && pipe.state === 'listening')) {
       state = 'holding';
       text = pressing ? 'Holding: release to send' : 'Sending…';
@@ -77,10 +88,45 @@
     } else if (pipe.state === 'off' && pipe.reason) {
       state = 'off';
       text = `Off: ${pipe.reason}`;
+    } else if (allowed === 'prompt') {
+      text = 'Tap to allow the microphone';
     }
     btn.dataset.state = state;
     btn.setAttribute('aria-pressed', String(continuous));
-    if (now() >= flashUntil) statusEl.textContent = text;
+    if (now() < flashUntil) return;
+    statusEl.textContent = text;
+    statusEl.classList.toggle('idle', text === idle); // glass.css leaves it out where there is little height
+  }
+
+  // Whether the browser lets this page use the microphone. Only asked about: the question itself comes with a press.
+  // iOS says 'prompt' again once the microphone is closed, though it was allowed and won't ask twice
+  const HOW = navigator.standalone !== undefined ? 'The microphone is blocked. Allow it in Settings, Safari, Microphone, then open the app again.'
+    : 'The microphone is blocked. Allow it in the browser\'s settings for this site.';
+  let granted = false; // it was given to this page
+  function permission(state) {
+    allowed = state === 'granted' || (granted && state !== 'denied') ? 'granted' : state;
+    render();
+  }
+  async function watchPermission() {
+    try {
+      const p = await navigator.permissions.query({ name: 'microphone' });
+      permission(p.state);
+      p.onchange = () => permission(p.state);
+    } catch (_) { /* it doesn't say */ }
+  }
+
+  // 'loading' is also what Dispatch has for an endpoint before anything happened on it: the service's status says
+  // whether the models really are
+  async function askModels() {
+    clearTimeout(modelsTimer);
+    if (!sid || pipe.state !== 'loading' || models) return;
+    try {
+      const res = await fetch('/api/voice/status', { credentials: 'same-origin', cache: 'no-store' });
+      const { voice } = await res.json();
+      models = voice ? voice.loaded !== false || voice.state !== 'loading' : null;
+    } catch (_) { models = null; }
+    if (!models && sid) modelsTimer = setTimeout(askModels, 4000);
+    render();
   }
 
   // A short vibration. iOS Safari has no navigator.vibrate, but toggling a switch checkbox gives a haptic tick there.
@@ -98,6 +144,7 @@
 
   function flash(text, ms = 4000) {
     statusEl.textContent = text;
+    statusEl.classList.remove('idle');
     flashUntil = now() + ms;
     clearTimeout(flashTimer);
     flashTimer = setTimeout(render, ms + 20);
@@ -131,6 +178,8 @@
     es = null;
     sid = null;
     continuous = pressing = false;
+    asks = models = null;
+    clearTimeout(modelsTimer);
     tailUntil = 0;
     stopMic();
     cut();
@@ -145,6 +194,7 @@
     switch (ev.event) {
       case 'session':
         sid = ev.id;
+        askModels();
         break;
       case 'web':
         if (ev.ended && ev.ended === sid) {  // our session ended: another page took it, or the endpoint was muted
@@ -159,6 +209,7 @@
         break;
       case 'state':
         pipe = { state: ev.state || 'off', reason: ev.reason || '' };
+        askModels();
         break;
       case 'submitted':
         flash(`Sent: ${String(ev.text || '').slice(0, 120)}`, 2500);
@@ -228,10 +279,12 @@
   // Called from a press: getUserMedia is asked for inside the tap, as iOS requires.
   function openMic() {
     if (!ctx || !workletReady) {
+      asks = null;
       flash('This browser can\'t take the microphone here');
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      asks = null;
       flash('The microphone needs this page to be opened over https');
       return;
     }
@@ -248,11 +301,33 @@
       micSrc.connect(micNode);
       micNode.connect(silent);
       silent.connect(ctx.destination);
+      given();
       syncMic();
     }).catch((e) => {
       micPending = null;
-      flash(e && e.name === 'NotAllowedError' ? 'The microphone is blocked for this page' : `Microphone: ${e && e.message ? e.message : e}`, 6000);
+      if (asks) pressing = false;
+      asks = null;
+      if (e && e.name === 'NotAllowedError') { granted = false; permission('denied'); } // until it is given: a press asks again
+      else { flash(`Microphone: ${e && e.message ? e.message : e}`, 6000); render(); }
     });
+  }
+
+  // The microphone came. A press that had to ask for it first goes on as one, or, when it was let go meanwhile (iOS's
+  // question ends it), is done: nothing was said yet. One that no question came between is the tap it was
+  function given() {
+    granted = true;
+    permission('granted');
+    const press = asks;
+    asks = null;
+    if (!press) return;
+    if (pressing) control('down');
+    else if (press.tap && now() - pressAt < 1000) {
+      control('down');
+      control('up', { tap: true });
+      tailUntil = now() + 1000;
+      scheduleSync(1050);
+    } else flash('The microphone is on: hold to talk, or tap to keep listening');
+    render();
   }
 
   function stopMic() {
@@ -363,15 +438,18 @@
     pressing = true;
     pressAt = now();
     tailUntil = 0;
+    asks = allowed !== 'granted' && !micStream ? { tap: false } : null;
+    if (!asks) control('down');
     if (!micStream && !micPending) openMic();
-    control('down');
     render();
   });
 
   function release() {
     if (!pressing) return;
     pressing = false;
-    if (now() - pressAt < TAP_MS) { // a tap: toggles continuous listening (Dispatch decides which)
+    if (asks) { // nothing was sent yet (given)
+      asks.tap = now() - pressAt < TAP_MS;
+    } else if (now() - pressAt < TAP_MS) { // a tap: toggles continuous listening (Dispatch decides which)
       tailUntil = now() + 1000; // the microphone keeps going until the change is known
       sendPending();
       control('up', { tap: true });
@@ -407,5 +485,6 @@
   window.addEventListener('dispatch:session', follow);
 
   render();
+  watchPermission();
   if (shown()) connect();
 })();

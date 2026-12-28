@@ -165,18 +165,31 @@ class Browser:
         with self.lock:
             return [{"event": "state", **self.state}, self._web_state()]
 
+    def _shown(self, ev):
+        cfg = self.svc.config.get()
+        if not cfg["voice"]["enabled"] or cfg["muted"]:
+            return {"state": "off", "reason": "muted" if cfg["muted"] else "voice input off"}
+        return {"state": ev.get("state"), "reason": ev.get("reason") or ""}
+
     def voice(self, ev):
         """The endpoint's voice state, as its pipeline reports it (Service._emit_voice). The page shows it as the others do:
         off while voice input is switched off or the microphone is muted."""
-        cfg = self.svc.config.get()
-        state, reason = ev.get("state"), ev.get("reason") or ""
-        if not cfg["voice"]["enabled"] or cfg["muted"]:
-            state, reason = "off", ("muted" if cfg["muted"] else "voice input off")
+        state = self._shown(ev)
         with self.lock:
-            self.state = {"state": state, "reason": reason}
+            self.state = state
             if self.done is not None and self.let_go and ev.get("state") != "listening":  # a recording's outcome is in
                 self.done.set()
         self._publish({"event": "state", **self.state})
+
+    def catch_up(self, last):
+        """Start from the state the endpoint's pipeline last reported (Service.ep_voice; None: nothing yet). It reports
+        changes only, so a page first opened after the models have loaded would otherwise say they are still loading."""
+        if not last:
+            return
+        state = self._shown(last)
+        with self.lock:
+            if self.state["state"] == "loading":  # else a newer one has come in meanwhile
+                self.state = state
 
     def submitted(self, text):
         """The endpoint's pipeline sent a prompt (Service._emit_voice): the outcome of a recording, if one waits."""

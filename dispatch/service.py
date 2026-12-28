@@ -258,6 +258,7 @@ class Service:
             return None
         if eid not in self.browsers:
             self.browsers[eid] = Browser(self, eid)
+            self.browsers[eid].catch_up(self.ep_voice.get(eid))  # what its pipeline said before there was a page
         return self.browsers[eid]
 
     def web_sink(self, device):

@@ -364,6 +364,8 @@ Dispatch.
   follow-up to it instead (no mic there); a worker whose session has ended (closed, failed) takes none.
 - **Schedule**: the timers, alarms and scheduled requests, counting down, each with a cancel button (asks first).
 - **Voice**: the service (start, stop, restart) and each endpoint's mute and devices.
+- The **microphone button** says what it needs: a tap to allow the microphone, how to allow it when it is blocked, or that the
+  speech models are still loading (only when the service says so).
 
 Dispatch's routes for the text box: `GET /v1/web/{id}/prompt?expect=<dir>` (`{allowed, reason, directory, session}`)
 and `POST /v1/web/{id}/prompt` (`{text, expect?}`; 404 for no such web endpoint, 403 if muted, not allowed or the

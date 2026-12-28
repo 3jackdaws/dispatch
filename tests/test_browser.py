@@ -216,6 +216,31 @@ class Session(unittest.TestCase):
         self.assertIsNone(self.b.session)
 
 
+class FirstPage(unittest.TestCase):
+    """What a phone's page is told when it is first opened: the pipeline may have reported its state long before."""
+
+    def setUp(self):
+        self.svc = api_service()
+        self.svc.config.update({"endpoints": [phone()]})
+
+    def state(self):
+        return self.svc.browser("phone").snapshot()[0]
+
+    def test_a_page_opened_after_the_models_have_loaded_does_not_say_loading(self):
+        self.svc._emit_voice({"event": "voice", "state": "idle", "reason": "", "endpoint": "phone"})
+        self.assertEqual(self.state(), {"event": "state", "state": "idle", "reason": ""})
+
+    def test_a_page_opened_while_they_load_says_so_until_the_pipeline_reports(self):
+        self.assertEqual(self.state()["state"], "loading")
+        self.svc._emit_voice({"event": "voice", "state": "idle", "reason": "", "endpoint": "phone"})
+        self.assertEqual(self.state()["state"], "idle")
+
+    def test_a_page_opened_while_muted_says_muted(self):
+        self.svc._emit_voice({"event": "voice", "state": "idle", "reason": "", "endpoint": "phone"})
+        self.svc.config.update({"muted": True})
+        self.assertEqual(self.state(), {"event": "state", "state": "off", "reason": "muted"})
+
+
 class Recording(unittest.TestCase):
     """A finished recording (an iPhone Shortcut's) said on a web endpoint with no page: fed to a fake pipeline as a hold."""
 
