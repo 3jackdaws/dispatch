@@ -20,6 +20,7 @@ import numpy as np
 from .audio import OutputUnavailable
 from .endpoints import is_web
 from .log import get
+from .memory import limit_mlx_cache
 
 log = get("tts")
 
@@ -147,6 +148,7 @@ class TTS:
     def _gen_loop(self):
         from mlx_audio.tts.utils import load_model
         try:
+            limit_mlx_cache()
             t = time.time()
             model = load_model(REPO)
             pipes = {}

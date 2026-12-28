@@ -12,6 +12,7 @@ import numpy as np
 
 from .. import check
 from ..log import get
+from ..memory import limit_mlx_cache
 
 log = get("parakeet")
 
@@ -22,6 +23,7 @@ SAMPLE_RATE = 16000
 class ParakeetTranscriber:
     def __init__(self, model_name=MODEL_NAME):
         from parakeet_mlx import from_pretrained
+        limit_mlx_cache()
         self.model_name = model_name
         self.model = from_pretrained(model_name)
         self.lock = threading.Lock()  # one call at a time: the model's state is shared

@@ -687,7 +687,10 @@ class VoiceInput:
 
     def is_speech(self, block):
         t = self.torch.from_numpy(block)
-        p = max(self.vad(t[i:i + VAD_FRAME], SAMPLE_RATE).item() for i in range(0, len(t), VAD_FRAME))
+        # Without inference_mode the detector's state keeps every block's autograd history until reset_states (the end of
+        # a phrase): 0.12 MB a block, so over 2 GB for each hour of quiet on each microphone
+        with self.torch.inference_mode():
+            p = max(self.vad(t[i:i + VAD_FRAME], SAMPLE_RATE).item() for i in range(0, len(t), VAD_FRAME))
         self.vad_peak = max(self.vad_peak, p)
         return p > self.args.vad_threshold
 

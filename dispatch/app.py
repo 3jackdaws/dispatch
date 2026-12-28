@@ -5,7 +5,7 @@ import sys
 import time
 import urllib.request
 
-from . import __version__, log as logmod
+from . import __version__, log as logmod, memory
 
 
 def _answering(base):
@@ -37,6 +37,7 @@ def main():
         svc = Service(Config())
         svc.start_voice()
         svc.start_agents()
+        memory.start_log()
         log.info("endpoints: %s", "; ".join(f"{e['name']} {e['input']} -> {e['output']}" + ("" if e["enabled"] else " (off)")
                                         for e in svc.config.get()["endpoints"]))
         from .service import permissions

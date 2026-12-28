@@ -69,6 +69,25 @@ transcript. If Parakeet fails to load, Canary runs alone and the log says so. It
 load downloads about 1.2 GB into the Hugging Face cache. Code: `dispatch/check.py` (alignment and agreement),
 `dispatch/voice/parakeet.py` (model and checker).
 
+## Memory
+
+With every model loaded the service settles at about 10 to 13 GB. `ps` shows far less, as it leaves out GPU memory: use
+`footprint -p <pid>`. Four things grew without end (90 GB in 3.5 hours), and each has its own fix:
+
+- **MLX's buffer cache** (Kokoro, Parakeet): MLX keeps freed buffers for reuse, up to 91 GB on a 96 GB Mac, and each
+  sentence length needs new sizes. `memory.limit_mlx_cache` limits it to 1 GB for the whole process, before either model
+  loads. 1 GB is as fast as 8; with 0, Parakeet takes 135 ms instead of 81.
+- **Objective-C objects** (Canary, on PyTorch's Metal backend): Python threads have no autorelease pool, so each
+  transcription left about 0.7 MB behind. `transcriber.py` runs each call in a pool of its own.
+- **Compiled graphs** (Canary): PyTorch keeps a graph for each tensor shape and has no way to drop them. Clips are padded
+  with silence to a multiple of 2.56 s, so there are 12 lengths and not 188. Final transcripts were as accurate; a
+  partial cut in the middle of a word can guess that word differently.
+- **Autograd history** (the voice detector): run without `inference_mode`, its state kept the history of every block since
+  the last phrase, about 2.7 GB for each hour of quiet per microphone.
+
+`memory.py` logs the footprint, MLX's memory and PyTorch's GPU memory every 10 minutes, as a warning over 20 GB. It never
+restarts anything.
+
 ## Speaker check
 
 `dispatch/voice/speaker.py`. Each endpoint's `VoiceInput` has a `Gate`; the `Embedder` (NeMo ECAPA-TDNN, 192-dim
@@ -136,6 +155,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/endpoints.py` | endpoints: permissions, presets, and the check every action goes through |
 | `dispatch/config.py` | settings in `~/.config/dispatch/config.json` |
 | `dispatch/tts.py` | Kokoro generation and playback |
+| `dispatch/memory.py` | the limit on MLX's buffer cache, and the memory line in the log (see Memory) |
 | `dispatch/web.py` | the HTTP API and server-sent events |
 | `dispatch/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
 | `dispatch/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the alignment and agreement, and the background checker |

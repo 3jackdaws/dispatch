@@ -449,6 +449,9 @@ Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (
   `microphone=... accessibility=...`.
 - **The app is not running**: check `make status` and the `*.stderr.log` files. `make app` starts it again. If the
   watchdog is installed it restarts a job that is loaded but not answering (see [Watchdog](#watchdog)).
+- **The Mac is short of memory**: the service uses about 10 to 13 GB. `dispatch.log` has a `memory:` line every 10
+  minutes, a warning over 20 GB; `make restart` frees it. Activity Monitor and `footprint` count its GPU memory, `ps`
+  doesn't.
 - **Bluetooth headset mic keeps dropping**: use System default or the Mac's speakers for output.
 - **The HUD does not show**: the service must be up. Look in `dispatch-ui.log` for `HUD: panel made`.
 

@@ -1,5 +1,15 @@
-"""Canary-Qwen 2.5B speech-to-text wrapper (NeMo SALM) for in-memory 16 kHz audio."""
+"""Canary-Qwen 2.5B speech-to-text wrapper (NeMo SALM) for in-memory 16 kHz audio.
 
+It runs on PyTorch's Metal backend (MPS), which grows in two ways the service, up for days, can't afford. Both are in
+MALLOC_SMALL, outside what torch.mps reports, and torch.mps.empty_cache() frees neither:
+- Metal's autoreleased objects live until their autorelease pool ends, and a Python thread has none: about 0.7 MB for
+  each short clip, kept forever. So each call runs in a pool of its own (autorelease_pool).
+- PyTorch compiles a graph for each new tensor shape and never drops one (MPSGraphCache), so clips of any length keep
+  adding them. So a clip is padded with silence to a multiple of PAD_SEC (padded), which leaves few lengths.
+"""
+
+import contextlib
+import ctypes
 import logging
 import sys
 import time
@@ -9,6 +19,28 @@ import torch
 
 SAMPLE_RATE = 16000
 MODEL_NAME = "nvidia/canary-qwen-2.5b"
+PAD_SEC = 2.56  # clips are padded to a multiple of this: at most 12 lengths for phrases of up to 30 s
+
+
+@contextlib.contextmanager
+def autorelease_pool():
+    """Free the Objective-C objects autoreleased inside it when it ends (on the same thread). Nothing off macOS."""
+    if sys.platform != "darwin":
+        yield
+        return
+    objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+    push, pop = objc.objc_autoreleasePoolPush, objc.objc_autoreleasePoolPop
+    push.restype, push.argtypes, pop.restype, pop.argtypes = ctypes.c_void_p, [], None, [ctypes.c_void_p]
+    pool = push()
+    try:
+        yield
+    finally:
+        pop(pool)
+
+
+def padded(audio: np.ndarray) -> np.ndarray:
+    """audio with silence after it, up to a multiple of PAD_SEC, so that few clip lengths reach the GPU."""
+    return np.pad(audio, (0, -audio.size % round(PAD_SEC * SAMPLE_RATE)))
 
 
 def pick_device(requested: str | None = None) -> torch.device:
@@ -45,6 +77,10 @@ class CanaryTranscriber:
         """audio: mono float32 in [-1, 1] at 16 kHz. Best under ~40 s (training max)."""
         if audio.size < SAMPLE_RATE // 4:
             return ""
+        with autorelease_pool():
+            return self._generate(padded(audio), max_new_tokens)
+
+    def _generate(self, audio, max_new_tokens):
         audios = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32)).unsqueeze(0).to(self.device)
         audio_lens = torch.tensor([audios.shape[1]], dtype=torch.int64, device=self.device)
         answer_ids = self.model.generate(
