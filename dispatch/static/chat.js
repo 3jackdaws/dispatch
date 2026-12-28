@@ -266,6 +266,12 @@
   const startsBlock = (line, next) => FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) ||
     LIST.test(line) || isTable(line, next)
   const cells = line => line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(c => c.trim())
+  // a table cell's text may break after : / _ . @ (a name like browser:phone or a path), not mid-word, so a wide table
+  // still fits a narrow column
+  const SOFT = /(?<=[:/_.@])(?=[\w~])/
+  const softBreaks = nodes => nodes.flatMap(n => typeof n === 'string'
+    ? n.split(SOFT).flatMap((part, k) => k ? [['wbr', {}], part] : [part])
+    : [[n[0], n[1], ...softBreaks(n.slice(2))]])
 
   function markdown (src) {
     return mdBlocks(String(src).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'))
@@ -329,8 +335,8 @@
         const rows = []
         for (i += 2; i < lines.length && lines[i].includes('|'); i++) rows.push(cells(lines[i]))
         out.push(['table', {},
-          ['thead', {}, ['tr', {}, ...head.map(c => ['th', {}, ...mdInline(c)])]],
-          ['tbody', {}, ...rows.map(r => ['tr', {}, ...head.map((_, n) => ['td', {}, ...mdInline(r[n] || '')])])]])
+          ['thead', {}, ['tr', {}, ...head.map(c => ['th', {}, ...softBreaks(mdInline(c))])]],
+          ['tbody', {}, ...rows.map(r => ['tr', {}, ...head.map((_, n) => ['td', {}, ...softBreaks(mdInline(r[n] || ''))])])]])
       } else {
         const para = [line.trim()]
         for (i++; i < lines.length && lines[i].trim() && !startsBlock(lines[i], lines[i + 1]); i++) para.push(lines[i].trim())

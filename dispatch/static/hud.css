@@ -150,6 +150,10 @@ li.step.now .s .spin { width: 12px; height: 12px; }
 #log li.assistant pre { padding: 8px 10px; border-radius: 12px; background: var(--tile); font: 11.5px/1.45 var(--mono); }
 #log li.assistant pre code { background: none; padding: 0; font-size: inherit; }
 #log li.assistant :is(h1, h2, h3, h4, h5, h6) { font-size: 14.5px; }
+/* a table in the HUD's narrow column: small and tight, so most fit its width without scrolling */
+#log li.assistant table { font-size: 12px; line-height: 1.38; }
+#log li.assistant :is(th, td) { padding: 3px 6px; }
+#log li.assistant th { background: var(--tile); font-weight: 600; }
 #log li.step + li.assistant, #log li.schedule + li.assistant { margin-top: 4px; }
 /* another prompt in the conversation (said or typed elsewhere): a small well */
 #log li.user { align-self: stretch; background: var(--tile-on); color: var(--on-slab); padding: 8px 12px; border-radius: 14px;

@@ -20,8 +20,10 @@
 .conversation li.assistant pre code { padding: 0; background: none; white-space: pre; }
 .conversation li.assistant blockquote { margin-left: 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
 .conversation li.assistant hr { border: 0; border-top: 1px solid var(--line); }
-.conversation li.assistant table { border-collapse: collapse; }
-.conversation li.assistant :is(th, td) { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
+/* a table breaks only between words (never mid-word, as the bubble's text does); too wide, it scrolls sideways */
+.conversation li.assistant table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.conversation li.assistant :is(th, td) { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top;
+  white-space: normal; overflow-wrap: normal; word-break: normal; }
 .conversation li.assistant a { color: var(--accent); }
 /* under a prompt's bubble: where Dispatch sent it from, e.g. "Office · 96% agree" (chat.js fromCaption) */
 .conversation li.from { align-self: flex-end; margin: -6px 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.2; }
