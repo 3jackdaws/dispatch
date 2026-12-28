@@ -32,7 +32,8 @@ def group(rows, gap=GROUP_GAP_SEC):
     app's text box) is a group of its own. A quick question's answer ("answered", which comes after the question was sent)
     goes with the endpoint's last group, if it's less than gap seconds before. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
     parts' texts joined), targets (the distinct actions), outcomes (outcome -> how many parts)}. The records stay as
-    they are, in parts. Returns the groups oldest first."""
+    they are, in parts. Returns the groups oldest first. How well the two models agree is scored apart (score), as that is
+    slow for a month of them."""
     open_, last, out = {}, {}, []  # endpoint -> the group still open for it, and its last group
     for r in sorted(rows, key=lambda r: r["ts"]):
         g = (last if r["outcome"] == "answered" else open_).get(r["endpoint"])
@@ -53,19 +54,24 @@ def group(rows, gap=GROUP_GAP_SEC):
         g["outcomes"] = {}
         for p in parts:
             g["outcomes"][p["outcome"]] = g["outcomes"].get(p["outcome"], 0) + 1
-        # the agreement over the whole group (Canary's texts against Parakeet's, where it checked), and how many
-        # parts disagree badly on their own, so one short miss doesn't make the whole group look wrong
-        checked = [p for p in parts if "text" in (p.get("check") or {})]
-        g["agreement"] = round(compare.agreement(" ".join(p.get("text") or "" for p in checked),
-                                                 " ".join(p["check"]["text"] for p in checked)), 3) if checked else None
-        g["weak"] = sum(1 for p in checked if not p["check"].get("heard_nothing")
-                        and compare.agreement(p.get("text"), p["check"]["text"]) < WEAK)
-        g["silent"] = sum(1 for p in parts if (p.get("check") or {}).get("heard_nothing") and p.get("text", "").strip())
     return out
 
 
+def score(g):
+    """A group with its agreement over the whole of it (Canary's texts against Parakeet's, where it checked), how many
+    parts disagree badly on their own (weak), so one short miss doesn't make the whole group look wrong, and in how many
+    Parakeet heard nothing (silent)."""
+    checked = [p for p in g["parts"] if "text" in (p.get("check") or {})]
+    return {**g,
+            "agreement": round(compare.agreement(" ".join(p.get("text") or "" for p in checked),
+                                                 " ".join(p["check"]["text"] for p in checked)), 3) if checked else None,
+            "weak": sum(1 for p in checked if not p["check"].get("heard_nothing")
+                        and compare.agreement(p.get("text"), p["check"]["text"]) < WEAK),
+            "silent": sum(1 for p in g["parts"] if (p.get("check") or {}).get("heard_nothing") and p.get("text", "").strip())}
+
+
 def heard(g):
-    """A group (see group) as an agent reads it back (`dispatch heard`, GET /v1/transcripts/heard): its id (the one in
+    """A group (see group, score) as an agent reads it back (`dispatch heard`, GET /v1/transcripts/heard): its id (the one in
     the prompt's heard id, pipeline.heard_tail; "" for a prompt without one), when, where, the
     outcome, what was sent, what Canary-Qwen heard (the text that was used) and what Parakeet heard, their agreement,
     the sentences that agree less than WEAK, each with both texts, ignored: the agent's note when it dropped the
@@ -165,7 +171,7 @@ class History:
         page = rows[:limit]
         more = len(rows) > limit
         if grouped:
-            page = [{**g, "parts": [_shown(p) for p in g["parts"]]} for g in page]
+            page = [{**score(g), "parts": [_shown(p) for p in g["parts"]]} for g in page]
         else:
             page = [_shown(r) for r in page]
         return {"transcripts": page, "next": page[-1][key] if more and page else None}
@@ -179,7 +185,7 @@ class History:
         if hid:
             groups = [g for g in groups if any(p.get("heard") == hid for p in g["parts"])]
         groups.sort(key=lambda g: g["end"], reverse=True)
-        return [heard(g) for g in groups[:limit]]
+        return [heard(score(g)) for g in groups[:limit]]
 
     def ignore(self, hid, reason=""):
         """Mark the prompt with this id (its "sent" record) as dropped by the agent it went to: it judged the prompt
