@@ -4,7 +4,7 @@
 // a newer copy it has in memory. Never /api/voice/ or /api/desk/.
 // An answer is read to its end before it is handed on or kept, never passed through as it comes: Safari ends a worker that
 // a new version replaces, and a picture it was still passing through stayed broken. One that came short is asked for again.
-const CACHE = 'notes-viewer-v53';
+const CACHE = 'notes-viewer-v54';
 const SHELL = [
   '/',
   '/manifest.webmanifest',

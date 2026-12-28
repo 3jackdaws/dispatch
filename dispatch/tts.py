@@ -29,6 +29,7 @@ REPO = "mlx-community/Kokoro-82M-bf16"
 BLOCK = SR // 10  # 100 ms generation blocks
 SUB_BLOCK = SR // 100  # 10 ms device writes: a stop is noticed between these
 QUEUE_BLOCKS = 8  # generation runs at most ~0.8 s of audio ahead of the device
+OUTPUT_LATENCY = 0.1  # s the device still has buffered once the last block is written
 # Silence written after a job's last block: Bluetooth outputs (the Fosi BT30D) buffer far more than the stream
 # reports, so closing right after the last block cut off the end of the reply.
 TAIL = 0.4
@@ -101,7 +102,6 @@ class TTS:
         self.audio_q = queue.Queue(maxsize=QUEUE_BLOCKS)  # ("audio", job, block) / ("end", job, None)
         self.live = set()  # jobs not yet finished or stopped
         self.live_lock = threading.Lock()
-        self.stopped_at = 0.0
         self._mute_sink = None  # the simulated output, once a mute job needs it
         self.web_sink = None  # device name of a web endpoint -> its WebSink (browser.py), set by the service
         self.voices = set()
@@ -125,7 +125,6 @@ class TTS:
 
     def stop_all(self):
         with self.live_lock:
-            self.stopped_at = time.time()
             cancelled = list(self.live)
             self.live.clear()
             for job in cancelled:
@@ -182,7 +181,6 @@ class TTS:
             return
         self.ready.set()
         self.settled.set()
-        self._pipe_for = pipe_for
 
         while True:
             job = self.jobs.get()
@@ -259,7 +257,7 @@ class TTS:
                     if job.samples:
                         if not self.mute:
                             sink.write(np.zeros(int(TAIL * SR), np.float32))
-                        sink.drain(0.0 if self.mute else self._latency())
+                        sink.drain(0.0 if self.mute else OUTPUT_LATENCY)
                     if self.audio_q.empty() and not self.mute:
                         sink.idle()
                     job.done.set()
@@ -280,9 +278,6 @@ class TTS:
                 job.cancelled = True
                 self._finish(job)
                 job.done.set()
-
-    def _latency(self):
-        return 0.1  # the time the device still has buffered once the last block is written
 
     def default_voice(self):
         t = self.config.get()["tts"]

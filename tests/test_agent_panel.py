@@ -9,7 +9,6 @@ import json
 import os
 import tempfile
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 from fastapi.testclient import TestClient

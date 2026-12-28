@@ -73,14 +73,9 @@ class Commands:
         self.submit_words = words(submit_word)
         self.wake_words = {w for phrase, _ in wake_phrases for w in words(phrase)}
 
-    def after_wake(self, text, anywhere=True):
-        """(action, the text after the wake phrase) for the first wake phrase in text, or None if there
-        is none (with anywhere=False: none at the start)."""
-        found = self.match(text, anywhere)
-        return None if found is None else (found[0], found[2])
-
     def match(self, text, anywhere=True):
-        """(action, the wake phrase as said, the text after it), as after_wake; None if no wake phrase."""
+        """(action, the wake phrase as said, the text after it) for the first wake phrase in text, or None if there
+        is none (with anywhere=False: none at the start)."""
         found = [(m, action) for regex, action in self.wakes for m in [regex.search(text)] if m]
         if not found:
             return None

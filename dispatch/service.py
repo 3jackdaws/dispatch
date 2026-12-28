@@ -166,8 +166,7 @@ class Service:
         cmd = session_commands.match(text)
         if cmd is None:
             return None
-        window = float(self.config.get()["voice"]["agent_window"]) * 60
-        cid = self.agent_targets.get(d, window, emit).command(
+        cid = self._agent_target(d, emit).command(
             cmd, said=text, emit=emit, say=lambda words: self._speak_on(words, self._output_of(ep["id"])))
         log.info("%s: %r typed: the session command %s", ep["name"], text, " ".join(filter(None, cmd)))
         return cid
@@ -336,6 +335,10 @@ class Service:
             return None
         return ep["output"]
 
+    def _agent_target(self, d, emit):
+        """The AgentTarget of the agent session in directory d, with the agent window as it is set now."""
+        return self.agent_targets.get(d, float(self.config.get()["voice"]["agent_window"]) * 60, emit)
+
     def _output_of(self, eid):
         ep = self.endpoint(eid)
         return ep["output"] if ep else None  # None: the first endpoint's speaker
@@ -359,8 +362,7 @@ class Service:
             self.audio.chime(sound, self._output_of(eid))
 
         def say(text):
-            voice, speed = self.tts.default_voice()
-            self.tts.submit(Job(text, voice, speed, capture=False, output=self._output_of(eid)))
+            self._speak_on(text, self._output_of(eid))
 
         def permit(action):
             cur = self.endpoint(eid)
@@ -596,8 +598,7 @@ class Service:
             self._emit_voice({**ev, "endpoint": ep["id"]})
         command = self.typed_command(ep, d, text, emit)
         if command is None:
-            window = float(self.config.get()["voice"]["agent_window"]) * 60
-            self.agent_targets.get(d, window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+            self._agent_target(d, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
             self.asked = (ep["id"], time.monotonic())  # the agent's spoken reply comes back here, as for a spoken prompt
             log.info("%s: typed prompt (%d characters) sent to %s", ep["name"], len(text), action)
         try:
@@ -637,8 +638,7 @@ class Service:
             self._emit_voice({**ev, "endpoint": ep["id"]})
         command = self.typed_command(ep, d, text, emit)
         if command is None:
-            window = float(self.config.get()["voice"]["agent_window"]) * 60
-            self.agent_targets.get(d, window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+            self._agent_target(d, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
             log.info("%s: text from the Dispatch page (%d characters) sent to the agent in %s", ep["name"], len(text), d)
         t = self.transcripts.get(d)
         return {"directory": d, "session": t.session if t else None, **({"command": command} if command else {})}
@@ -674,8 +674,7 @@ class Service:
 
         def emit(ev):
             self._emit_voice({**ev, "endpoint": eid})
-        window = float(self.config.get()["voice"]["agent_window"]) * 60
-        self.agent_targets.get(agent.directory(action), window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+        self._agent_target(agent.directory(action), emit).jobs.put(("send", origin_tag(ep["name"]) + text))
         self.asked = (eid, time.monotonic())  # the agent's spoken reply comes back here
         log.info("%s: a quick question handed to %s", ep["name"], action)
         return "I'll ask Claude."
@@ -872,8 +871,7 @@ class Service:
 
         def emit(ev):
             self._emit_voice({**ev, "endpoint": ep["id"]})
-        window = float(self.config.get()["voice"]["agent_window"]) * 60
-        target = self.agent_targets.get(agent.directory(e["target"]), window, emit)
+        target = self._agent_target(agent.directory(e["target"]), emit)
         target.jobs.put(("send", origin_tag(ep["name"]) + prompt))
         self.asked = (ep["id"], time.monotonic())  # the agent's spoken reply comes back to this endpoint
         return f"sent to {agent.session_name(agent.directory(e['target']))}"
@@ -901,9 +899,7 @@ class Service:
 
     def announce_mute(self, ep):
         """Say Muted or Unmuted on the endpoint's own output, so someone in the room hears its mic go off or on."""
-        word = "Unmuted" if ep["enabled"] else "Muted"
-        voice, speed = self.tts.default_voice()
-        self.tts.submit(Job(word, voice, speed, capture=False, output=ep["output"]))
+        self._speak_on("Unmuted" if ep["enabled"] else "Muted", ep["output"])
         log.info("%s: announced on %s", ep["name"], ep["output"])
 
     def set_mute(self, on):

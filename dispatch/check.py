@@ -17,20 +17,6 @@ def normalise(text):
     return re.findall(r"[a-z0-9']+", str(text or "").lower())
 
 
-def wer(ref, hyp):
-    """Word error rate of hyp against ref (word lists): the edits (substitutions, insertions, deletions) over the words
-    in ref. 0.0 when they match; above 1.0 is possible (more words than ref), so agreement clamps it."""
-    if not ref:
-        return 0.0 if not hyp else float(len(hyp))
-    prev = list(range(len(hyp) + 1))  # edit distance by rows
-    for i, r in enumerate(ref, 1):
-        cur = [i]
-        for j, h in enumerate(hyp, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (r != h)))
-        prev = cur
-    return prev[-1] / len(ref)
-
-
 _SOUNDS = (("tch", "ch"), ("ph", "f"), ("th", "0"), ("sh", "x"), ("ch", "x"), ("ck", "k"), ("gh", ""), ("wr", "r"),
            ("kn", "n"), ("wh", "w"), ("qu", "kw"), ("x", "ks"))
 NEAR = 0.5  # a pair of words less alike than this gets no part credit: it's just a different word

@@ -14,14 +14,12 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from . import endpoints, log as logmod, schedule, status as status_checks, watchdog as wdog
-from .service import VOICE_EVENTS
 from .tts import Job, SR, blend
 from .audio import OutputUnavailable
-from .service import SYSTEM_SOUNDS, launch_terminals
+from .service import SYSTEM_SOUNDS, VOICE_EVENTS, launch_terminals
 from .voice.launch import in_home
 
 STATIC = Path(__file__).with_name("static")
-VOICE_CHANNEL_EVENTS = VOICE_EVENTS | {"voice", "transcript"}
 # the voice events a phone's page shows (its own state and web events come on the "web" channel, see browser.py)
 PAGE_VOICE_EVENTS = {"transcript", "submitted", "auto-submit", "hold", "refused", "error"}
 
@@ -35,6 +33,8 @@ def _for_page(ev, eid):
 
 def _sse_line(ev):
     return f"data: {json.dumps(ev)}\n\n"
+
+
 ACTIONS_OK = ("type", "claude:", "agent:")
 TELL_MAX = 8000  # characters of a follow-up typed to a worker
 PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility"}
@@ -146,16 +146,13 @@ def check_voice(voice):
 # -- the Agent panel's workers and sub-agents (GET /v1/workers, /v1/workers/{id}, POST /v1/workers/{id}/tell,
 # GET /v1/subagents/{id}/messages)
 
-def _same_dir(a, b):
-    return os.path.realpath(os.path.expanduser(str(a or ""))) == os.path.realpath(os.path.expanduser(str(b or "")))
-
-
 def _subagent_transcript(svc, directory, rid):
     """A sub-agent's own transcript: the file Claude Code writes for each run in the session's subagents folder (the
     service follows that session, see Subagents). Its lines are the session's format, marked as a side chain, so they
     are read as if they weren't. LookupError if the run isn't there (finished and dropped, or not started yet)."""
+    from . import work
     from .voice import agent
-    d = next((k for k in svc.subagents if _same_dir(k, directory)), None)
+    d = next((k for k in svc.subagents if work.same_dir(k, directory)), None)
     sub = svc.subagents.get(d) if d else None
     run = sub.runs.get(rid) if sub else None
     if not run or not run.get("agent") or not sub.file:
@@ -203,16 +200,16 @@ def create_app(svc):
         async def gen():
             try:
                 for ev in first:
-                    yield f"data: {json.dumps(ev)}\n\n"
+                    yield _sse_line(ev)
                 while True:
                     try:
                         ev = await asyncio.wait_for(q.get(), 15)
                     except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
                         continue
-                    if only_voice and ev.get("event") not in VOICE_CHANNEL_EVENTS:
+                    if only_voice and ev.get("event") not in VOICE_EVENTS:
                         continue
-                    yield f"data: {json.dumps(ev)}\n\n"
+                    yield _sse_line(ev)
             finally:
                 svc.bus.unsubscribe(entry)
         return StreamingResponse(gen(), media_type="text/event-stream",
@@ -911,7 +908,7 @@ def create_app(svc):
     # -- Kokoro: speech and voices
 
     @app.get("/v1/audio/voices")
-    async def voices():
+    async def tts_voices():
         bad = await _tts_ready()
         if bad:
             return bad

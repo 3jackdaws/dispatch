@@ -55,11 +55,6 @@ class Agreement(unittest.TestCase):
     def test_it_is_over_the_longer_text(self):
         self.assertAlmostEqual(check.agreement("one", "one two three four five"), 0.2)
 
-    def test_wer_counts_insertions_deletions_and_substitutions(self):
-        self.assertEqual(check.wer(["a", "b", "c"], ["a", "c"]), 1 / 3)  # deletion
-        self.assertEqual(check.wer(["a", "b"], ["a", "x", "b"]), 1 / 2)  # insertion
-        self.assertEqual(check.wer(["a", "b"], ["a", "x"]), 1 / 2)  # substitution
-
     def test_the_normalised_words_are_lowercase_without_punctuation(self):
         self.assertEqual(check.normalise("Don't stop, Mr. Smith!"), ["don't", "stop", "mr", "smith"])
 

@@ -20,7 +20,7 @@ def main():
     key = os.environ.get("DISPATCH_NOTES_TLS_KEY")
     httpd = server.build(args.host, args.port, token, cert, key)
     scheme = "https" if httpd.tls else "http"
-    log.info("serving %s on %s://%s:%d (root %s)", files_root(), scheme, args.host, args.port, files_root())
+    log.info("serving %s on %s://%s:%d", files_root(), scheme, args.host, args.port)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

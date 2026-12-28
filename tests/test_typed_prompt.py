@@ -2,7 +2,6 @@
 spoken one would be, only where the endpoint may send, and recorded as typed. No agent runs (they are fakes); run with
 `make test`.
 """
-import os
 import tempfile
 import unittest
 from types import SimpleNamespace

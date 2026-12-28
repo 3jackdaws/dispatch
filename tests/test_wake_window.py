@@ -263,18 +263,14 @@ class WakeLog(unittest.TestCase):
 class MatchingAtStart(unittest.TestCase):
     def test_wake_phrase_at_the_start_wakes(self):
         commands = Commands([wake_phrase("Computer=agent:~/notes")], "submit")
-        self.assertEqual(commands.after_wake("Computer, open my notes", anywhere=False),
-                         ("agent:~/notes", "open my notes"))
+        self.assertEqual(commands.match("Computer, open my notes", anywhere=False),
+                         ("agent:~/notes", "Computer", "open my notes"))
 
     def test_the_wake_phrase_said_mid_sentence_is_not_a_start(self):
         commands = Commands([wake_phrase("Computer")], "submit")
-        self.assertIsNone(commands.after_wake("the computer is slow", anywhere=False))
-        self.assertIsNone(commands.after_wake("turn on the computer", anywhere=False))
+        self.assertIsNone(commands.match("the computer is slow", anywhere=False))
+        self.assertIsNone(commands.match("turn on the computer", anywhere=False))
 
-    def test_match_gives_the_phrase_as_said(self):
-        commands = Commands([wake_phrase("Computer=agent:~/notes")], "submit")
-        self.assertEqual(commands.match("Computer, list the pull requests"),
-                         ("agent:~/notes", "Computer", "list the pull requests"))
 
     def test_near_wake_finds_words_that_sound_like_the_wake_word(self):
         commands = Commands([wake_phrase("Computer")], "submit")

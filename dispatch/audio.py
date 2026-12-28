@@ -41,7 +41,6 @@ log = get("audio")
 
 IN_SR = 16000
 IN_BLOCK = 2560  # 160 ms, what the voice pipeline reads
-OUT_BLOCK = 240  # 10 ms device writes
 STALL_SEC = 2.0
 STATUS_LIMIT = 3  # callback errors within STATUS_WINDOW_SEC before the input is reopened
 STATUS_WINDOW_SEC = 5.0
@@ -671,9 +670,6 @@ class AudioEngine:
                 log.warning("chime %s: output underflowed", os.path.basename(path))
         except Exception as e:  # noqa: BLE001
             log.warning("chime failed: %r", e)
-
-    def dump(self):
-        return {"devices": [d.__dict__ for d in self.snap]}
 
 
 class OutputSink:

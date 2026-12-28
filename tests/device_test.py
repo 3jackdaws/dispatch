@@ -1,6 +1,6 @@
 """Quick checks that need no audio device to be opened: device lookup, settings, and where "Computer" routes.
 
-Run: .venv/bin/python -m unittest discover -s tests -v
+Not part of `make test`, as it looks at this Mac's devices. Run: .venv/bin/python tests/device_test.py
 """
 import json
 import os
@@ -63,9 +63,9 @@ class Routing(unittest.TestCase):
 
     def test_computer_goes_to_notes_session(self):
         cmds = Commands([wake_phrase("Computer=agent:~/notes")], "submit")
-        found = cmds.after_wake("Computer, list the open pull requests. Submit.")
+        found = cmds.match("Computer, list the open pull requests. Submit.")
         self.assertIsNotNone(found)
-        action, rest = found
+        action, _, rest = found
         self.assertEqual(action, "agent:~/notes")
         self.assertTrue(agent.is_agent(action))
         path = agent.directory(action)
