@@ -78,7 +78,7 @@ console.log(JSON.stringify({ out, merged: merged.map(x => x.card ? 'card:' + x.c
   reports, captions }))
 """
 
-DIR = "/Users/ian/notes"
+DIR = "/Users/me/notes"
 WAKE = {"channel": "voice", "event": "voice", "state": "listening", "agent": "~/notes"}
 SAID = {"channel": "voice", "event": "submitted", "text": "what time is it"}
 SENT = {"channel": "voice", "event": "agent", "did": "send"}

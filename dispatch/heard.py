@@ -88,7 +88,7 @@ def cli(argv=None):
         q["endpoint"] = a.endpoint
     status, body = call("GET", "/v1/transcripts/heard?" + urllib.parse.urlencode(q))
     if status == 404 and body.get("detail") == "Not Found":
-        sys.exit("dispatch: the running service has no heard route yet: restart it (make restart in ~/ai/dispatch)")
+        sys.exit("dispatch: the running service has no heard route yet: restart it (make restart in Dispatch's folder)")
     if not 200 <= status < 300:
         sys.exit(f"dispatch: {_error(body)}")
     if a.json:

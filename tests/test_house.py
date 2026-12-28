@@ -122,7 +122,7 @@ class CommandTest(unittest.TestCase):
 
     def test_the_house_folder_is_not_the_notes_folder(self):
         self.assertNotIn("notes", Path(house.HOUSE_DIR).parts)
-        self.assertEqual(house.project_dir_name("/Users/ian/.dispatch/house"), "-Users-ian--dispatch-house")
+        self.assertEqual(house.project_dir_name("/Users/me/.dispatch/house"), "-Users-me--dispatch-house")
 
 
 class Workspace(unittest.TestCase):

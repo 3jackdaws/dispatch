@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote
 
-NOTES_ROOT = Path(os.environ.get("NOTES_VIEWER_ROOT", "/Users/ian/notes")).resolve()
+NOTES_ROOT = Path(os.environ.get("NOTES_VIEWER_ROOT") or os.path.expanduser("~/notes")).resolve()
 
 MARKDOWN_EXT = {".md", ".markdown", ".mdx"}
 HTML_EXT = {".html", ".htm"}

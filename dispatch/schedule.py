@@ -542,7 +542,7 @@ def _error(body):
 
 def _ok(status, body):
     if status == 404 and body.get("detail") == "Not Found":
-        sys.exit("dispatch: the running service has no schedule yet: rebuild it (make app in ~/ai/dispatch)")
+        sys.exit("dispatch: the running service has no schedule yet: rebuild it (make app in Dispatch's folder)")
     if not 200 <= status < 300:
         sys.exit(f"dispatch: {_error(body)}")
     return body

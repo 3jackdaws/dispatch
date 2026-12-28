@@ -8,12 +8,12 @@
 	     process, so it works while the service is hung. Installed by `make watchdog-install`. Its log is ~/Library/Logs/dispatch-watchdog.log. -->
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/ian/ai/dispatch/.venv/bin/python</string>
+		<string>@CHECKOUT@/.venv/bin/python</string>
 		<string>-m</string>
 		<string>dispatch.watchdog</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>/Users/ian/ai/dispatch</string>
+	<string>@CHECKOUT@</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PYTHONUNBUFFERED</key>
@@ -29,8 +29,8 @@
 	<integer>10</integer>
 	<!-- This file catches crash output; the watchdog's own log is ~/Library/Logs/dispatch-watchdog.log. -->
 	<key>StandardOutPath</key>
-	<string>/Users/ian/Library/Logs/dispatch-watchdog.stderr.log</string>
+	<string>@HOME@/Library/Logs/dispatch-watchdog.stderr.log</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/ian/Library/Logs/dispatch-watchdog.stderr.log</string>
+	<string>@HOME@/Library/Logs/dispatch-watchdog.stderr.log</string>
 </dict>
 </plist>

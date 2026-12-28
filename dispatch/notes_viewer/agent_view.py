@@ -16,10 +16,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import prompt_meta
+from . import files
 from ..voice import agent as voice_runs  # the sub-agent reader (stdlib only)
 
-PROJECTS_DIR = Path(os.environ.get(
-    "NOTES_VIEWER_PROJECTS", os.path.expanduser("~/.claude/projects/-Users-ian-notes")))
 PROJECTS_ROOT = Path(os.path.expanduser("~/.claude/projects"))
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -160,10 +159,10 @@ def _iso(epoch):
 
 def projects_dir(directory=None):
     """The folder Claude Code keeps the transcripts of an agent's directory in (every character that isn't a letter or
-    digit is -); the notes agent's is PROJECTS_DIR."""
-    if directory is None:
-        return PROJECTS_DIR
-    return PROJECTS_ROOT / re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(directory))
+    digit is -), the notes folder's by default."""
+    if directory is None and os.environ.get("NOTES_VIEWER_PROJECTS"):
+        return Path(os.environ["NOTES_VIEWER_PROJECTS"])
+    return PROJECTS_ROOT / re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(directory or files.NOTES_ROOT))
 
 
 def current(sid, directory=None):

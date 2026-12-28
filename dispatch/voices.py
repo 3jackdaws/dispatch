@@ -29,7 +29,7 @@ SAY = ("Talk normally, as you would to Dispatch, about anything: what you did to
 
 def ok(status, body):
     if status == 404 and body.get("detail") == "Not Found":
-        sys.exit("dispatch: the running service has no voices yet: rebuild it (make app in ~/ai/dispatch)")
+        sys.exit("dispatch: the running service has no voices yet: rebuild it (make app in Dispatch's folder)")
     if not 200 <= status < 300:
         sys.exit(f"dispatch: {_error(body)}")
     return body

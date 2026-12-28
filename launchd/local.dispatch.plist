@@ -4,11 +4,11 @@
 <dict>
 	<key>Label</key>
 	<string>local.dispatch</string>
-	<!-- The service: the app's executable with --service (speech, TTS, voice input, HTTP on 127.0.0.1:8881). Built and installed
+	<!-- The service: the app's executable with its service argument (speech, TTS, voice input, HTTP on 127.0.0.1:8881). Built and installed
 	     by `make app`. The UI is local.dispatch-ui. -->
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/ian/Applications/Dispatch.app/Contents/MacOS/Dispatch</string>
+		<string>@HOME@/Applications/Dispatch.app/Contents/MacOS/Dispatch</string>
 		<string>--service</string>
 	</array>
 	<!-- Login Items shows this as the app, not as a background item of an unknown program. -->
@@ -17,7 +17,7 @@
 		<string>com.ian.dispatch</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>/Users/ian/ai/dispatch</string>
+	<string>@CHECKOUT@</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PYTHONUNBUFFERED</key>
@@ -42,8 +42,8 @@
 	<string>Interactive</string>
 	<!-- The service's own log is ~/Library/Logs/dispatch.log. This file catches crash output. -->
 	<key>StandardOutPath</key>
-	<string>/Users/ian/Library/Logs/dispatch.stderr.log</string>
+	<string>@HOME@/Library/Logs/dispatch.stderr.log</string>
 	<key>StandardErrorPath</key>
-	<string>/Users/ian/Library/Logs/dispatch.stderr.log</string>
+	<string>@HOME@/Library/Logs/dispatch.stderr.log</string>
 </dict>
 </plist>

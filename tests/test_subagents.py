@@ -89,9 +89,9 @@ class SubagentsTest(unittest.TestCase):
             f.write(sub_line("2026-12-23T17:00:02.000Z", tool_use("Bash", description="Check recent Dispatch activity")))
             f.write(line({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}))
             f.write(sub_line("2026-12-23T17:00:03.000Z", text("Reading audio.py now")))
-            f.write(sub_line("2026-12-23T17:00:04.000Z", tool_use("Read", file_path="/Users/ian/ai/dispatch/dispatch/audio.py")))
+            f.write(sub_line("2026-12-23T17:00:04.000Z", tool_use("Read", file_path="/Users/me/dispatch/dispatch/audio.py")))
         [run] = subs.poll(self.session)
-        self.assertEqual((run["status"], run["doing"], run["calls"]), ("running", "Read /Users/ian/ai/dispatch/dispatch/audio.py", 2))
+        self.assertEqual((run["status"], run["doing"], run["calls"]), ("running", "Read /Users/me/dispatch/dispatch/audio.py", 2))
 
         self.append(os.path.join(self.folder, "agent-a1b2c3.jsonl"), sub_line("2026-12-23T17:04:59.000Z", text("Found 3 issues.")))
         self.append(self.session, notification("2026-12-23T17:05:00.000Z", "toolu_bg", "a1b2c3"))
