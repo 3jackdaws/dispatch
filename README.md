@@ -17,10 +17,12 @@ More screenshots are [below](#screenshots).
 
 ## Quick start
 
-Needs macOS on Apple Silicon, a Python 3.12 venv at `.venv` with the speech packages (there is no requirements file
-yet), the Xcode command line tools, and GNU `screen`. The models download into `~/.cache/huggingface` on first start.
+Needs macOS on Apple Silicon, the Xcode command line tools, GNU `screen`, and [uv](https://docs.astral.sh/uv/) to install
+the Python packages. The models download into `~/.cache/huggingface` on first start.
 
 ```sh
+uv venv --managed-python --python 3.12 .venv   # uv's own Python: the app bundle needs its libpython
+uv pip install -r requirements.txt             # about 200 packages
 make app       # build, install to ~/Applications, start at login
 ```
 

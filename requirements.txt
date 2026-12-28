@@ -1,0 +1,35 @@
+# What Dispatch needs, for Python 3.12 on Apple Silicon (README, Quick start): only what the code uses itself, at the
+# versions it is known to work with. What these need in turn is left to them.
+
+# The service
+fastapi==0.168.4
+uvicorn==0.58.0
+numpy==2.5.5
+sounddevice==0.5.6
+soundfile==0.14.0
+huggingface-hub==2.8.0
+
+# Speech to text: Canary-Qwen and the speaker check (NeMo), Parakeet, the voice detector
+# NeMo from git, at this commit: Canary-Qwen's code (speechlm2) as it was tested
+nemo-toolkit[asr] @ git+https://github.com/NVIDIA/NeMo.git@ccd7dcc6de47e87d36725aec311e8397f1740e76
+peft==0.22.0  # Canary-Qwen's LoRA. NeMo's own extra for it (speechlm2) can't be installed: it asks for a pre-release
+torch==2.11.0
+torchaudio==2.11.1  # optional to the speech packages, but loaded when it is there, as it is in the running service
+parakeet-mlx==0.8.2
+silero-vad==6.3
+
+# Text to speech: Kokoro
+mlx==0.33.0
+mlx-audio==0.6.9
+misaki[en]==0.9.4  # Kokoro's English text processing, which mlx-audio leaves out
+# misaki would download this on first use, with pip, which a uv venv doesn't have
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+
+# The menu bar, the HUD and the window
+rumps==0.4.0
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-WebKit==13.1
+
+# Tests only: what FastAPI's TestClient sends its requests with
+httpx2==2.18.1
