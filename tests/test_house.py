@@ -161,6 +161,17 @@ class McpConfigTest(Workspace):
         self.assertEqual(sched["args"][-2:], [os.path.abspath(house.schedule.__file__), "mcp"])
         self.assertIn("-I", sched["args"])
 
+    def test_a_set_address_takes_the_place_of_home_assistants_own_only(self):
+        for entry, want in (("http://192.0.2.7:8123/api/mcp", "https://ha.example/api/mcp"),
+                            ("http://192.0.2.7:8123/mcp_server/sse", "https://ha.example/mcp_server/sse"),
+                            ("http://192.0.2.7:9583/private_x", "http://192.0.2.7:9583/private_x"), (None, None)):
+            server = {"type": "http", "url": entry, "headers": {"Authorization": "Bearer x"}} if entry else {"command": "mcp-proxy"}
+            self.claude_json.write_text(json.dumps({"mcpServers": {"home-assistant": server}}))
+            got = json.loads(Path(house.mcp_config("kitchen", "https://ha.example")).read_text())["mcpServers"]["home-assistant"]
+            self.assertEqual(got, {**server, "url": want} if entry else server)
+            kept = json.loads(Path(house.mcp_config("kitchen")).read_text())["mcpServers"]["home-assistant"]
+            self.assertEqual(kept, server, "none set: as Claude Code has it")
+
     def test_without_the_server_there_is_no_house_agent(self):
         self.claude_json.write_text(json.dumps({"mcpServers": {}}))
         with self.assertRaises(house.HouseError):
@@ -256,14 +267,22 @@ class Service(unittest.TestCase):
         with mock.patch.object(service.house, "ask", return_value="The lights are off.") as agent_ask, \
                 mock.patch.object(service, "ask") as assist:
             self.assertEqual(self.svc.ask_home("what lights are on?"), "The lights are off.")
-        agent_ask.assert_called_once_with("what lights are on?", origin=None, endpoint=None)
+        agent_ask.assert_called_once_with("what lights are on?", origin=None, endpoint=None, url="")
         assist.assert_not_called()
 
     def test_a_failed_house_agent_falls_back_to_assist(self):
         with mock.patch.object(service.house, "ask", side_effect=house.HouseError("no claude")), \
                 mock.patch.object(service, "ask", return_value="Assist says hello.") as assist:
             self.assertEqual(self.svc.ask_home("hello"), "Assist says hello.")
-        assist.assert_called_once_with("hello")
+        assist.assert_called_once_with("hello", "http://homeassistant.local:8123")
+
+    def test_both_go_to_the_address_that_is_set(self):
+        self.svc.config.update({"home": {"url": "http://ha.example:8123"}})
+        with mock.patch.object(service.house, "ask", side_effect=house.HouseError("no claude")) as agent_ask, \
+                mock.patch.object(service, "ask", return_value="Hi.") as assist:
+            self.svc.ask_home("hello")
+        self.assertEqual(agent_ask.call_args.kwargs["url"], "http://ha.example:8123")
+        assist.assert_called_once_with("hello", "http://ha.example:8123")
 
     def test_assist_mode_never_calls_the_house_agent(self):
         self.set_mode("assist")
@@ -271,7 +290,7 @@ class Service(unittest.TestCase):
                 mock.patch.object(service, "ask", return_value="Assist.") as assist:
             self.assertEqual(self.svc.ask_home("hello"), "Assist.")
         agent_ask.assert_not_called()
-        assist.assert_called_once_with("hello")
+        assist.assert_called_once_with("hello", "http://homeassistant.local:8123")
 
     def test_the_reply_is_spoken_on_the_endpoint_that_asked(self):
         """Two endpoints, each with its own speaker. A request from one is answered on that one's speaker only."""

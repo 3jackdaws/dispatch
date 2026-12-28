@@ -8,7 +8,7 @@ session. The front agent's own transcript reader leaves workers' sessions out (a
 A supervisor (a detached process per worker, so it outlives the turn that started it) starts the session, pastes the
 task in, and follows the transcript (agent.Transcript, pinned to the worker's session). Each time a turn ends with
 nothing queued and no background task still out (Background: a Bash or Agent run in the background whose notification
-hasn't come, or the count in Claude Code's footer), it pastes a report into the notes agent's session (`report_to`, default ~/notes) with agent.Agent,
+hasn't come, or the count in Claude Code's footer), it pastes a report into the notes agent's session (`report_to`, default the notes folder's) with agent.Agent,
 for <endpoint> when one was given (Claude gets it as hook context). The session then stays up for follow-ups (`dispatch work tell`), each
 reported the same way, until it's closed: `dispatch work close`, or after `close_after` seconds idle (default 2 hours).
 
@@ -46,11 +46,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from dispatch import places  # noqa: E402
 from dispatch.voice import agent as agents  # noqa: E402
 from dispatch.voice.agent import SESSION_ENV, in_home  # noqa: E402
 
 STATE = agents.WORKERS  # ~/.local/state/dispatch/workers, or $DISPATCH_WORKERS
-DEFAULT_REPORT = "~/notes"
 SCRIPT = os.path.abspath(__file__)
 RUNNING, IDLE, FAILED, CANCELLED, CLOSED = "running", "idle", "failed", "cancelled", "closed"
 OPEN = (RUNNING, IDLE, CANCELLED)  # its session is up: it can be told more
@@ -435,7 +435,7 @@ class Workers:
 
     # -- the calling agent's side
 
-    def start(self, prompt, directory, label=None, endpoint=None, report_to=DEFAULT_REPORT, title=None,
+    def start(self, prompt, directory, label=None, endpoint=None, report_to=None, title=None,
               close_after=CLOSE_AFTER):
         """Record the worker and start its supervisor. With no title, the task's first sentence stands in until the
         supervisor has a model's (title_auto)."""
@@ -447,7 +447,7 @@ class Workers:
         title = clip(title, TITLE_CLIP) if title and title.strip() else None
         meta = {"id": wid, "prompt": prompt, "title": title or fallback_title(prompt), "title_auto": not title,
                 "dir": directory, "label": label or None, "endpoint": endpoint or None,
-                "report_to": in_home(report_to), "status": RUNNING, "pid": None,
+                "report_to": in_home(report_to or places.folder()), "status": RUNNING, "pid": None,
                 "session": str(uuid.uuid4()), "transcript": None, "screen": screen_name(wid),
                 "close_after": close_after, "started": self.clock(), "ended": None, "error": None,
                 "tells": 0, "last_tell": None, "reports": 0, "delivered": None}
@@ -870,7 +870,7 @@ def cli(argv=None, workers=None):
     p.add_argument("-t", "--title", help="a human-readable title (3 to 7 words) for the Agent tab and the HUD; "
                    "default: one a model makes from the task")
     p.add_argument("-e", "--endpoint", help="the endpoint (room) the report is for, so the agent knows where to speak")
-    p.add_argument("--report-to", default=DEFAULT_REPORT, help="the agent session the report goes to (default: ~/notes)")
+    p.add_argument("--report-to", help="the agent session the report goes to (default: the notes folder's)")
     p.add_argument("--close-after", type=float, default=CLOSE_AFTER / 60, metavar="MIN",
                    help="close its session after this many minutes idle (default: 120)")
     a = p.parse_args(argv)

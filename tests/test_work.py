@@ -226,7 +226,7 @@ class StartTest(WorkTest):
     def test_defaults_and_rejects(self):
         w = self.workers()
         meta = w.start("x", self.folder)
-        self.assertEqual(meta["report_to"], os.path.expanduser("~/notes"))
+        self.assertEqual(meta["report_to"], work.places.folder())
         self.assertIsNone(meta["label"])
         with self.assertRaises(ValueError):
             w.start("   ", self.folder)

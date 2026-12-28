@@ -28,7 +28,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dispatch import notes_site  # noqa: E402
+from dispatch import places  # noqa: E402
 from dispatch.notes_viewer import auth  # noqa: E402
 
 ROUTE = "/api/voice/shortcut"
@@ -113,11 +113,11 @@ def main():
                    help="wait for the reply and show it as text, instead of opening the Agent page")
     args = p.parse_args()
     try:
-        site = notes_site.clean_site(args.site) or notes_site.site()
+        site = places.clean_site(args.site) or places.site()
     except ValueError as e:
         sys.exit(str(e))
     if not site:
-        sys.exit(notes_site.UNSET + ", or give it with --site")
+        sys.exit(places.UNSET + ", or give it with --site")
     if not auth.TOKEN_PATH.is_file():
         sys.exit(f"no token at {auth.TOKEN_PATH}: start the notes viewer once (make notes-install)")
     build(site, auth.TOKEN_PATH.read_text().strip(), args.out, args.show_result)

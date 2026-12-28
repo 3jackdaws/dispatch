@@ -31,6 +31,7 @@ from .voice.targets import origin_tag
 HOUSE_DIR = os.path.expanduser(os.environ.get("DISPATCH_HOUSE_DIR") or "~/.dispatch/house")
 CLAUDE_JSON = os.path.expanduser("~/.claude.json")  # where Claude Code keeps its MCP servers (the home-assistant entry)
 SERVER = "home-assistant"
+HA_MCP = r"https?://[^/]+/(api/mcp|mcp_server/)"  # Home Assistant's own MCP server, by its path
 SCHEDULE_SERVER = "dispatch-schedule"
 ALLOWED = f"mcp__{SERVER}__*,mcp__{SCHEDULE_SERVER}__*"
 TIMEOUT_SEC = 90  # a request that takes longer than this falls back to Assist
@@ -68,15 +69,19 @@ def _python():
     return "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
 
 
-def mcp_config(endpoint=None):
+def mcp_config(endpoint=None, url=""):
     """The MCP config for the house agent, written at each request: the home-assistant entry as Claude Code has it, and
     the schedule tools fixed to endpoint (the id of the one the request came from). It holds the Home Assistant token,
-    so the file is private (0600) and lives in ~/.dispatch, never in the repository."""
+    so the file is private (0600) and lives in ~/.dispatch, never in the repository. url: Home Assistant's address if the
+    user has set one ("home" in the settings). It takes the place of the entry's, when that is Home Assistant's own MCP
+    server and not some other one in between."""
     try:
         with open(CLAUDE_JSON) as f:
             entry = json.load(f)["mcpServers"][SERVER]
     except (OSError, ValueError, KeyError, TypeError):
         raise HouseError(f"no {SERVER} MCP server in ~/.claude.json")
+    if url and re.match(HA_MCP, str(entry.get("url") or "")):
+        entry = {**entry, "url": re.sub(r"^https?://[^/]+", url, entry["url"])}
     sched = {"type": "stdio", "command": _python(), "args": ["-I", os.path.abspath(schedule.__file__), "mcp"],
              "env": {"DISPATCH_ENDPOINT": endpoint or "", "DISPATCH_PORT": os.environ.get("DISPATCH_PORT", "8881")}}
     os.makedirs(HOUSE_DIR, exist_ok=True)
@@ -143,11 +148,11 @@ def _forget():
 LAST = {"at": None, "ok": None, "detail": ""}  # the last request: when, whether it was answered, and what went wrong (status)
 
 
-def ask(text, run=subprocess.run, claude=None, origin=None, endpoint=None):
+def ask(text, run=subprocess.run, claude=None, origin=None, endpoint=None, url=""):
     """What the house agent says in reply to text (_ask), and the outcome kept in LAST for the Status tab. origin is the
-    endpoint (room) the request was said on, which the agent is told; endpoint is its id, where its schedule tools act."""
+    endpoint (room) the request was said on, which the agent is told; endpoint is its id, where its schedule tools act; url as for mcp_config."""
     try:
-        reply = _ask(origin_tag(origin) + text, run=run, claude=claude, endpoint=endpoint)
+        reply = _ask(origin_tag(origin) + text, run=run, claude=claude, endpoint=endpoint, url=url)
     except HouseError as e:
         LAST.update(at=time.time(), ok=False, detail=str(e)[:200])
         raise
@@ -155,13 +160,13 @@ def ask(text, run=subprocess.run, claude=None, origin=None, endpoint=None):
     return reply
 
 
-def _ask(text, run=subprocess.run, claude=None, endpoint=None):
+def _ask(text, run=subprocess.run, claude=None, endpoint=None, url=""):
     """What the house agent says in reply to text, after it has acted on it. Raises HouseError when it can't answer; the
     caller then falls back to Home Assistant's Assist."""
     claude = claude or agent.find_claude()
     if not claude:
         raise HouseError("can't find the claude command")
-    mcp_path = mcp_config(endpoint)
+    mcp_path = mcp_config(endpoint, url)
     sid, resume = _session_state()
     argv = command(claude, mcp_path, (sid, resume), text)
     env = {k: v for k, v in os.environ.items() if k not in agent.SESSION_ENV}  # a Claude Code session's variables

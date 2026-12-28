@@ -56,7 +56,7 @@ class Site(unittest.TestCase):
         token = Path(tempfile.mkdtemp()) / "token"
         token.write_text("tok-123\n")
         with mock.patch.object(sys, "argv", ["build_shortcut", *args]), mock.patch.object(build_shortcut.auth, "TOKEN_PATH", token), \
-                mock.patch.object(build_shortcut.notes_site, "_notes", return_value=settings), \
+                mock.patch.object(build_shortcut.places, "_group", return_value=settings), \
                 mock.patch.object(build_shortcut, "build", side_effect=SystemExit("built")) as build, \
                 self.assertRaises(SystemExit) as stop:
             build_shortcut.main()

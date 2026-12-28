@@ -4,9 +4,9 @@ import os
 import secrets
 from pathlib import Path
 
-from .. import notes_site
+from .. import places
 
-TOKEN_PATH = notes_site.token_file()
+TOKEN_PATH = places.token_file()
 COOKIE = "nv_auth"
 COOKIE_MAX_AGE = 10 * 365 * 24 * 3600  # long-lived, so an installed web app keeps working
 

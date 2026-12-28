@@ -24,7 +24,7 @@ console.log(JSON.stringify({
   heads: [head({ ok: 9 }), head({ ok: 9, warn: 1 }), head({ ok: 9, warn: 3 }), head({ ok: 9, warn: 2, down: 1 }), head({ down: 2 })],
   of: [of("Service", "Endpoint Office"), of("Service", "Kokoro (speech)"), of("Service", "Version"),
        of("Launch agents", "local.dispatch"), of("Launch agents", "local.dispatch-notes"), of("Logs", "Service log, last hour"),
-       of("Notes viewer", "On this Mac (port 8890)"), of("Home Assistant", "http://tiamat.local:8123"),
+       of("Notes viewer", "On this Mac (port 8890)"), of("Home Assistant", "http://homeassistant.local:8123"),
        of("GPU", "Metal memory"), of("Backups", "Backups")],
 }))
 """
@@ -47,7 +47,7 @@ class DeskStatus(unittest.TestCase):
         self.assertEqual(self.out["of"][:8], [
             ["Audio endpoints", "Office"], ["Speech in and out", "Kokoro (speech)"], ["Dispatch", "Version"],
             ["Dispatch", "local.dispatch"], ["Notes viewer", "local.dispatch-notes"], ["Dispatch", "Service log, last hour"],
-            ["Notes viewer", "On this Mac (port 8890)"], ["Home control", "http://tiamat.local:8123"]])
+            ["Notes viewer", "On this Mac (port 8890)"], ["Home control", "http://homeassistant.local:8123"]])
 
     def test_a_group_it_does_not_know_goes_under_other_with_its_name(self):
         self.assertEqual(self.out["of"][8:], [["Other", "GPU · Metal memory"], ["Other", "Backups"]])

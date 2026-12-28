@@ -303,8 +303,8 @@ def make_handler(token: str):
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
             except (files.Forbidden, PermissionError) as e:
                 return self._json(403, {"error": str(e)}, head=head)
-            except files.NotFound:
-                return self._json(404, {"error": "not found"}, head=head)
+            except files.NotFound as e:
+                return self._json(404, {"error": str(e)}, head=head)
             except OSError:
                 return self._json(404, {"error": "not found"}, head=head)
             return self._json(404, {"error": "not found"}, head=head)

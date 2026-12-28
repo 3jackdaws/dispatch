@@ -66,6 +66,18 @@ class PhoneSetup(unittest.TestCase):
         self.assertEqual(self.save("").json()["config"]["notes"]["site"], "")
         self.assertEqual(self.get().status_code, 404)
 
+    def test_the_folder_and_home_assistants_address(self):
+        self.svc.settings_changed, self.svc.audio.poke = mock.Mock(), mock.Mock()
+        client = TestClient(self.app, client=("127.0.0.1", 50000))
+        folder = tempfile.mkdtemp()
+        r = client.post("/v1/config", json={"notes": {"folder": folder, "site": ""}, "home": {"url": "http://HA.example:8123/"}})
+        cfg = r.json()["config"]
+        self.assertEqual((cfg["notes"]["folder"], cfg["notes"]["site"], cfg["home"]["url"]), (folder, "", "http://ha.example:8123"))
+        r = client.post("/v1/config", json={"notes": {"folder": "/no/such/notes"}, "home": {"url": "ha.example"}})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(len(r.json()["errors"]), 2)
+        self.assertEqual(self.svc.config.get()["notes"]["folder"], folder)
+
     def test_no_token_yet(self):
         os.remove(self.token)
         r = self.get()

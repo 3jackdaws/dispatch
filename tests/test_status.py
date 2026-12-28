@@ -136,6 +136,12 @@ class Notes(unittest.TestCase):
         self.assertEqual(self.public("https://notes.example.com", None, "timed out")[0]["status"], DOWN)
         self.assertEqual(self.public("https://notes.example.com", 502, None)[0]["status"], WARN)
 
+    def test_a_notes_folder_that_isnt_there_is_said(self):
+        with mock.patch.dict(os.environ, {"NOTES_VIEWER_ROOT": ""}):
+            it, = status.folder_checks({"notes": {"folder": "/no/such/notes"}})
+            self.assertIn("/no/such/notes", it["detail"])
+            self.assertEqual(status.folder_checks({"notes": {"folder": "/tmp"}}), [])
+
     def test_the_public_site_is_left_out_when_unset_and_not_asked_when_unusable(self):
         self.assertEqual((self.public("", 401, None), self.asked), ([], []))
         it, = self.public("http://notes.example.com", 401, None)
@@ -178,7 +184,7 @@ class HomeAssistant(unittest.TestCase):
             tok = os.path.join(d, "token.txt")
             with open(tok, "w") as f:
                 f.write("abc\n")
-            it = status.home_check(probe=probe, token_file=tok, url="http://ha.local:8123/")
+            it = status.home_check({"home": {"url": "http://ha.local:8123/"}}, probe=probe, token_file=tok)
         self.assertEqual(it["status"], OK)
         self.assertEqual(seen["headers"], {"Authorization": "Bearer abc"})
         self.assertLessEqual(seen["timeout"], 5)
@@ -189,9 +195,17 @@ class HomeAssistant(unittest.TestCase):
             tok = os.path.join(d, "token.txt")
             with open(tok, "w") as f:
                 f.write("x")
-            self.assertEqual(status.home_check(lambda *a, **k: (401, None), tok, "http://h")["status"], WARN)
-            self.assertEqual(status.home_check(lambda *a, **k: (None, "down"), tok, "http://h")["status"], DOWN)
-            self.assertEqual(status.home_check(lambda *a, **k: (200, None), os.path.join(d, "none"), "http://h")["status"], WARN)
+            self.assertEqual(status.home_check({"home": {"url": "http://h"}}, lambda *a, **k: (401, None), tok)["status"], WARN)
+            self.assertEqual(status.home_check({"home": {"url": "http://h"}}, lambda *a, **k: (None, "down"), tok)["status"], DOWN)
+            self.assertEqual(status.home_check({"home": {"url": "http://h"}}, lambda *a, **k: (200, None), os.path.join(d, "none"))["status"], WARN)
+
+
+    def test_the_usual_address_when_none_is_set_and_an_unusable_one_is_said(self):
+        with mock.patch.dict(os.environ, {"DISPATCH_HOME_URL": ""}):
+            self.assertEqual(status.home_check({}, lambda *a, **k: (200, None), "/none")["name"], "http://homeassistant.local:8123")
+            it = status.home_check({"home": {"url": "ha.local"}}, None, "/none")
+        self.assertEqual(it["status"], WARN)
+        self.assertIn("http:// or https://", it["detail"])
 
 
 class Log(unittest.TestCase):

@@ -283,7 +283,7 @@ class WebTools(unittest.TestCase):
         self.assertEqual(run.calls[-1][3], "close")
 
     def test_only_web_pages(self):
-        for url in ("file:///etc/passwd", "http://localhost:8080", "http://tiamat.local", "http://192.168.1.194/",
+        for url in ("file:///etc/passwd", "http://localhost:8080", "http://server.local", "http://192.168.1.194/",
                     "javascript:alert(1)", "chrome://settings", ""):
             self.assertIsNone(quick_web.web_url(url), url)
         self.assertEqual(quick_web.web_url("https://example.com/x"), "https://example.com/x")

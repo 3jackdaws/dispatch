@@ -25,7 +25,7 @@ from .audio import AudioEngine
 from .browser import Browser, WebSink
 from .config import Config
 from .log import get
-from . import house, quick, schedule, transcripts
+from . import house, places, quick, schedule, transcripts
 from .home import ask
 from .tts import TTS, Job
 from .voice.pipeline import WakeRace
@@ -803,12 +803,13 @@ class Service:
         req = schedule.parse_request(text)
         if req is not None:
             return self.timer_request(req, endpoint)
-        if self.config.get()["voice"].get("home_mode", "agent") == "agent":
+        cfg = self.config.get()
+        if cfg["voice"].get("home_mode", "agent") == "agent":
             try:
-                return house.ask(text, origin=origin, endpoint=endpoint)
+                return house.ask(text, origin=origin, endpoint=endpoint, url=places.own_home_url(cfg))
             except house.HouseError as e:
                 log.warning("the house agent failed, Assist answers instead: %s", e)
-        return ask(text)
+        return ask(text, places.home_url(cfg))
 
     # -- the schedule: timers, alarms and scheduled requests
 

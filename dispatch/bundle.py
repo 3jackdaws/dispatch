@@ -27,7 +27,7 @@ from Foundation import NSObject, NSURL, NSURLRequest
 from PyObjCTools import AppHelper
 from WebKit import WKWebView, WKWebViewConfiguration
 
-from . import __version__, log as logmod, notes_site
+from . import __version__, log as logmod, places
 from .window_glass import GlassWindow
 from menubar import BASE, Menu
 
@@ -35,7 +35,7 @@ SERVICE_LABEL = "local.dispatch"
 UI_LABEL = "local.dispatch-ui"
 WINDOW_SIZE = (1200, 800)  # wide enough for the notes viewer's desktop layout (a sidebar, the Sub-agents panel)
 NOTES_URL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the window's page
-NOTES_TOKEN = notes_site.token_file()  # the notes viewer's token
+NOTES_TOKEN = places.token_file()  # the notes viewer's token
 UI_LOG = os.environ.get("DISPATCH_UI_LOG") or os.path.expanduser("~/Library/Logs/dispatch-ui.log")
 UI_LOCK = os.environ.get("DISPATCH_UI_LOCK") or os.path.expanduser("~/Library/Caches/com.ian.dispatch/ui.lock")
 

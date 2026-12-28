@@ -39,7 +39,7 @@ def iso(t):
 
 
 def scrub(obj):
-    s = json.dumps(obj).replace(os.path.expanduser("~"), HOME).replace("tiamat.local", "homeassistant.local")
+    s = json.dumps(obj).replace(os.path.expanduser("~"), HOME)
     return json.loads(s)
 
 

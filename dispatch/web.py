@@ -13,7 +13,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import endpoints, log as logmod, notes_site, schedule, status as status_checks, watchdog as wdog
+from . import endpoints, log as logmod, places, schedule, status as status_checks, watchdog as wdog
 from .tts import Job, SR, blend
 from .audio import OutputUnavailable
 from .service import SYSTEM_SOUNDS, VOICE_EVENTS, launch_terminals
@@ -38,7 +38,7 @@ def _sse_line(ev):
 ACTIONS_OK = ("type", "claude:", "agent:")
 TELL_MAX = 8000  # characters of a follow-up typed to a worker
 PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility"}
-NOTES_TOKEN = notes_site.token_file()  # the notes viewer's token
+NOTES_TOKEN = places.token_file()  # the notes viewer's token
 NOTES_LOCAL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the notes viewer on this Mac: the app's pages
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
@@ -248,11 +248,11 @@ def create_app(svc):
         if not local_page(request):
             return JSONResponse({"error": "only from this Mac"}, status_code=403)
         try:
-            site = notes_site.site(svc.config.get())
+            site = places.site(svc.config.get())
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=404)
         if not site:
-            return JSONResponse({"error": notes_site.UNSET}, status_code=404)
+            return JSONResponse({"error": places.UNSET}, status_code=404)
         try:
             token = NOTES_TOKEN.read_text().strip()
         except OSError:
@@ -328,9 +328,9 @@ def create_app(svc):
     @app.post("/v1/config")
     async def config(request: Request):
         body = await request.json()
-        # not the notes site as it was typed: a pasted link can hold the token (what is saved is logged below)
+        # not an address as it was typed: a pasted link can hold the token (what is saved is logged below)
         logmod.get("service").info("config request from %s UA=%r body=%s", request.client,
-                                   request.headers.get("user-agent"), json.dumps({**body, "notes": "..."} if "notes" in body else body))
+                                   request.headers.get("user-agent"), json.dumps({k: v if k not in ("notes", "home") else "..." for k, v in body.items()}))
         changes, errors = {}, []
         if "tts" in body:
             t = body["tts"] or {}
@@ -360,11 +360,13 @@ def create_app(svc):
                 except (TypeError, ValueError):
                     errors.append("HUD height: a % of the screen")
             changes["hud"] = hud
-        if "site" in (body.get("notes") or {}):
-            try:
-                changes["notes"] = {"site": notes_site.clean_site(body["notes"]["site"])}
-            except ValueError as e:
-                errors.append(str(e))
+        for group, key, clean in (("notes", "folder", places.clean_folder), ("notes", "site", places.clean_site),
+                                  ("home", "url", places.clean_home)):
+            if key in (body.get(group) or {}):
+                try:
+                    changes.setdefault(group, {})[key] = clean(body[group][key])
+                except ValueError as e:
+                    errors.append(str(e))
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
         if changes:

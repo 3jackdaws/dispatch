@@ -72,9 +72,9 @@ notes-status:
 	@launchctl print gui/$(UID)/$(NOTES) 2>/dev/null | grep -E '^\s+state =' | head -1 || echo 'not loaded'
 	@curl -s -m 3 localhost:$(NOTES_PORT)/healthz && echo || echo "notes viewer not answering on :$(NOTES_PORT)"
 
-# The URL to open on the phone (includes the token, from the file that dispatch/notes_site.py names).
+# The URL to open on the phone (includes the token, from the file that dispatch/places.py names).
 notes-url:
-	@file=$$($(PY) -m dispatch.notes_site) && tok=$$(cat "$$file") || exit 1; ip=$$(/usr/sbin/ipconfig getifaddr en0); \
+	@file=$$($(PY) -m dispatch.places) && tok=$$(cat "$$file") || exit 1; ip=$$(/usr/sbin/ipconfig getifaddr en0); \
 		echo "http://$$ip:$(NOTES_PORT)/?token=$$tok"; \
 		echo "http://$$(scutil --get LocalHostName 2>/dev/null || hostname -s).local:$(NOTES_PORT)/?token=$$tok"
 

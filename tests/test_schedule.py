@@ -370,7 +370,7 @@ class ServiceTest(unittest.TestCase):
     def test_other_home_requests_go_to_the_house_agent_with_the_endpoint(self):
         with mock.patch.object(service.house, "ask", return_value="Done.") as house_ask:
             self.svc.ask_home("set an alarm for 7", origin="Kitchen", endpoint="kitchen")
-        house_ask.assert_called_once_with("set an alarm for 7", origin="Kitchen", endpoint="kitchen")
+        house_ask.assert_called_once_with("set an alarm for 7", origin="Kitchen", endpoint="kitchen", url="")
 
 
 class EventsTest(unittest.TestCase):

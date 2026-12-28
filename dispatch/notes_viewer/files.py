@@ -11,8 +11,11 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote
 
-NOTES_ROOT = Path(os.environ.get("NOTES_VIEWER_ROOT") or os.path.expanduser("~/notes")).resolve()
+from .. import places
 
+NOTES_ROOT = Path(places.folder()).resolve()
+
+MISSING = f"There is no notes folder at {NOTES_ROOT}. Create it, or set another one on the Mac's Status tab."
 MARKDOWN_EXT = {".md", ".markdown", ".mdx"}
 HTML_EXT = {".html", ".htm"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".avif", ".bmp"}
@@ -213,7 +216,7 @@ def list_dir(rel: str) -> dict:
     picture its width and height (picture_size)."""
     target = resolve(rel)
     if not target.is_dir():
-        raise NotFound("not a folder")
+        raise NotFound(MISSING if target == NOTES_ROOT else "not found")
     current_rel = rel_of(target)
     entries = []
     with os.scandir(target) as it:

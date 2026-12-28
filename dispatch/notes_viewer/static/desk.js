@@ -176,12 +176,19 @@
           </div>
         </section>
         <section class="sgroup">
+          <h3>Folders and addresses</h3>
+          <div class="drow"><label for="notesFolder" title="The folder the notes app shows. Workers report to its agent. Wake phrases have their own folders, on the Voice input page.">Notes folder</label>
+            <input id="notesFolder" type="text" size="28" placeholder="~/notes" autocomplete="off" spellcheck="false"></div>
+          <div class="drow"><label for="notesSite" title="The https address the phone opens the notes app at. The phone gets the app's token for it.">Notes site address</label>
+            <input id="notesSite" type="text" inputmode="url" size="28" placeholder="not set, such as https://notes.example.com" autocomplete="off" spellcheck="false"></div>
+          <div class="drow"><label for="homeUrl" title="Its token is in ~/.config/ha/token.txt">Home Assistant address</label>
+            <input id="homeUrl" type="text" inputmode="url" size="28" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false"></div>
+          <div class="hrow btns"><button id="placesSave">Save</button> <span id="placesMsg" class="msg"></span></div>
+        </section>
+        <section class="sgroup">
           <h3>Phone setup</h3>
           <div class="msg">The Android app (Dispatch on the side button) scans this to set itself up: it holds the notes site's
             link with its token, so show it only to your own phone.</div>
-          <div class="drow"><label for="notesSite" title="The https address the phone opens the notes app at, such as https://notes.example.com. The phone gets the app's token for it.">Notes site address</label>
-            <span class="hrow"><input id="notesSite" type="text" inputmode="url" size="28" placeholder="https://notes.example.com" autocomplete="off" spellcheck="false">
-              <button id="notesSiteSave" class="small">Save</button> <span id="notesSiteMsg" class="msg"></span></span></div>
           <div class="hrow btns"><button id="phoneQrShow">Show the QR code</button></div>
           <div id="phoneQr"></div>
         </section>
@@ -201,7 +208,8 @@
     root.querySelectorAll("[data-icon]").forEach(t => t.append(window.agentView.icon(t.dataset.icon)));
     const $ = id => root.querySelector("#" + id);
     let status = null;
-    let shownSite = null; // the notes site's saved address, as last put in its field
+    const PLACES = [["notesFolder", "notes", "folder"], ["notesSite", "notes", "site"], ["homeUrl", "home", "url"]];
+    const shownPlaces = {}; // field -> its saved value, as last put in it
     let voiceEv = null, transcript = null; // the last voice event, and what's being dictated
 
     function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
@@ -718,8 +726,7 @@
       $("tSpeaking").textContent = s.tts.speaking ? "yes" : "no";
       $("tQueued").textContent = s.tts.queued;
       const tv = s.tts.voice || {};
-      const site = (status.config.notes || {}).site || "";
-      if (site !== shownSite) { shownSite = site; $("notesSite").value = site; } // only a change: not over what is typed
+      showPlaces(s.config);
       if (!editing("ttsVoice")) $("ttsVoice").value = tv.voice || "";
       if (!editing("ttsSpeed")) $("ttsSpeed").value = tv.speed || "";
       renderEndpoints(s.endpoints);
@@ -1079,13 +1086,24 @@
 
     // Phone setup: the notes site's link as a QR code (GET /v1/phone-setup, this Mac only), drawn here (vendor/qrcode.js)
     const hideQr = () => { $("phoneQr").replaceChildren(); $("phoneQrShow").textContent = "Show the QR code"; };
-    $("notesSiteSave").onclick = async () => {
+    // Folders and addresses: a field is filled in when its saved value changes, so not over what is being typed
+    function showPlaces(config) {
+      for (const [id, group, key] of PLACES) {
+        const value = (config[group] || {})[key] || "";
+        if (value !== shownPlaces[id]) shownPlaces[id] = $(id).value = value;
+      }
+    }
+    $("placesSave").onclick = async () => {
+      const folder = shownPlaces.notesFolder, changes = {};
+      for (const [id, group, key] of PLACES) (changes[group] ||= {})[key] = $(id).value;
       try {
-        const saved = await api("/v1/config", { notes: { site: $("notesSite").value } });
-        $("notesSite").value = saved.config.notes.site;
+        const saved = await api("/v1/config", changes);
+        for (const [id] of PLACES) delete shownPlaces[id]; // as they were saved, tidied
+        showPlaces(saved.config);
         hideQr(); // it was for the old address
-        flash($("notesSiteMsg"), "saved");
-      } catch (e) { flash($("notesSiteMsg"), e.message, true); }
+        flash($("placesMsg"), folder === shownPlaces.notesFolder ? "saved, and in use now"
+          : "saved. For the new notes folder, run make notes-restart in Dispatch's folder");
+      } catch (e) { flash($("placesMsg"), e.message, true); }
       loadStatus();
     };
     $("phoneQrShow").onclick = async () => {

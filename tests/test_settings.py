@@ -62,6 +62,34 @@ class UnreadableFile(unittest.TestCase):
             with open(path + ".bad") as f:
                 self.assertIn('"height": 70', f.read())
 
+    def test_a_new_users_wake_phrase_follows_the_notes_folder_until_there_are_phrases_of_their_own(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+
+            def action():
+                saved = Config(path).get()["voice"]["wake_phrases"]
+                self.assertEqual(config.get()["voice"]["wake_phrases"], saved)
+                return saved[1]["action"]
+            config = Config(path)
+            self.assertEqual(action(), "agent:~/notes")
+            config.update({"hud": {"height": 60}})  # the first save doesn't settle it
+            config.update({"notes": {"folder": "~/Documents/notes"}})
+            self.assertEqual(action(), "agent:~/Documents/notes")
+            config.update({"voice": {"wake_phrases": [{"phrase": "Input", "action": "type"}, {"phrase": "Hal", "action": "agent:~/x"}]}})
+            config.update({"notes": {"folder": "~/elsewhere"}})
+            self.assertEqual(action(), "agent:~/x")
+
+    def test_an_existing_users_wake_phrases_stay(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            mine = [{"phrase": "Input", "action": "type"}, {"phrase": "Computer", "action": "agent:~/notes"}]
+            with open(path, "w") as f:
+                json.dump({"voice": {"wake_phrases": mine}}, f)
+            config = Config(path)
+            config.update({"notes": {"folder": "~/other"}})
+            self.assertEqual(config.get()["voice"]["wake_phrases"], mine)
+            self.assertEqual(Config(path).get()["voice"]["wake_phrases"], mine)
+
     def test_a_first_run_says_nothing(self):
         with tempfile.TemporaryDirectory() as d, self.assertNoLogs("dispatch.config"):
             Config(os.path.join(d, "config.json"))

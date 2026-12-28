@@ -19,6 +19,14 @@ PATH = os.environ.get("DISPATCH_CONFIG") or os.path.expanduser("~/.config/dispat
 SPEAK = os.path.expanduser("~/.local/bin/speak")  # the speech command, if it is installed: a wake phrase stops it
 SPEAKERPHONE = "EMEET OfficeCore M0 Plus"
 
+NOTES_FOLDER = "~/notes"  # unless notes.folder is set
+
+
+def default_phrases(folder):
+    """The wake phrases of someone who hasn't chosen any."""
+    return [{"phrase": "Input", "action": "type"}, {"phrase": "Computer", "action": f"agent:{folder or NOTES_FOLDER}"}]
+
+
 DEFAULTS = {
     # The first endpoint is the one the dial's commands, the menu bar's devices and speech without an endpoint use.
     "endpoints": [endpoints.new("Office", SPEAKERPHONE, SPEAKERPHONE, "private", id="office")],
@@ -28,7 +36,7 @@ DEFAULTS = {
     # voice/launch.py's TERMINALS), None for the system's default terminal.
     "voice": {
         "enabled": True, "wake": True,
-        "wake_phrases": [{"phrase": "Input", "action": "type"}, {"phrase": "Computer", "action": "agent:~/notes"}],
+        "wake_phrases": default_phrases(NOTES_FOLDER),
         "submit_word": "submit", "auto_submit": "smart", "agent_window": 30, "submit_sound": "Blow",
         "on_wake": f"{shlex.quote(SPEAK)} --stop" if os.access(SPEAK, os.X_OK) else "", "terminal": None,
         # home_mode: what a home wake phrase asks. "agent": the house agent (house.py), which falls back to "assist"
@@ -43,9 +51,10 @@ DEFAULTS = {
     # The HUD (the menu bar app's panel at the top right of the screen) while dictating to an agent.
     # height: the tallest it grows, in % of the screen, before the oldest messages go off the top.
     "hud": {"enabled": True, "height": 50},
-    # The notes viewer. site: its public https address, which the phone opens (notes_site.py); empty: no phone setup.
+    # The notes viewer. folder: the notes; empty: NOTES_FOLDER. site: its public https address, which the phone opens (places.py); empty: no phone setup.
     # token_file: where its token is kept; empty: notes-viewer.token in the checkout.
-    "notes": {"site": "", "token_file": ""},
+    "notes": {"folder": "", "site": "", "token_file": ""},
+    "home": {"url": ""},  # Home Assistant's address; empty: places.HOME_URL
 }
 
 
@@ -61,14 +70,22 @@ class Config:
         self.path = path
         self.lock = threading.Lock()
         self.data = copy.deepcopy(DEFAULTS)
+        self.own_phrases = False  # the user's wake phrases, or a new user's: those follow notes.folder and aren't saved
         try:
             with open(path) as f:
-                self.data = _merge(DEFAULTS, json.load(f))
+                found = json.load(f)
+            self.data = _merge(DEFAULTS, found)
+            self.own_phrases = "wake_phrases" in (found.get("voice") or {})
         except FileNotFoundError:
             pass  # first run: the defaults
         except (OSError, ValueError) as e:  # a mistake in an edit by hand, say: the next save rewrites the file, so keep it
             self._keep_unreadable(e)
         self.data["endpoints"] = [endpoints.normalise(e) for e in self.data["endpoints"]]
+        self._follow_folder()
+
+    def _follow_folder(self):
+        if not self.own_phrases:
+            self.data["voice"]["wake_phrases"] = default_phrases((self.data.get("notes") or {}).get("folder"))
 
     def _keep_unreadable(self, error):
         kept = self.path + ".bad"
@@ -86,9 +103,13 @@ class Config:
         """Merge changes into the settings and save them; returns the new settings. A list (the endpoints) is replaced."""
         with self.lock:
             self.data = _merge(self.data, changes)
+            self.own_phrases = self.own_phrases or "wake_phrases" in (changes.get("voice") or {})
+            self._follow_folder()
+            saved = self.data if self.own_phrases else {**self.data, "voice": {k: v for k, v in self.data["voice"].items()
+                                                                               if k != "wake_phrases"}}
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             tmp = self.path + ".tmp"
             with open(tmp, "w") as f:
-                json.dump(self.data, f, indent=2)
+                json.dump(saved, f, indent=2)
             os.replace(tmp, self.path)
             return copy.deepcopy(self.data)

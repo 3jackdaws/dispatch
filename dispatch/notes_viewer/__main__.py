@@ -3,7 +3,7 @@ import argparse
 import logging
 import os
 
-from . import auth, server
+from . import auth, files, server
 
 log = logging.getLogger("notes_viewer")
 
@@ -20,18 +20,15 @@ def main():
     key = os.environ.get("DISPATCH_NOTES_TLS_KEY")
     httpd = server.build(args.host, args.port, token, cert, key)
     scheme = "https" if httpd.tls else "http"
-    log.info("serving %s on %s://%s:%d", files_root(), scheme, args.host, args.port)
+    log.info("serving %s on %s://%s:%d", files.NOTES_ROOT, scheme, args.host, args.port)
+    if not files.NOTES_ROOT.is_dir():
+        log.error("%s", files.MISSING)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
-
-
-def files_root():
-    from . import files
-    return files.NOTES_ROOT
 
 
 if __name__ == "__main__":

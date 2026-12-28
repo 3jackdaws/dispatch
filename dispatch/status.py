@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-from . import __version__, home, house, notes_site
+from . import __version__, home, house, places
 from .log import LOG_PATH
 from .voice import agent as claude_agent
 from .watchdog import INTERVAL_SEC as WATCHDOG_INTERVAL_SEC, STATE_PATH as WATCHDOG_STATE
@@ -193,7 +193,7 @@ def notes_local_check(probe=probe_http):
 def notes_public_checks(settings, probe=probe_http):
     """The notes site from outside (a HEAD, with no token), or nothing when its address isn't set."""
     try:
-        site = notes_site.site(settings)
+        site = places.site(settings)
     except ValueError as e:
         return [item("Notes viewer", "Public address", WARN, str(e))]
     if not site:
@@ -207,6 +207,13 @@ def notes_public_checks(settings, probe=probe_http):
     if code >= 400:  # refused or failing at the edge: the code is shown
         return [item("Notes viewer", name, WARN, f"reachable, but HTTP {code}")]
     return [item("Notes viewer", name, OK, f"reachable, HTTP {code}")]
+
+
+def folder_checks(settings):
+    """The notes folder, when it isn't there."""
+    path = places.folder(settings)
+    return [] if os.path.isdir(path) else [item("Notes viewer", "Notes folder", WARN, f"there is no folder {path}: create it, or "
+                                                "set another one below")]
 
 
 def house_checks(now=None, find_claude=claude_agent.find_claude, claude_json=house.CLAUDE_JSON):
@@ -234,9 +241,12 @@ def house_checks(now=None, find_claude=claude_agent.find_claude, claude_json=hou
     return out
 
 
-def home_check(probe=probe_http, token_file=home.TOKEN_FILE, url=None):
+def home_check(settings, probe=probe_http, token_file=home.TOKEN_FILE):
     """Home Assistant: its address, the token file, and whether the API answers with the token."""
-    base = (url or home.URL).rstrip("/")
+    try:
+        base = places.home_url(settings)
+    except ValueError as e:
+        return item("Home Assistant", "Address", WARN, str(e))
     try:
         with open(token_file) as f:
             token = f.read().strip()
@@ -332,9 +342,10 @@ def build(svc, now=None):
     jobs = {"launch": lambda: [launchd_check(label) for label in launch_jobs()],
             "service": lambda: service_checks(svc, now),
             "notes-local": lambda: [notes_local_check()],
+            "notes-folder": lambda: folder_checks(svc.config.get()),
             "notes-public": lambda: notes_public_checks(svc.config.get()),
             "house": lambda: house_checks(now),
-            "home": lambda: [home_check()],
+            "home": lambda: [home_check(svc.config.get())],
             "watchdog": lambda: [watchdog_check(now=now)],
             "log": lambda: [log_check(now=now)]}
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="status")
@@ -355,7 +366,7 @@ def build(svc, now=None):
 
 def _group_of(name):
     return {"launch": "Launch agents", "service": "Service", "notes-local": "Notes viewer",
-            "notes-public": "Notes viewer", "house": "House agent", "home": "Home Assistant", "watchdog": "Watchdog",
+            "notes-folder": "Notes viewer", "notes-public": "Notes viewer", "house": "House agent", "home": "Home Assistant", "watchdog": "Watchdog",
             "log": "Logs"}.get(name, "Service")
 
 

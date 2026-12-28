@@ -23,7 +23,8 @@ the Python packages. The models download into `~/.cache/huggingface` on first st
 ```sh
 uv venv --managed-python --python 3.12 .venv   # uv's own Python: the app bundle needs its libpython
 uv pip install -r requirements.txt             # about 200 packages
-make app       # build, install to ~/Applications, start at login
+make app             # build, install to ~/Applications, start at login
+make notes-install   # the notes app, which is also Dispatch's window
 ```
 
 Then, in System Settings > Privacy & Security, allow **Dispatch** for:
@@ -31,6 +32,18 @@ Then, in System Settings > Privacy & Security, allow **Dispatch** for:
 - **Microphone**
 - **Accessibility** (typing dictation)
 - **Automation** for System Events and Terminal
+
+**Set your paths.** Open Dispatch's window from the menu bar and go to the Status tab, Folders and addresses. Leave a field
+empty for its default.
+
+| Setting | Default | Where to change it |
+| --- | --- | --- |
+| Notes folder | `~/notes` (create it, or choose another) | Status tab, then `make notes-restart` |
+| Home Assistant's address | `http://homeassistant.local:8123` | Status tab |
+| Home Assistant's token | the file `~/.config/ha/token.txt` | put a long-lived access token in it |
+| Notes site: the https address for your phone | none: no phone setup until it's set | Status tab |
+| Where a wake phrase's agent works | the notes folder, until you change a wake phrase | Voice input page |
+| The notes app's token file | `notes-viewer.token` in this folder | `notes.token_file` in the [config](#config) |
 
 The models take about 30 s to load (⏳ in the menu bar). Then say **"Computer"**, your request, and **"submit"**.
 
@@ -324,7 +337,7 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
 ```
 
 - **Options**: `-d` the folder it works in (default: this one), `-l` a label, `-t`/`--title` a short human-readable
-  title, `-e` the endpoint the report is for, `--report-to` the agent session the report goes to (default `~/notes`,
+  title, `-e` the endpoint the report is for, `--report-to` the agent session the report goes to (default the notes folder's,
   the notes agent), and `--close-after` the minutes idle before its session is closed (default 120).
 - **Title**: without `--title`, the task's first sentence (clipped) stands in until the worker's supervisor has asked
   Claude Haiku for a 3 to 7 word one (`claude -p --model haiku`, no tools, a few seconds, before the worker starts). If
@@ -392,7 +405,7 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
 
 ## Phone app (notes viewer)
 
-A web app for the phone: browse and read the notes folder (`~/notes`), follow the notes agent's current Claude Code
+A web app for the phone: browse and read the notes folder (`~/notes`, or [your own](#config)), follow the notes agent's current Claude Code
 session and its workers, start or stop the voice service, mute endpoints, see and cancel what is scheduled, and talk or type to
 Dispatch.
 
@@ -534,18 +547,23 @@ only while the service is stopped.
             "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,
             "speaker_wake_threshold": 0.60},
   "hud": {"enabled": true, "height": 50},
-  "notes": {"site": "https://notes.example.com", "token_file": ""}
+  "notes": {"folder": "~/notes", "site": "https://notes.example.com", "token_file": ""},
+  "home": {"url": "http://homeassistant.local:8123"}
 }
 ```
 
 - An endpoint's `wake_phrases`: `null` hears all of them. An entry is a phrase (uses its global target) or
   `{"phrase", "action"}` (its own target).
-- `home_mode`: `agent` (the house agent) or `assist` (Home Assistant's Assist at `DISPATCH_HOME_URL`, token in
-  `~/.config/ha/token.txt`).
+- `home_mode`: `agent` (the house agent) or `assist` (Home Assistant's Assist).
 - `terminal`: `com.apple.Terminal`, `com.googlecode.iterm2`, or null for the default.
 - `on_wake`: a command run on each wake phrase. The default is `~/.local/bin/speak --stop`, which stops speech, or nothing when `speak` isn't installed.
-- `notes`: `site` is the https address the phone opens the notes app at (a tunnel or proxy to port 8890), only the
-  address, with nothing after it. Set it on the Status tab, under Phone setup. It is empty at first: then there is no
+- `home`: `url` is Home Assistant's address, only the address, with nothing after it. Its token is in
+  `~/.config/ha/token.txt`. Once set, it also takes the place of the address in the `home-assistant` MCP server of
+  `~/.claude.json` when the house agent uses it, if that is Home Assistant's own (`/api/mcp`). The environment variable
+  `DISPATCH_HOME_URL` goes before it.
+- `notes`: `folder` is the notes folder, which the notes app shows (it reads this when it starts: `make notes-restart`) and
+  whose agent workers report to. Your wake phrases keep their own folders. `site` is the https address the phone opens the notes app at (a tunnel or proxy to port 8890), only the
+  address, with nothing after it. Set it on the Status tab. It is empty at first: then there is no
   setup code for the Android app, no iPhone Shortcut and no check of the public site. `token_file` is where the notes
   app's token is kept (`~` works): empty means `notes-viewer.token` in this folder. To move it, stop the service, change
   the setting, move the file, then run `make app` and `make notes-restart`; without the old file the notes app makes a new
