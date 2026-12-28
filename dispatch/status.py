@@ -132,6 +132,13 @@ def endpoint_checks(svc):
         if not ep["enabled"]:
             out.append(item("Service", f"Endpoint {name}", WARN, "muted"))
             continue
+        trouble = svc.pipe_trouble(ep["id"])
+        if trouble is not None:  # it starts again by itself (Service._run_pipe)
+            waits = trouble["retry_in"] is not None
+            out.append(item("Service", f"Endpoint {name}", DOWN if waits else WARN,
+                            f"voice input failed ({trouble['reason']}): " +
+                            (f"starting again in {trouble['retry_in']:.0f} s" if waits else "running again since, being watched")))
+            continue
         if ep.get("kind") == "web":
             b = svc.browsers.get(ep["id"])
             if b is not None and b.session is not None:

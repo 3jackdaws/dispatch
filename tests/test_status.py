@@ -74,11 +74,11 @@ class Summary(unittest.TestCase):
         self.assertEqual(status.summarise([])["status"], OK)
 
 
-def endpoint_svc(endpoints, audio_eps=(), browsers=None):
+def endpoint_svc(endpoints, audio_eps=(), browsers=None, trouble=None):
     cfg = {"endpoints": endpoints}
     return SimpleNamespace(config=SimpleNamespace(get=lambda: cfg),
                            audio=SimpleNamespace(status=lambda: {"endpoints": list(audio_eps)}),
-                           browsers=browsers or {})
+                           browsers=browsers or {}, pipe_trouble=lambda eid: trouble)
 
 
 def ep(eid, name, kind="local", enabled=True):
@@ -97,6 +97,14 @@ class Endpoints(unittest.TestCase):
     def test_a_speaker_error_is_down(self):
         aud = {"id": "office", "input": {"state": "ok", "message": "x"}, "output": {"state": "error", "message": "gone"}}
         self.assertEqual(status.endpoint_checks(endpoint_svc([ep("office", "Office")], [aud]))[0]["status"], DOWN)
+
+    def test_failed_voice_input_says_why_and_when_it_starts_again(self):
+        for kind in ("local", "web"):
+            it, = status.endpoint_checks(endpoint_svc([ep("k", "Kitchen", kind)], trouble={"reason": "KeyError: 'x'", "retry_in": 7.6}))
+            self.assertEqual((it["status"], it["detail"]), (DOWN, "voice input failed (KeyError: 'x'): starting again in 8 s"))
+            it, = status.endpoint_checks(endpoint_svc([ep("k", "Kitchen", kind)], trouble={"reason": "KeyError: 'x'", "retry_in": None}))
+            self.assertEqual(it["status"], WARN)
+            self.assertIn("running again", it["detail"])
 
     def test_a_muted_endpoint_is_warn(self):
         out = status.endpoint_checks(endpoint_svc([ep("office", "Office", enabled=False)]))

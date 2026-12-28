@@ -5,6 +5,7 @@ Run with `make test` (no models are loaded, nothing is played).
 import json
 import os
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 
@@ -78,6 +79,7 @@ def fake_service(enabled=True):
     pipe = SimpleNamespace(cmds=SimpleNamespace(items=[], put=lambda c: pipe.cmds.items.append(c)))
     svc.models, svc.pipes, svc.ep_voice = SimpleNamespace(), {"office": pipe}, {}
     svc.pending, svc.transcripts, svc.agents = [], {}, {}
+    svc.pipe_threads, svc.pipe_failures, svc.pipes_lock = {}, {}, threading.Condition()
     svc.subagents, svc.subagent_events = {}, {}
     published = []
     svc.bus.publish = lambda channel, ev: published.append(ev)

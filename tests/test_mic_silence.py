@@ -185,7 +185,8 @@ def svc_with(recovered):
     audio_status = {"endpoints": [{"id": "kitchen", "input": inp, "output": {"state": "idle", "message": ""}}]}
     return SimpleNamespace(audio=SimpleNamespace(status=lambda: audio_status),
                            config=SimpleNamespace(get=lambda: {"endpoints": [
-                               {"id": "kitchen", "name": "Kitchen", "enabled": True, "kind": "local"}]})), audio_status
+                               {"id": "kitchen", "name": "Kitchen", "enabled": True, "kind": "local"}]}),
+                           pipe_trouble=lambda eid: None), audio_status
 
 
 class StatusTab(unittest.TestCase):

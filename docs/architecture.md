@@ -15,6 +15,11 @@ prompts name the app rather than `python`:
 - **Restarts**: both app jobs start at login and restart after a crash (`KeepAlive` with `SuccessfulExit=false`). The
   service's restart exits with status 75 and launchd starts it again. Quit in the menu bar unloads both jobs, so they
   stay quit until the next login.
+- **A room's voice input** (`Service._run_pipe`) starts again by itself after an unexpected error, on a new pipeline: after
+  1 s, then twice as long each time up to a minute, until it has run well for a minute. What was being dictated is
+  dropped. Commands and settings sent meanwhile are done when it is back, since the queue outlives the pipeline. The
+  Status tab says why it failed and when it tries again; the log has one traceback for each kind of error. A muted or
+  removed endpoint isn't started again. Speech needs none of this: a playback error ends its own job only.
 - **Why two processes**: speech recognition held the GIL and froze the menu bar and HUD. The UI polls `/status`
   once a second from a worker thread, and counts the service as down only after 3 failed polls in a row.
 - **Windows**: a WKWebView window opened from the menu bar, on the notes viewer (`http://127.0.0.1:8890/?token=`, the token read
@@ -158,7 +163,7 @@ restriction is layered, and each layer is enough on its own to stop anything els
 5. `--setting-sources ""`, so user and project settings (hooks, allow rules) are not loaded.
 
 The session is kept for 30 minutes after the last request. Its transcripts are in
-`~/.claude/projects/-Users-ian--dispatch-house`. A failed, timed-out (90 s) or missing `claude` falls back to Assist
+`~/.claude/projects/-Users-<you>--dispatch-house`. A failed, timed-out (90 s) or missing `claude` falls back to Assist
 for that request (`home.py`).
 
 ## Quick questions

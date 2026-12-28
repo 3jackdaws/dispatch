@@ -285,6 +285,7 @@ def api_service():
         svc.audio = audio.AudioEngine(svc.config, lambda *a: None)
     svc.tts = FakeTTS()
     svc.models, svc.pipes, svc.ep_voice, svc.loader = None, {}, {}, {}
+    svc.pipe_threads, svc.pipe_failures, svc.pipes_lock = {}, {}, threading.Condition()
     svc.voice_state, svc.pending, svc.started = {"state": "loading"}, [], 0.0
     svc.asked = None
     svc.browsers, svc.web_sinks = {}, {}

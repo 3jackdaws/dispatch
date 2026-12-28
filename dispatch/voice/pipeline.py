@@ -1016,12 +1016,16 @@ class VoiceInput:
         self.emit({"event": "voice-settings-applied", "enabled": self.enabled, "wake": self.wake_on})
 
     def run(self):
+        stopped = "the endpoint was muted or removed"
         try:
             self.loop()
+        except Exception:
+            stopped = "voice input failed: try again"
+            raise
         finally:
             self.mic.set_want_input(False)  # stopped: this endpoint's device may close
             if self.enrolling is not None:  # else it would be under way for good, and no other could start
-                self.end_enroll("the endpoint was muted or removed")
+                self.end_enroll(stopped)
 
     def loop(self):
         """The pipeline's loop. Microphone blocks come from this endpoint's mic while voice input is on and the mic isn't

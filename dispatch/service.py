@@ -16,6 +16,7 @@ import os
 import re
 import threading
 import time
+import traceback
 from collections import deque
 from types import SimpleNamespace
 
@@ -42,6 +43,8 @@ COMMANDS_KEEP = 20  # session commands kept per agent, for its conversation on t
 RING_SOUND, RINGS = "Glass", 3  # a timer or alarm that's due: this chime, this many times, then what it's for
 COMMANDS_LOCK = threading.Lock()
 SCHEDULE_EVENTS_KEEP = 30  # schedule events kept for the pages (GET /v1/schedule)
+PIPE_RETRY_SEC, PIPE_RETRY_MAX_SEC = 1.0, 60.0  # an endpoint's voice input starts again this long after an error
+PIPE_WELL_SEC = 60.0  # run this long, a restarted voice input is well: Status says OK, and the next delay is short again
 TYPED_MAX = 2000  # characters of a prompt typed on a web endpoint's page (the phone app's text box)
 
 
@@ -87,7 +90,10 @@ class Service:
         self.bus = Bus()
         self.models = None  # the speech models, shared by every endpoint's voice input, once loaded
         self.loader = {"state": "loading", "reason": "starting"}  # voice input's loading progress, until it's loaded
-        self.pipes = {}  # endpoint id -> pipeline.VoiceInput, for each enabled endpoint
+        self.pipes = {}  # endpoint id -> pipeline.VoiceInput, for each enabled endpoint (also while it waits to start again)
+        self.pipe_threads = {}  # endpoint id -> the thread of its latest voice input
+        self.pipe_failures = {}  # endpoint id -> the last error that stopped its voice input (see pipe_trouble)
+        self.pipes_lock = threading.Condition()  # held to change the three above; notified when a voice input is stopped
         self.ep_voice = {}  # endpoint id -> the voice state its pipeline last reported
         self.voice_state = {"state": "loading", "reason": "starting"}  # what the pages show: one state for all endpoints
         self.agent_targets = AgentRegistry()  # the agent sessions, shared by every endpoint
@@ -397,7 +403,8 @@ class Service:
                                    permit=permit, keep=keep, race=None if endpoints.is_web(ep) else self.race)
         pipe.muted = bool(self.config.get()["muted"])
         if endpoints.is_web(ep):
-            pipe.wake_on = False  # continuous listening starts off: the page turns it on (browser.py)
+            # continuous listening is the page's switch (browser.py): off at first, and as it was after an error
+            pipe.wake_on = eid in self.browsers and self.browsers[eid].continuous
         pipe.apply(v)
         return pipe
 
@@ -406,31 +413,122 @@ class Service:
         the settings as they are now (in their own thread, through their commands). Needs the models loaded."""
         if self.models is None:
             return
-        cfg = self.config.get()
-        want = {ep["id"]: ep for ep in cfg["endpoints"] if ep["enabled"]}
-        for eid in [e for e in self.pipes if e not in want]:
-            self.pipes.pop(eid).cmds.put(None)  # stops its loop
-            self.ep_voice.pop(eid, None)
-            if eid in self.browsers:  # a phone that is muted or gone: its page stops listening
-                self.browsers[eid].end("endpoint muted or removed")
-            log.info("voice input stopped on %s", eid)
-        for eid, ep in want.items():
-            if eid in self.pipes:
-                self.pipes[eid].cmds.put({"cmd": "settings", "voice": self.voice_for(ep)})
-                self.pipes[eid].cmds.put({"cmd": "mute", "on": bool(cfg["muted"])})
-            else:
-                self.pipes[eid] = self._make_pipe(ep)
-                threading.Thread(target=self._run_pipe, args=(self.pipes[eid], ep["name"], eid), name=f"voice-{eid}",
-                                 daemon=True).start()
-                log.info("voice input for %s: wake phrases %s", ep["name"], self.pipes[eid].args.wake)
+        with self.pipes_lock:
+            cfg = self.config.get()
+            want = {ep["id"]: ep for ep in cfg["endpoints"] if ep["enabled"]}
+            for eid in [e for e in self.pipes if e not in want]:
+                self._drop_pipe(eid)
+            for eid, ep in want.items():
+                if eid in self.pipes:
+                    self.pipes[eid].cmds.put({"cmd": "settings", "voice": self.voice_for(ep)})
+                    self.pipes[eid].cmds.put({"cmd": "mute", "on": bool(cfg["muted"])})
+                else:
+                    self.pipes[eid] = pipe = self._make_pipe(ep)
+                    self.pipe_threads[eid] = threading.Thread(target=self._run_pipe, name=f"voice-{eid}", daemon=True,
+                                                              args=(pipe, ep["name"], eid, self.pipe_threads.get(eid)))
+                    self.pipe_threads[eid].start()
+                    log.info("voice input for %s: wake phrases %s", ep["name"], pipe.args.wake)
 
-    def _run_pipe(self, pipe, name, eid):
-        try:
-            pipe.run()
-        except Exception as e:  # noqa: BLE001 -- this endpoint's voice input stops; the others go on
-            log.exception("voice input on %s failed", name)
-            self._emit_voice({"event": "error", "message": f"voice input failed on {name}: {e}", "endpoint": eid})
-            self._emit_voice({"event": "voice", "state": "off", "reason": f"voice input failed: {e}", "endpoint": eid})
+    def _drop_pipe(self, eid):
+        """Stop an endpoint's voice input: its loop, or its wait to start again (under pipes_lock)."""
+        self.pipes.pop(eid).cmds.put(None)
+        self.pipes_lock.notify_all()
+        self.ep_voice.pop(eid, None)
+        self.pipe_failures.pop(eid, None)
+        if eid in self.browsers:  # a phone that is muted or gone: its page stops listening
+            self.browsers[eid].end("endpoint muted or removed")
+        log.info("voice input stopped on %s", eid)
+
+    def _run_pipe(self, pipe, name, eid, previous=None):
+        """An endpoint's voice input, in its own thread, until the endpoint is muted or removed. An unexpected error drops
+        what was being dictated and starts a new pipeline after a delay, which doubles while the errors go on (up to
+        PIPE_RETRY_MAX_SEC) and is short again once it has run for PIPE_WELL_SEC. The commands' queue outlives the
+        pipelines: what is sent meanwhile is done when the new one starts. previous: the thread the endpoint's voice
+        input had before, which ends first, so there are never two on one microphone."""
+        if previous is not None:
+            previous.join(30)
+            if previous.is_alive():
+                log.warning("voice input on %s waits for the one before it, which hasn't stopped yet", name)
+                previous.join()
+        cmds, delay, seen = pipe.cmds, PIPE_RETRY_SEC, set()
+        while True:
+            began = time.monotonic()
+            try:
+                pipe = pipe or self._fresh_pipe(eid, cmds)
+                if pipe is None:
+                    break
+                pipe.run()
+                break
+            except Exception as e:  # noqa: BLE001 -- this endpoint's voice input starts again; the others go on
+                pipe = None
+                if time.monotonic() - began >= PIPE_WELL_SEC:
+                    delay, seen = PIPE_RETRY_SEC, set()
+                at = traceback.extract_tb(e.__traceback__)[-1]
+                kind = (type(e), at.filename, at.lineno)
+                if not self._pipe_failed(eid, name, cmds, e, delay, again=kind in seen):
+                    break
+                seen.add(kind)
+                delay = min(delay * 2, PIPE_RETRY_MAX_SEC)
+        while not cmds.empty():  # stopped with an enrollment still to begin: it won't
+            cmd = cmds.get()
+            if cmd and cmd.get("cmd") == "enroll":
+                cmd["done"]({"ok": False, "error": "the endpoint was muted or removed"})
+
+    def _runs(self, eid, cmds):
+        """Whether the endpoint's voice input is still the one with this queue: not stopped, or stopped and begun anew."""
+        return eid in self.pipes and self.pipes[eid].cmds is cmds
+
+    def _pipe_failed(self, eid, name, cmds, error, delay, again):
+        """Say that an endpoint's voice input failed, and wait before the next try. again: an error seen since it
+        last ran well, which gets one line in the log and no traceback. -> whether to try, or False: it was stopped meanwhile."""
+        reason = f"{type(error).__name__}: {error}"[:160]
+        if not self._runs(eid, cmds):
+            log.warning("voice input on %s failed as it was being stopped (%s)", name, reason)
+            return False
+        if again:
+            log.warning("voice input on %s failed again (%s): next try in %.0f s", name, reason, delay)
+        else:
+            log.exception("voice input on %s failed: starting it again in %.0f s", name, delay)
+        with self.pipes_lock:
+            if not self._runs(eid, cmds):
+                return False
+            self.pipe_failures[eid] = {"reason": reason, "retry_at": time.monotonic() + delay, "running_since": None}
+            if not again:
+                self._emit_voice({"event": "error", "message": f"voice input failed on {name}: {reason}", "endpoint": eid})
+            self._emit_voice({"event": "voice", "state": "off", "reason": f"voice input failed, starting again: {reason}",
+                              "endpoint": eid})
+            return not self.pipes_lock.wait_for(lambda: not self._runs(eid, cmds), delay)
+
+    def _fresh_pipe(self, eid, cmds):
+        """A new pipeline in place of one that failed, on the same queue of commands and without the audio that came
+        meanwhile. None: the endpoint was muted or removed."""
+        with self.pipes_lock:
+            if not self._runs(eid, cmds):
+                return None
+            ep = self.endpoint(eid)
+            if ep is None or not ep["enabled"]:  # and sync_pipelines is about to say so
+                self._drop_pipe(eid)
+                return None
+            mic = self.audio.mic(eid)
+            while mic.read(timeout=0) is not None:
+                pass
+            pipe = self._make_pipe(ep)
+            pipe.cmds = cmds
+            self.pipes[eid] = pipe
+            self.pipe_failures[eid]["running_since"] = time.monotonic()
+            log.info("voice input on %s started again", ep["name"])
+            return pipe
+
+    def pipe_trouble(self, eid):
+        """An endpoint's voice input that failed: {reason, retry_in: seconds to the next try, or None once it runs again},
+        or None when it hasn't, or has run well since."""
+        failure = self.pipe_failures.get(eid)
+        if failure is None:
+            return None
+        now, since = time.monotonic(), failure["running_since"]
+        if since is not None and now - since >= PIPE_WELL_SEC:
+            return None
+        return {"reason": failure["reason"], "retry_in": max(0.0, failure["retry_at"] - now) if since is None else None}
 
     def start_voice(self):
         """Load the speech models (slow: a minute the first time), then start a voice input per enabled endpoint.
@@ -537,7 +635,7 @@ class Service:
         return self.enrollment
 
     def cancel_enroll(self):
-        for pipe in self.pipes.values():
+        for pipe in list(self.pipes.values()):
             pipe.cmds.put({"cmd": "enroll-cancel"})
 
     def forget_voice(self, name, enrollment=None):
@@ -904,7 +1002,7 @@ class Service:
 
     def set_mute(self, on):
         self.config.update({"muted": bool(on)})
-        for pipe in self.pipes.values():
+        for pipe in list(self.pipes.values()):
             pipe.cmds.put({"cmd": "mute", "on": bool(on)})
         log.info("microphone %s", "muted" if on else "unmuted")
         self.settings_changed()
@@ -923,7 +1021,7 @@ class Service:
         cfg = self.config.get()
         audio = self.audio.status()
         v = cfg["voice"]
-        eps = [{**ep, "running": ep["id"] in self.pipes, "voice": self.ep_voice.get(ep["id"]),
+        eps = [{**ep, "running": ep["id"] in self.pipes and (self.pipe_trouble(ep["id"]) or {}).get("retry_in") is None, "voice": self.ep_voice.get(ep["id"]),
                 "state": {"input": aud["input"], "output": aud["output"]}, "level": aud["level"]}
                for ep, aud in zip(cfg["endpoints"], audio["endpoints"])]
         return {
