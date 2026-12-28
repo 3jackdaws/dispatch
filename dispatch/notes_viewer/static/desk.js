@@ -1,19 +1,19 @@
 /* The desktop's tabs, from the Mac itself only (body.on-mac; server.py checks it again on every call): Dispatch's
- * Voice input settings, Audio (speech output and the endpoints), Transcripts, Activity (recent events, the watchdog,
+ * Voice input settings (and speech output), Endpoints, Transcripts, Activity (recent events, the watchdog,
  * the log) and Status (controls, the phone's setup QR code, every service's checks). They were Dispatch's own page
  * (ui.html); here they call the service through /api/desk/<its path> (desk.py), a write with X-Notes-Viewer: 1.
- *   #/voice-input  #/audio  #/transcripts  #/activity  #/status
+ *   #/voice-input  #/endpoints  #/transcripts  #/activity  #/status
  * app.js mounts one (deskView.mount) and stops them (deskView.stop) when another section is shown. The page is built
  * once and kept, so a field being typed in or a fold that is open stays as it was between visits.
  */
 (() => {
   "use strict";
 
-  const SECTIONS = { "voice-input": "Voice input", audio: "Audio", transcripts: "Transcripts", activity: "Activity", status: "Status" };
+  const SECTIONS = { "voice-input": "Voice input", endpoints: "Endpoints", transcripts: "Transcripts", activity: "Activity", status: "Status" };
   const MARKUP = `
 <div class="desk-grid">
     <!-- Voice input: what is being said, in a well, with the state and Listen and Mute under it; then the settings, a
-         well each under a heading -->
+         well each under a heading, speech output (Kokoro's voice and speed) among them -->
     <section id="settings" class="desk-page" data-tab="voice-input">
       <div class="live">
         <div class="cwell"><span class="glyph" data-icon="mic"></span><div id="vText" class="words"></div></div>
@@ -50,6 +50,15 @@
           </select></div>
         <div class="drow"><label for="vSound" title="Played when a prompt is sent">Submit sound</label>
           <span class="hrow"><select id="vSound"></select><button id="vSoundPlay" class="small" title="Play it">▶</button></span></div>
+      </div>
+
+      <h2 class="section">Speech output</h2>
+      <div class="dwell dim">
+        <div class="drow"><label title="Kokoro, on this Mac">Kokoro</label>
+          <span class="hrow"><span id="tReady" class="pill">-</span><span class="msg">Speaking <b id="tSpeaking">-</b></span><span class="msg">Queued <b id="tQueued">-</b></span></span></div>
+        <div class="drow"><label for="ttsVoice">Voice (blend with +)</label><input id="ttsVoice" type="text" size="36"></div>
+        <div class="drow"><label for="ttsSpeed">Speed (0.25 to 4)</label><input id="ttsSpeed" type="number" step="0.05" min="0.25" max="4" style="width:90px"></div>
+        <div class="drow"><span></span><span class="hrow"><button id="saveTts" class="small">Save voice and speed</button><span id="ttsMsg" class="msg"></span></span></div>
       </div>
 
       <h2 class="section">Voices</h2>
@@ -116,21 +125,8 @@
       <div class="hrow"><button id="trMore" class="small" hidden>Load older</button></div>
     </section>
 
-    <!-- Audio: speech output as a service card, then the endpoints in a well, a row each, and the editor under them -->
-    <section class="desk-page" data-tab="audio">
-      <div class="card svc">
-        <div class="ep-top">
-          <span class="tile big" data-icon="speaker"></span>
-          <div class="ep-name"><b>Speech output</b><span>Kokoro, on this Mac</span></div>
-          <span id="tReady" class="pill">-</span>
-        </div>
-        <div class="facts"><span>Speaking <b id="tSpeaking">-</b></span><span class="sep"></span><span>Queued <b id="tQueued">-</b></span></div>
-        <div class="drow"><label for="ttsVoice">Voice (blend with +)</label><input id="ttsVoice" type="text" size="36"></div>
-        <div class="drow"><label for="ttsSpeed">Speed (0.25 to 4)</label><input id="ttsSpeed" type="number" step="0.05" min="0.25" max="4" style="width:90px"></div>
-        <div class="hrow btns"><button id="saveTts" class="primary">Save voice and speed</button><span id="ttsMsg" class="msg"></span></div>
-      </div>
-
-      <h2 class="section">Audio endpoints</h2>
+    <!-- Endpoints: the endpoints in a well, a row each, and the editor under them -->
+    <section class="desk-page" data-tab="endpoints">
       <p class="lede">Each endpoint has a microphone and a speaker. It listens for its wake phrases on its own microphone and answers on its own speaker. It may only do what its permissions allow; anything else is refused and said aloud.</p>
       <div id="endpoints" class="dwell eps"></div>
       <div class="hrow btns"><button id="addEndpoint" class="primary">Add endpoint</button><span id="epsMsg" class="msg"></span></div>

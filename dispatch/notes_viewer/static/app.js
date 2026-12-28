@@ -6,9 +6,9 @@
  *                          text box to type to the agent and the Sub-agents panel: its sub-agents, and the dispatch work
  *                          workers. The notes agent's; on the Mac itself (body.on-mac, server.py) a picker has the rest
  *   #/agent/worker/<id>    one worker's transcript in place of the conversation, with a box for a follow-up
- *   #/voice                Dispatch: its service (start, stop, restart) and each endpoint's mute and devices
+ *   #/voice                Dispatch: its service (start, stop, restart) and each endpoint's mute
  *   #/schedule             the timers, alarms and scheduled requests, counting down, each with a cancel button
- *   #/voice-input #/audio #/transcripts #/activity #/status
+ *   #/voice-input #/endpoints #/transcripts #/activity #/status
  *                          the desktop's tabs (desk.js), on the Mac itself only: Dispatch's settings and controls
  */
 (() => {
@@ -1051,11 +1051,10 @@
     pollTimer = setInterval(() => refresh(false), WORKER_POLL_MS);
   }
 
-  // ---- voice: Dispatch's service, and each audio endpoint's mute and devices -----------------------
+  // ---- voice: Dispatch's service, and each audio endpoint's mute -----------------------------------
 
   const VOICE_POLL_MS = 5000;
   const LEVEL_MS = 150; // the level bars: how often they follow the microphones
-  const SYSTEM_DEFAULT = 'System default';
   const CONTROL_HEADERS = { 'Content-Type': 'application/json', 'X-Notes-Viewer': '1' };
   const DONE = {
     start: 'Started. It can take a few seconds to answer.',
@@ -1099,45 +1098,26 @@
   // what an endpoint is: this Mac's own audio devices, a phone (this app's page), or a satellite elsewhere
   const EP_KIND = { local: ['mac', 'This Mac'], web: ['phone', 'Phone · this app\'s page'] };
 
-  // an endpoint as one row: its tile, name and state, then its microphone, speaker and the mute switch (one line on a
-  // wide screen); a device's message shows only when something is wrong with it
-  function endpointRow(ep, devices, on, change) {
+  // an endpoint as one row: its tile, name and state, and the mute switch; a device's message under it only when
+  // something is wrong with its microphone or speaker (they are chosen on the Mac's Endpoints tab)
+  function endpointRow(ep, on, change) {
     const muted = !ep.enabled;
     const state = ep.voice ? ep.voice.state : 'not listening';
     const [cls, word, tone] = muted ? ['muted', 'muted', 'bad'] : !ep.running ? ['offline', 'offline', 'off']
       : ['listening', 'hearing', 'recording'].includes(state) ? ['listening', state, 'ok'] : ['idle', state, 'running'];
     const [ico, what] = EP_KIND[ep.kind] || ['home', ep.kind];
-    const pick = (side, label) => {
-      const names = (side === 'input' ? devices.inputs : devices.outputs).filter((n) => n !== SYSTEM_DEFAULT);
-      const current = ep[side];
-      const options = [SYSTEM_DEFAULT, ...names];
-      if (!options.includes(current)) options.push(current); // a device that is not connected keeps its place
-      const gone = (o) => o !== SYSTEM_DEFAULT && !names.includes(o);
-      const select = h('select', {
-        class: 'pick',
-        'aria-label': `${ep.name} ${label.toLowerCase()}`,
-        disabled: !on || null,
-        onchange: (ev) => change(ep.id, { [side]: ev.target.value }),
-      }, options.map((o) => h('option', { value: o, selected: o === current || null },
-        o === current && gone(o) ? `${o} (not connected)` : o)));
+    const problems = ['input', 'output'].map((side) => {
       const st = ep.state && ep.state[side];
-      const msg = st && st.state !== 'ok' && st.state !== 'idle' && st.message;
-      return h('label', { class: 'field', title: label },
-        h('span', { class: 'field-ico' }, AV.icon(side === 'input' ? 'mic' : 'speaker')), select,
-        msg ? h('span', { class: 'meta field-msg' }, msg) : null);
-    };
+      return st && st.state !== 'ok' && st.state !== 'idle' && st.message;
+    }).filter(Boolean);
     return h('div', { class: `ep ${cls}` },
       h('div', { class: 'ep-top' },
         h('span', { class: 'tile' }, AV.icon(ico)),
         h('div', { class: 'ep-name' }, h('b', null, ep.name), h('span', null, what)),
         cls === 'listening' ? levelWave(ep.id) : null,
-        h('span', { class: `pill ${tone}` }, word)),
-      h('div', { class: 'ep-fields' },
-        ep.kind === 'web'
-          ? h('p', { class: 'meta ep-web' }, 'Its microphone and speaker are this app\'s page (the mic button).')
-          : [pick('input', 'Microphone'), pick('output', 'Speaker')],
-        h('label', { class: 'switch' },
-          h('span', null, 'Muted'),
+        h('span', { class: `pill ${tone}` }, word),
+        h('label', { class: 'switch', title: muted ? 'Unmute' : 'Mute' },
+          h('span', { class: 'sr' }, `${ep.name} muted`),
           h('input', {
             type: 'checkbox',
             role: 'switch',
@@ -1145,7 +1125,8 @@
             disabled: !on || null,
             onchange: (ev) => change(ep.id, { enabled: !ev.target.checked }),
           }),
-          h('span', { class: 'track' }))));
+          h('span', { class: 'track' }))),
+      problems.length ? h('div', { class: 'meta ep-msg' }, problems.join(' · ')) : null);
   }
 
   // the HUD's level bars, moving on their own (the page doesn't follow an endpoint's level)
@@ -1343,7 +1324,6 @@
 
   function voiceView(data, busy, note, act, change, live) {
     const on = data.service.answering;
-    const devices = data.devices || { inputs: [], outputs: [] };
     return h('div', { class: 'column' },
       on ? live.el : null,
       serviceCard(data, busy, act),
@@ -1353,7 +1333,7 @@
         ? 'Muted closes the endpoint\'s microphone and refuses what it hears. It says "Muted" on its speaker, and "Unmuted" when it is back.'
         : 'Dispatch is not answering. Start it to change these.'),
       data.endpoints.length
-        ? h('div', { class: 'list eps' }, data.endpoints.map((ep) => endpointRow(ep, devices, on, change)))
+        ? h('div', { class: 'list eps' }, data.endpoints.map((ep) => endpointRow(ep, on, change)))
         : h('p', { class: 'muted' }, 'No endpoints.'));
   }
 
@@ -1458,6 +1438,10 @@
     app.classList.remove('full');
     const { section } = parseHash();
     let { arg } = parseHash();
+    if (section === 'audio') { // the Endpoints tab was Audio
+      history.replaceState(null, '', '#/endpoints');
+      return route();
+    }
     rememberSection(section);
     try {
       if (section === 'house' || section === 'workers' || (section === 'agent' && arg && !arg.startsWith('worker/'))) {

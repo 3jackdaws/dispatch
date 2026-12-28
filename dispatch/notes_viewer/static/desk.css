@@ -1,4 +1,4 @@
-/* The desktop's tabs (desk.js): Voice input, Audio, Transcripts, Activity and Status, in the notes viewer's Calm Well style:
+/* The desktop's tabs (desk.js): Voice input, Endpoints, Transcripts, Activity and Status, in the notes viewer's Calm Well style:
    wells with thin neutral outlines, a hairline between rows, headings over them. Everything is under .desk, so none of it reaches the rest of the app. */
 .desk {
   --card: var(--well); --tint: var(--well-2);
@@ -87,14 +87,14 @@
 .desk .phrase-row input.dir { width: 170px; }
 .desk .perms { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 
-/* Audio: speech output as a service card, the endpoints a row each in a well (as the Voice page's endpoints) */
+/* Endpoints: a row each in a well (as the Voice page's endpoints) */
 .desk .card { margin: 0; }
 .desk .facts { display: flex; align-items: center; gap: 10px; padding: 10px 0 6px 54px; font-size: 13px; color: var(--ink-2); }
 .desk .facts b { color: var(--ink); font-weight: 600; }
 .desk .facts .sep, .desk .cbar .sep { width: 3px; height: 3px; border-radius: 50%; background: var(--rim-2); }
 .desk .eps { padding: 0; }
 .desk .eps .drow { padding: 14px 16px; }
-.desk .eps .ep { grid-template-columns: minmax(0, 1fr) auto; }
+@media (min-width: 760px) { .desk .eps .ep { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: center; } }
 .desk .ep-row { display: flex; align-items: center; gap: 12px; justify-content: flex-end; min-width: 0; }
 .desk .ep-row .msg { max-width: 300px; text-align: right; }
 .desk .ep-top .pill { margin-left: 0; }
