@@ -21,7 +21,6 @@
   --warn: #f0b75a;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   /* chat.css's names */
-  --text: var(--on-slab);
   --muted: var(--on-slab-2);
   --accent: var(--teal);
   --bg: var(--tile);
@@ -74,7 +73,6 @@ code, .mono { font-family: var(--mono); }
 #words { flex: 1; min-width: 0; font-size: 17px; line-height: 1.38; letter-spacing: -0.005em; white-space: pre-wrap;
   overflow-wrap: anywhere; }
 #words .partial { color: var(--ink-3); }
-#words .hint { color: var(--ink-3); }
 body:not(.listening) #words { font-size: 14.5px; color: var(--ink-2); padding-top: 2px; }
 body.notice #words { font-size: 17px; color: var(--ink); padding-top: 0; }
 .caret { display: inline-block; width: 2px; height: 1.1em; margin-left: 2px; vertical-align: -3px; border-radius: 1px;
@@ -195,6 +193,7 @@ li.step.command-step .t { color: var(--teal); }
 li.step.command-step .l b { color: var(--on-slab); font-weight: 600; }
 
 /* a worker's report: a step with the worker's tile, its title and how it went */
+#log li.step.report { border: 1px dashed var(--line); background: var(--panel); }
 li.step.report .l b { color: var(--on-slab); font-weight: 600; }
 
 /* the sub-agents and workers: tiles side by side */

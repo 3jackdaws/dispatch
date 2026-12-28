@@ -54,8 +54,7 @@ const ids = es => es.map(e => e.kind + ':' + e.entry.id)
 const entries = {
   thinking: ids(chat.hudEntries(sent, runs, ws)),
   done: ids(chat.hudEntries({ ...sent, busy: false, picked: true }, runs, ws)),
-  listening: ids(chat.hudEntries({ ...sent, state: 'listening' }, runs, ws)),
-  panel: ids(chat.agentEntries(runs, ws))
+  listening: ids(chat.hudEntries({ ...sent, state: 'listening' }, runs, ws))
 }
 // worker reports as the supervisor pastes them (work.report_text), and prompts that aren't
 const TAIL = ' (Task: Count the errors. Full result: dispatch work show 1226-1219-7295)'
@@ -66,61 +65,17 @@ const reports = {
   said: chat.workerReport('[from Office] what did the worker say'),
   quoted: chat.workerReport('he wrote [worker 1 "x" done] y')
 }
-// drawn: a report as its card, any other prompt as a bubble (a stand-in document: no DOM in node)
-global.document = { createElement: tag => ({ tag, kids: [], classList: { add () {} }, append (...k) { this.kids.push(...k) } }) }
-const shape = e => typeof e === 'string' ? e
-  : { tag: e.tag, className: e.className, ...(e.open !== undefined ? { open: e.open } : {}), kids: e.kids.map(shape) }
-const opened = []
-const card = chat.message({ role: 'user', text: '[worker 1226-1219-7295 "Errors" done] ' + 'There are 3. '.repeat(20) + TAIL },
-  { openWorker: r => opened.push(r.id) })
-const title = card.kids[0].kids[0].kids[1]
-title.onclick({ preventDefault () {}, stopPropagation () {} })
-const drawn = {
-  card: shape(card), opened,
-  hud: shape(chat.message({ role: 'user', text: '[worker 1 "Errors" failed] No.' })).kids[0].kids[0].kids[1].tag,
-  bubble: shape(chat.message({ role: 'user', text: 'hello' })),
-  reply: chat.message({ role: 'assistant', text: '[worker 1 "x" done] y' }).className,
-  // a prompt's caption: from the hook's context after it, or the tags an older prompt was typed with
-  captions: chat.conversation([
-    { role: 'user', text: 'what time is it' }, { role: 'context', text: 'Dispatch: from Office · heard 4c26f5 · 96% agree' },
-    { role: 'assistant', text: 'Ten.' },
-    { role: 'user', text: 'and the date' }, { role: 'context', text: 'Dispatch: from Kitchen · unchecked' },
-    { role: 'user', text: '[from Office] lights off [heard 3fa9c2: 64% agree]' },
-    { role: 'user', text: '[from Phone] typed on the phone' },
-    { role: 'user', text: 'typed at the Mac' }, { role: 'context', text: 'some other hook' },
-    { role: 'user', text: '[from Office] [worker 1 "x" done] y' }
-  ]).map(e => e.className === 'from' ? 'caption: ' + e.kids[0] : e.className === 'user' ? 'user: ' + e.kids[0] : e.className)
-}
-// tool calls: in the Agent tab (opened given) a run folds into one line, a Bash call opens to its command and output;
-// on the HUD (no opened) each is its own line, as before
-const toolMsgs = [{ role: 'user', text: 'go', time: 't0' },
-  { role: 'tool', text: 'Bash List files', time: 't1', id: 'toolu_1', command: 'ls', output: 'a.txt', error: false },
-  { role: 'tool', text: 'Read /x', time: 't2' },
-  { role: 'tool', text: 'Bash false', time: 't3', id: 'toolu_2', command: 'false', output: 'Exit 1', error: true },
-  { role: 'tool', text: 'Bash sleep 9', time: 't4', id: 'toolu_3', command: 'sleep 9', output: null, error: false },
-  { role: 'assistant', text: 'Done.', time: 't5' }]
-const openTools = new Set(['toolu_2'])
-const tab = chat.conversation(toolMsgs, [], { opened: openTools })
-const tabShape = tab.map(shape) // as drawn, before the clicks below
-const runDetails = tab[1].kids[0]
-runDetails.open = true // clicked open: kept for the next draw
-runDetails.ontoggle()
-const sleeping = runDetails.kids[1].kids[3].kids[0]
-sleeping.open = true
-sleeping.ontoggle()
-const filled = chat.withOutputs(toolMsgs, [{ id: 'toolu_3', output: 'slept', error: false }])
-drawn.tools = {
-  tab: tabShape,
-  opened: [...openTools].sort(),
-  redrawn: shape(chat.conversation(filled, [], { opened: openTools })[1]),
-  hud: chat.conversation(toolMsgs).map(e => e.className),
-  filled: filled.map(m => m.output),
-  same: chat.withOutputs(toolMsgs, undefined) === toolMsgs,
-  keys: [chat.drawnKey(toolMsgs), chat.drawnKey(filled)]
-}
-delete global.document
+// a prompt's caption: from the hook's context after it, or the tags an older prompt was typed with
+const captions = chat.withFrom([
+  { role: 'user', text: 'what time is it' }, { role: 'context', text: 'Dispatch: from Office · heard 4c26f5 · 96% agree' },
+  { role: 'assistant', text: 'Ten.' },
+  { role: 'user', text: 'and the date' }, { role: 'context', text: 'Dispatch: from Kitchen · unchecked' },
+  { role: 'user', text: '[from Office] lights off [heard 3fa9c2: 64% agree]' },
+  { role: 'user', text: '[from Phone] typed on the phone' },
+  { role: 'user', text: 'typed at the Mac' }, { role: 'context', text: 'some other hook' }
+]).map(m => [m.role, m.text, chat.fromCaption(m.from)])
 console.log(JSON.stringify({ out, merged: merged.map(x => x.card ? 'card:' + x.card.event : x.text), facts, entries,
-  reports, drawn }))
+  reports, captions }))
 """
 
 DIR = "/Users/ian/notes"
@@ -265,12 +220,6 @@ class AgentListTest(unittest.TestCase):
         self.assertEqual(f["doing"], "Bash grep -c ERROR log")
         self.assertEqual(self.got["facts"]["cancelled"]["dot"], "bad")
 
-    def test_only_a_worker_that_is_no_longer_working_takes_the_x(self):
-        f = self.got["facts"]
-        self.assertEqual({k: f[k]["dismissable"] for k in f}, {
-            "running": False, "starting": False, "done": True, "failed": True, "untitled": False, "idle": True,
-            "cancelled": True, "closed": True, "subagent": False})
-
     def test_a_worker_report_is_recognised(self):
         r = self.got["reports"]
         self.assertEqual({k: r["done"][k] for k in ("id", "title", "status", "failed", "from", "result")},
@@ -281,69 +230,14 @@ class AgentListTest(unittest.TestCase):
         self.assertIsNone(r["said"])
         self.assertIsNone(r["quoted"])  # only at the start
 
-    def test_a_worker_report_is_a_collapsed_card(self):
-        d = self.got["drawn"]
-        card = d["card"]
-        self.assertEqual((card["tag"], card["className"]), ("li", "report"))
-        details = card["kids"][0]
-        self.assertEqual(details["tag"], "details")  # collapsed until clicked
-        summary, full = details["kids"]
-        self.assertEqual([k["className"] for k in summary["kids"]], ["tag", "title", "status ok", "clip"])
-        self.assertEqual(summary["kids"][1]["tag"], "button")  # the title opens the worker
-        self.assertEqual(summary["kids"][2]["kids"], ["done"])
-        clip = summary["kids"][3]["kids"][0]
-        self.assertTrue(clip.startswith("There are 3. There are 3.") and clip.endswith("…") and len(clip) == 160)
-        self.assertIn("Full result: dispatch work show", full["kids"][0])  # all of it, expanded
-        self.assertEqual(d["opened"], ["1226-1219-7295"])
-        self.assertEqual(d["hud"], "span")  # no openWorker (the HUD): the title is only text
-        self.assertEqual((d["bubble"]["className"], d["bubble"]["kids"]), ("user", ["hello"]))
-        self.assertEqual(d["reply"], "assistant")  # the agent's reply after it stays as it is
-
-    def test_tool_calls_fold_into_a_run_and_a_bash_call_opens_to_its_output(self):
-        t = self.got["drawn"]["tools"]
-        user, run, reply = t["tab"]
-        self.assertEqual((user["className"], run["className"], reply["className"]), ("user", "tool-run", "assistant"))
-        details = run["kids"][0]
-        self.assertEqual((details["tag"], details["open"]), ("details", False))  # closed until clicked
-        summary, calls = details["kids"]
-        self.assertEqual(summary["kids"][0], "⚙ 4 tool calls")
-        self.assertEqual(summary["kids"][1]["kids"], [" · Bash sleep 9"])
-        listed, read, failed, running = calls["kids"]
-        self.assertEqual(read["kids"], ["⚙ Read /x"])  # not Bash: a plain line
-        call = listed["kids"][0]
-        self.assertEqual((call["tag"], call["className"], call["open"]), ("details", "tool-call", False))
-        self.assertEqual(call["kids"][0]["kids"], ["⚙ Bash List files"])
-        box = call["kids"][1]
-        self.assertEqual([(k["className"], k["kids"]) for k in box["kids"]],
-                         [("tool-command", ["$ ls"]), ("tool-output", ["a.txt"])])
-        self.assertTrue(failed["kids"][0]["open"])  # opened before: still open
-        self.assertEqual(failed["kids"][0]["kids"][1]["kids"][1]["className"], "tool-output bad")
-        self.assertEqual(running["kids"][0]["kids"][1]["kids"][1]["kids"], ["No output yet."])
-
-    def test_what_is_open_stays_open_and_a_later_output_fills_in(self):
-        t = self.got["drawn"]["tools"]
-        self.assertEqual(t["opened"], ["run|t1|Bash List files", "toolu_2", "toolu_3"])
-        details = t["redrawn"]["kids"][0]
-        self.assertTrue(details["open"])
-        running = details["kids"][1]["kids"][3]["kids"][0]
-        self.assertTrue(running["open"])
-        self.assertEqual(running["kids"][1]["kids"][1]["kids"], ["slept"])
-        self.assertEqual(t["filled"], [None, "a.txt", None, "Exit 1", "slept", None])
-        self.assertTrue(t["same"])
-        self.assertEqual(t["keys"], ["6:2", "6:3"])  # the Agent tab draws again when an output comes
-
-    def test_the_hud_keeps_one_line_per_tool_call(self):
-        self.assertEqual(self.got["drawn"]["tools"]["hud"], ["user", "tool", "tool", "tool", "tool", "assistant"])
-
     def test_a_prompt_dispatch_sent_has_a_caption_saying_where_from(self):
-        self.assertEqual(self.got["drawn"]["captions"], [
-            "user: what time is it", "caption: Office · 96% agree",
-            "assistant",
-            "user: and the date", "caption: Kitchen · unchecked",
-            "user: lights off", "caption: Office · 64% agree",  # an older prompt: its tags off the bubble
-            "user: typed on the phone", "caption: Phone",  # typed on an endpoint's page: no agreement
-            "user: typed at the Mac",  # typed at the keyboard: no caption
-            "report",  # a worker's report is its card, with none
+        self.assertEqual(self.got["captions"], [
+            ["user", "what time is it", "Office · 96% agree"],
+            ["assistant", "Ten.", ""],
+            ["user", "and the date", "Kitchen · unchecked"],
+            ["user", "lights off", "Office · 64% agree"],  # an older prompt: its tags off the bubble
+            ["user", "typed on the phone", "Phone"],  # typed on an endpoint's page: no agreement
+            ["user", "typed at the Mac", ""],  # typed at the keyboard: no caption
         ])
 
     def test_a_worker_from_before_titles_shows_its_task(self):
@@ -360,7 +254,6 @@ class AgentListTest(unittest.TestCase):
         self.assertEqual(e["thinking"], ["subagent:s1", "worker:run", "worker:new"])
         self.assertEqual(e["done"], ["worker:run", "worker:new"])
         self.assertEqual(e["listening"], [])
-        self.assertEqual(e["panel"], ["subagent:s1", "subagent:s2", "worker:run", "worker:new", "worker:old"])
 
 
 # How the HUD draws its state (hud.js): the well's icon and the status row in each state, the tool calls as steps,

@@ -285,7 +285,7 @@
   // A microphone's level (rms, 0 to 1) as the HUD shows it, 0 to 1: -52 dB (a quiet room) to -16 dB (speaking up)
   const meterLevel = rms => rms > 0 ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 52) / 36)) : 0
 
-  // Markdown (what Claude writes) -> a tree of [tag, props, ...children] and strings, for the Agent panel and the HUD.
+  // Markdown (what Claude writes) -> a tree of [tag, props, ...children] and strings, for the HUD.
   // Never HTML: the text stays text. Covers what Claude uses: headings, paragraphs, lists (nested), code
   // blocks, quotes, tables, rules; inline code, bold, italic, strikethrough and http(s)/mailto links.
   const LIST = /^( {0,3})([-*+]|\d{1,9}[.)])( +|$)/
@@ -425,43 +425,9 @@
   }
   const mdNode = n => typeof n === 'string' ? n : el(n[0], n[1], ...n.slice(2).map(mdNode))
 
-  // One message of an agent-transcript event: {role: "user" | "assistant" | "tool" | "command", text, time}
-  const item = m => el('li', { className: m.role, title: m.time ? new Date(m.time).toLocaleString() : '' },
-    ...(m.role === 'tool' ? [`⚙ ${m.text}`] : m.role === 'assistant' ? markdown(m.text).map(mdNode) : [m.text]))
-
-  // A Bash call (agent.messages gives it an output: null until its result is in) as a line that opens to its command
-  // and what it printed; any other tool call as item() has it. opened: the keys of the open ones, kept across redraws.
-  function toolCall (m, opened) {
-    if (!('output' in m)) return item(m)
-    const key = m.id || `${m.time}|${m.text}`
-    const out = m.output == null ? el('div', { className: 'tool-pending' }, 'No output yet.')
-      : el('pre', { className: 'tool-output' + (m.error ? ' bad' : '') }, m.output || '(no output)')
-    const details = el('details', { className: 'tool-call', open: opened.has(key) }, el('summary', {}, `⚙ ${m.text}`),
-      el('div', { className: 'tool-box' }, ...(m.command ? [el('pre', { className: 'tool-command' }, `$ ${m.command}`)] : []), out))
-    details.ontoggle = () => { if (details.open) opened.add(key); else opened.delete(key) }
-    return el('li', { className: 'tool', title: m.time ? new Date(m.time).toLocaleString() : '' }, details)
-  }
-
-  // Tool calls in a row, folded into one line ("3 tool calls · the last one") that opens to the list of them
-  function toolRun (run, opened) {
-    const key = `run|${run[0].time}|${run[0].text}`, n = run.length
-    const details = el('details', { className: 'tool-run', open: opened.has(key) },
-      el('summary', {}, `⚙ ${n} tool call${n === 1 ? '' : 's'}`, el('span', { className: 'clip' }, ` · ${run[n - 1].text}`)),
-      el('ol', { className: 'tool-list' }, ...run.map(m => toolCall(m, opened))))
-    details.ontoggle = () => { if (details.open) opened.add(key); else opened.delete(key) }
-    return el('li', { className: 'tool-run' }, details)
-  }
-
-  // A transcript event's outputs ({id, output, error}: Bash calls sent before, whose result has come since) filled
-  // into its messages; the messages unchanged when there are none
-  function withOutputs (messages, outputs) {
-    if (!outputs || !outputs.length) return messages
-    const got = new Map(outputs.map(o => [o.id, o]))
-    return messages.map(m => m.id && got.has(m.id) ? { ...m, output: got.get(m.id).output, error: got.get(m.id).error } : m)
-  }
-
-  // What of a conversation is drawn: its length and how many Bash calls have their output (they fill in later)
-  const drawnKey = messages => `${messages.length}:${messages.filter(m => m.output != null).length}`
+  // One message of an agent-transcript event as its list item: {role: "user" | "assistant" | "command", text, time}
+  const message = m => el('li', { className: m.role, title: m.time ? new Date(m.time).toLocaleString() : '' },
+    ...(m.role === 'assistant' ? markdown(m.text).map(mdNode) : [m.text]))
 
   // A worker's report as the supervisor pastes it into the agent's session (work.report_text):
   // [from X] [worker <id> "<title>" done|failed[ (follow-up)]] <result> (Task: … Full result: dispatch work show <id>)
@@ -478,28 +444,6 @@
     }
   }
 
-  // A report as a compact card, collapsed to one line (the worker tag, title, status and the result's start); a click
-  // shows all of it. openWorker(report), when given (the Agent tab, not the HUD), makes the title open the worker's
-  // transcript.
-  function reportCard (m, r, openWorker) {
-    const title = el(openWorker ? 'button' : 'span', { className: 'title' }, r.title || r.id)
-    if (openWorker) {
-      title.type = 'button'
-      title.title = 'Open the worker’s transcript'
-      title.onclick = e => { e.preventDefault(); e.stopPropagation(); openWorker(r) }
-    }
-    const details = el('details', {},
-      el('summary', {}, el('span', { className: 'tag' }, 'worker'), title,
-        el('span', { className: 'status ' + (r.failed ? 'bad' : 'ok') }, r.status),
-        el('span', { className: 'clip' }, clip(r.result, 160))),
-      el('div', { className: 'full' }, r.text))
-    return el('li', { className: 'report' + (r.failed ? ' failed' : ''), title: m.time ? new Date(m.time).toLocaleString() : '' },
-      details)
-  }
-
-  const thinking = () => el('li', { className: 'assistant thinking', title: 'Working…' },
-    el('span'), el('span'), el('span'))
-
   // Messages and schedule cards in time order: a card (at, epoch seconds) goes before the first message after it;
   // messages keep their order, and one without a time stays where it is.
   function merge (messages, cards = []) {
@@ -513,38 +457,10 @@
     return [...out, ...rest.map(card => ({ card }))]
   }
 
-  // One message as its list item: a worker's report (a user prompt) as its card, the rest as item() does.
-  // opts.openWorker(report) makes a report's title open that worker.
-  const message = (m, opts = {}) => {
-    const r = m.role === 'user' && workerReport(m.text)
-    return r ? reportCard(m, r, opts.openWorker) : item(m)
-  }
-
-  // The conversation as list items, the same in the Agent tab and on the HUD: a prompt Dispatch sent has a caption
-  // under its bubble saying where it came from (fromCaption). opts go to scheduleCard and message; with opts.opened (a
-  // Set: the Agent tab, not the HUD), tool calls in a row fold into one toolRun, and that Set keeps what's open.
-  function conversation (messages, cards = [], opts = {}) {
-    const xs = merge(withFrom(messages), cards), out = []
-    for (let i = 0; i < xs.length; i++) {
-      const x = xs[i]
-      if (x.card) { out.push(scheduleCard(x.card, opts)); continue }
-      if (x.role === 'tool' && opts.opened) {
-        const run = [x]
-        while (i + 1 < xs.length && !xs[i + 1].card && xs[i + 1].role === 'tool') run.push(xs[++i])
-        out.push(toolRun(run, opts.opened))
-        continue
-      }
-      const caption = x.role === 'user' && !workerReport(x.text) && fromCaption(x.from) // a report's card has none
-      out.push(message(x, opts))
-      if (caption) out.push(el('li', { className: 'from' }, caption))
-    }
-    return out
-  }
-
   // -- the schedule as cards: an entry (schedule.py's fields) and what happened to it
 
   const KIND = { timer: ['⏱', 'Timer'], alarm: ['⏰', 'Alarm'], action: ['↻', 'Scheduled request'] }
-  const STATE = { active: 'set', set: 'set', cancelled: 'cancelled', rang: 'rang', ran: 'ran', missed: 'missed', refused: 'not run' }
+  const STATE = { set: 'set', cancelled: 'cancelled', rang: 'rang', ran: 'ran', missed: 'missed', refused: 'not run' }
 
   function left (sec) {
     sec = Math.max(0, Math.round(sec))
@@ -556,16 +472,13 @@
   const clock = epoch => new Date(epoch * 1000).toLocaleTimeString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
   const ago = sec => sec < 5400 ? `${Math.max(1, Math.round(sec / 60))} min` : `${Math.round(sec / 3600)} h`
 
-  // A schedule card: {event: a state above ("active": the schedule's own list), entry, at, late, result, text}.
-  // opts.active: a Set of the ids still on the schedule (a card for one that's gone has no countdown or Cancel);
-  // opts.onCancel(id, title) adds the Cancel button. The countdown (.sched-left, data-due in epoch s) is kept current
-  // by tick().
-  function scheduleCard (ev, opts = {}) {
+  // A schedule card: {event: a state above, entry, at, late, result, text}.
+  // The countdown (.sched-left, data-due in epoch s) is kept current by tick().
+  function scheduleCard (ev) {
     const e = ev.entry || {}
     const [icon, kind] = KIND[e.kind] || ['•', e.kind || 'Schedule']
-    const state = ev.event || 'active'
-    const pending = state === 'active' || state === 'set' || (e.rule && state !== 'cancelled')
-    const live = pending && (!opts.active || opts.active.has(e.id))
+    const state = ev.event
+    const live = state === 'set' || (e.rule && state !== 'cancelled')
     const title = e.label || (e.kind === 'action' ? e.prompt : null) || kind
     const facts = [kind, e.endpoint_name || e.endpoint, e.rule ? `repeats ${e.rule.text || ''}`.trim() : null,
       live ? `next ${clock(e.next_due)}` : null, ev.late >= 60 ? `missed by ${ago(ev.late)}` : null].filter(Boolean)
@@ -581,9 +494,7 @@
     if (live) {
       const count = el('span', { className: 'sched-left', title: clock(e.next_due) }, left(e.next_due - Date.now() / 1000))
       count.dataset.due = String(e.next_due)
-      const row = el('div', { className: 'sched-row' }, count)
-      if (opts.onCancel) row.append(el('button', { className: 'small danger', type: 'button', onclick: () => opts.onCancel(e.id, title) }, 'Cancel'))
-      body.push(row)
+      body.push(el('div', { className: 'sched-row' }, count))
     }
     return el('li', { className: `schedule ${state}${live ? ' live' : ''}`, title: ev.text || '' }, ...body)
   }
@@ -594,7 +505,7 @@
   }
 
   // -- the sub-agents of the session (the service's subagents event) and the workers reporting to it (dispatch work,
-  // the workers event): the Agent tab's list and, while they matter to it, the HUD. Both draw the same card: a dot for
+  // the workers event), on the HUD while they matter to it: a card with a dot for
   // the status, the title, a meta line, and what it's doing (the last tool call or text).
 
   function elapsed (ms) {
@@ -617,8 +528,7 @@
       kind: 'subagent', running, dot: running ? 'warn' : s.status === 'completed' ? 'ok' : 'bad',
       title: s.description || '(no description)', tip: s.description || '',
       meta: `${s.type}${when} · ${running ? 'running ' + took : s.status + ' after ' + took}`,
-      doing: running ? (s.doing || 'starting…') : s.doing || '',
-      dismissable: false // Claude Code's own: they go when its session moves on
+      doing: running ? (s.doing || 'starting…') : s.doing || ''
     }
   }
 
@@ -627,8 +537,6 @@
   // Statuses: running (in a turn), idle (done, its session up for follow-ups), failed, cancelled, closed (and done,
   // from before workers had sessions).
   const WORKER_OK = ['idle', 'closed', 'done']
-  // A worker that is no longer working can be dismissed (the X on its card, POST /v1/workers/{id}/dismiss)
-  const WORKER_DISMISSABLE = ['idle', 'done', 'failed', 'cancelled', 'closed']
   function workerFacts (w, now = Date.now()) {
     const running = w.status === 'running'
     const started = (w.started || 0) * 1000, took = elapsed((w.ended ? w.ended * 1000 : now) - started)
@@ -640,8 +548,7 @@
         : w.delivered === false ? 'report not delivered' : w.doing || ''
     return {
       kind: 'worker', running, dot: running ? 'warn' : WORKER_OK.includes(w.status) ? 'ok' : 'bad',
-      title: w.title || w.label || clip(w.prompt, 60), tip: w.prompt || '', meta, doing,
-      dismissable: WORKER_DISMISSABLE.includes(w.status)
+      title: w.title || w.label || clip(w.prompt, 60), tip: w.prompt || '', meta, doing
     }
   }
 
@@ -654,17 +561,14 @@
       el('div', { className: 'doing' }, f.doing))
   }
 
-  // The sub-agents (in the session's order) then the workers, as {kind, entry}
-  const agentEntries = (runs = [], workers = []) =>
-    [...runs.map(entry => ({ kind: 'subagent', entry })), ...workers.map(entry => ({ kind: 'worker', entry }))]
-
   // What of them the HUD shows under its conversation: while the agent works, its running sub-agents; and while the
-  // conversation is up (a prompt sent), the workers that are running or finished since it started.
+  // conversation is up (a prompt sent), the workers that are running or finished since it started: {kind, entry}.
   function hudEntries (hud, runs = [], workers = []) {
     if (!hud || (hud.state !== 'sending' && hud.state !== 'sent')) return []
     const since = Date.parse(hud.at) / 1000
-    return agentEntries(hudThinking(hud) ? runs.filter(r => r.status === 'running') : [],
-      workers.filter(w => w.status === 'running' || w.ended >= since))
+    return [
+      ...(hudThinking(hud) ? runs : []).filter(r => r.status === 'running').map(entry => ({ kind: 'subagent', entry })),
+      ...workers.filter(w => w.status === 'running' || w.ended >= since).map(entry => ({ kind: 'worker', entry }))]
   }
 
   // The list items for entries
@@ -672,9 +576,9 @@
     entryCard(kind === 'worker' ? workerFacts(entry) : subagentFacts(entry)))
 
   Object.assign(exports, {
-    markdown, hudUpdate, hudThinking, hudLinger, item, toolCall, toolRun, withOutputs, drawnKey, workerReport, reportCard, message, thinking, merge, conversation,
+    markdown, hudUpdate, hudThinking, hudLinger, workerReport, message, merge,
     promptFrom, promptTags, withFrom, fromCaption,
-    scheduleCard, tick, subagentFacts, workerFacts, agentEntries, hudEntries, entryItems,
+    scheduleCard, tick, subagentFacts, workerFacts, hudEntries, entryItems,
     elapsed, sameDir, left, hudBar, cardIcon, cardTone, toolIcon, hudSteps, hudEarlier, meterLevel
   })
 })(typeof module !== 'undefined' ? module.exports : (window.chat = {}))

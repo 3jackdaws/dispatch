@@ -86,11 +86,7 @@
     };
   }
 
-  // The panel's entries: the sub-agents (in the session's order) then the workers, as {kind, entry}
-  const entries = (runs = [], workers = []) =>
-    [...runs.map((entry) => ({ kind: 'subagent', entry })), ...workers.map((entry) => ({ kind: 'worker', entry }))];
-
-  // How many of them run, for the panel's head
+  // How many of the sub-agents and the workers run, for the panel's head
   const runningCount = (runs = [], workers = []) =>
     runs.filter((r) => r.status === 'running').length + workers.filter((w) => w.status === 'running').length;
 
@@ -371,7 +367,7 @@
 
   Object.assign(exports, {
     sentNow, stillWaiting,
-    h, sameDir, elapsed, clip, subagentFacts, workerFacts, entries, runningCount, grouped, workerReport,
+    h, sameDir, elapsed, clip, subagentFacts, workerFacts, runningCount, grouped, workerReport,
     toolCall, toolRun, stepLine, reportNode, turnNode, commandNode, withCommands, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
   });
 })(typeof module !== 'undefined' ? module.exports : (window.agentView = {}));

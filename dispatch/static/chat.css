@@ -1,4 +1,4 @@
-/* An agent's conversation as chat bubbles (chat.js): the web UI's Agent panel and the HUD.
+/* The HUD's conversation (chat.js), its schedule cards, and its sub-agents and workers; hud.css has the HUD's own look.
    Uses the page's --accent, --bg, --panel, --line and --muted. */
 .conversation { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .conversation li { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; max-width: 85%; }
@@ -27,37 +27,12 @@
 .conversation li.assistant a { color: var(--accent); }
 /* under a prompt's bubble: where Dispatch sent it from, e.g. "Office · 96% agree" (chat.js fromCaption) */
 .conversation li.from { align-self: flex-end; margin: -6px 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.2; }
-.conversation li.tool { align-self: flex-start; color: var(--muted); font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
 .conversation li.command { align-self: center; color: var(--muted); font-size: 11px; }
-/* tool calls in a row folded into one line (chat.js toolRun, the Agent tab) that opens to them; a Bash call opens to
-   its command and output (toolCall) */
-.conversation li.tool-run { align-self: stretch; max-width: none; white-space: normal; color: var(--muted);
-  font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
-.conversation li.tool-run summary, .conversation li.tool .tool-call summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
-.conversation li.tool-run > details > summary { white-space: nowrap; }
-.conversation .tool-list { list-style: none; margin: 4px 0 2px; padding: 0 0 0 14px; display: flex; flex-direction: column; gap: 3px; }
-.conversation .tool-list li { max-width: none; white-space: normal; }
-.conversation li.tool .tool-call summary:hover { color: var(--ink, inherit); }
-.conversation .tool-box { margin: 4px 0 6px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); }
-.conversation .tool-box pre { margin: 0; padding: 6px 8px; max-height: 280px; overflow: auto; color: var(--ink, inherit);
-  font: 11.5px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-.conversation .tool-box .tool-command { font-weight: 600; border-bottom: 1px solid var(--line); }
-.conversation .tool-box .tool-output.bad { color: var(--bad, #b42318); }
-.conversation .tool-box .tool-pending { padding: 6px 8px; font-style: italic; }
-.conversation li.empty { align-self: center; color: var(--muted); }
-/* the agent is working: three dots in a reply bubble */
-.conversation li.thinking { display: flex; gap: 4px; padding: 10px 12px; }
-.conversation li.thinking span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted);
-  animation: thinking 1.2s ease-in-out infinite; }
-.conversation li.thinking span:nth-child(2) { animation-delay: 0.2s; }
-.conversation li.thinking span:nth-child(3) { animation-delay: 0.4s; }
-@keyframes thinking { 0%, 60%, 100% { opacity: 0.3; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
 /* A schedule card (chat.js scheduleCard): a timer, alarm or scheduled request and what happened to it. Not a bubble:
-   full width, outlined, with the kind's icon and a state pill. Also the Activity tab's list (ol.schedule-list). */
-.conversation li.schedule, .schedule-list li.schedule { align-self: stretch; max-width: none; white-space: normal;
+   full width, outlined, with the kind's icon and a state pill. */
+.conversation li.schedule { align-self: stretch; max-width: none; white-space: normal;
   border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 8px 10px;
   background: var(--panel); }
-.schedule-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 li.schedule.cancelled, li.schedule.refused { border-left-color: var(--muted); opacity: 0.8; }
 li.schedule.missed { border-left-color: var(--warn, #bf8700); }
 li.schedule.rang, li.schedule.ran { border-left-color: var(--ok, #1a7f37); }
@@ -74,9 +49,8 @@ li.schedule .sched-prompt { font-size: 12px; margin-top: 4px; white-space: pre-w
 li.schedule .sched-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
 li.schedule .sched-left { font: 600 18px/1.2 ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
 
-/* A sub-agent or a worker (chat.js entryCard): the Agent tab's list (#subList adds to this) and the HUD */
+/* A sub-agent or a worker (chat.js entryCard) */
 li.subagent { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
-.conversation li.subagent { align-self: stretch; max-width: none; white-space: normal; font-size: 12px; background: var(--panel); }
 li.subagent.finished { opacity: 0.6; }
 li.subagent .top { display: flex; gap: 8px; align-items: center; font-weight: 600; }
 li.subagent .top .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--muted); }
@@ -85,39 +59,8 @@ li.subagent .dot.warn { background: var(--warn, #bf8700); }
 li.subagent .dot.bad { background: var(--bad, #b42318); }
 li.subagent .meta { color: var(--muted); font-size: 12px; }
 li.subagent .doing { margin-top: 4px; font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
-.conversation li.subagent .doing { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 li.subagent .doing:empty { display: none; }
-/* a worker (dispatch work): dashed and tagged; an entry that opens its transcript (the Agent tab) */
+/* a worker (dispatch work): dashed and tagged */
 li.subagent.worker { border-style: dashed; }
 li.subagent .tag { margin-left: auto; flex: none; font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid var(--line);
   border-radius: 999px; padding: 1px 7px; }
-li.subagent.clickable { cursor: pointer; }
-/* the X on a finished worker's card (the Agent tab): subtle until hovered, a finger-sized target that overhangs the
-   card's padding rather than growing it */
-li.subagent .dismiss { flex: none; width: 32px; height: 32px; margin: -8px -8px -8px 0; padding: 0; border: 0; border-radius: 6px;
-  background: none; color: var(--muted); font: 400 18px/1 system-ui, sans-serif; cursor: pointer; opacity: 0.55; }
-li.subagent .title + .dismiss { margin-left: auto; }
-li.subagent .dismiss:hover, li.subagent .dismiss:focus-visible { opacity: 1; color: var(--bad, #b42318);
-  background: color-mix(in srgb, var(--bad, #b42318) 12%, transparent); outline: none; }
-@media (hover: none) { li.subagent .dismiss { opacity: 0.8; } }
-li.subagent.clickable:hover, li.subagent.clickable:focus-visible { border-color: var(--accent); outline: none; }
-/* the head of a sub-agent's or worker's transcript shown in place of the conversation */
-.conversation li.viewhead { align-self: stretch; max-width: none; font-size: 12px; text-transform: uppercase; letter-spacing: .04em;
-  color: var(--muted); font-weight: 600; padding: 4px 6px 8px; background: none; }
-
-/* A worker's report to the agent (a prompt in its session): one line until clicked, the title opening the worker */
-.conversation li.report { align-self: stretch; max-width: none; white-space: normal; font-size: 12px; padding: 0;
-  border: 1px dashed var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
-li.report summary { display: flex; gap: 8px; align-items: center; padding: 6px 10px; cursor: pointer; list-style: none; min-height: 24px; }
-li.report summary::-webkit-details-marker { display: none; }
-li.report .tag { flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
-li.report .title { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit;
-  font-weight: 600; color: inherit; background: none; border: 0; padding: 0; }
-li.report button.title { cursor: pointer; text-decoration: underline dotted; }
-li.report button.title:hover, li.report button.title:focus-visible { color: var(--accent); }
-li.report .status { flex: none; font-size: 11px; }
-li.report .status.ok { color: var(--ok, #1a7f37); }
-li.report .status.bad { color: var(--bad, #b42318); }
-li.report .clip { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-li.report details[open] .clip { visibility: hidden; }
-li.report .full { padding: 0 10px 8px; white-space: pre-wrap; font: 12px/1.4 ui-monospace, Menlo, monospace; }
