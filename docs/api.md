@@ -85,7 +85,7 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
 - `DELETE /v1/voices/<name>`: forget a voice; `DELETE /v1/voices/<name>/enrollments/<id>`: one recording of it (the
   voice goes with its last). 404 for no such voice or recording.
 - `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `command`, `blocked`,
-  `error`, `refused`, `home`, `agent-transcript`, `subagents`, `workers`, `settings`, `history`). `GET /v1/events` adds
+  `error`, `refused`, `home`, `ask`, `agent-transcript`, `subagents`, `workers`, `settings`, `history`). `GET /v1/events` adds
   the `audio` and `schedule` events, and starts with the latest `subagents` and `workers` event of every agent.
 
 ## Internal

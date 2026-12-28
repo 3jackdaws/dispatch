@@ -54,9 +54,9 @@ def local_page(request):
 
 
 def action_error(action):
-    """Why a wake phrase's action can't be used, or None if it can: "type" or "home", or agent:/claude: with a folder
+    """Why a wake phrase's action can't be used, or None if it can: "type", "home" or "ask", or agent:/claude: with a folder
     that exists (in the home folder, ~ or relative to it). Used for the global phrases and an endpoint's own."""
-    if action in ("type", "home"):
+    if action in ("type", "home", "ask"):
         return None
     if not action.lower().startswith(ACTIONS_OK):
         return f"unknown action {action!r}"
@@ -78,7 +78,7 @@ def check_voice(voice):
             action = str(w.get("action", "type")).strip() or "type"
             if not phrase:
                 continue
-            if action.lower() in ("type", "home"):
+            if action.lower() in ("type", "home", "ask"):
                 action = action.lower()
             elif (error := action_error(action)):
                 errors.append(f"wake phrase '{phrase}': {error}")

@@ -23,10 +23,11 @@ CAPABILITIES = {
     "terminal": "new Claude Code windows (claude: wake phrases)",
     "type": "typing into the app in front (type)",
     "home": "home control (Home Assistant, home wake phrases)",
+    "ask": "quick questions (answered aloud, with web search: ask wake phrases)",
 }
 PRESETS = {
-    "private": {"agent": True, "terminal": True, "type": True, "home": True},
-    "public": {"agent": False, "terminal": False, "type": False, "home": True},
+    "private": {"agent": True, "terminal": True, "type": True, "home": True, "ask": True},
+    "public": {"agent": False, "terminal": False, "type": False, "home": True, "ask": True},  # ask can only answer
 }
 # Said aloud on the endpoint that was refused, so it names only what it can't do.
 REFUSALS = {
@@ -34,18 +35,22 @@ REFUSALS = {
     "terminal": "This speaker can't open Claude Code windows.",
     "type": "This speaker can't type into apps.",
     "home": "This speaker can't control the house.",
+    "ask": "This speaker can't take quick questions.",
     None: "I can't do that from this speaker.",
 }
 
 
 def capability(action):
-    """The capability an action needs: a wake phrase's action ("type", "agent:~/x", "claude:~/x", "home").
+    """The capability an action needs: a wake phrase's action ("type", "agent:~/x", "claude:~/x", "home",
+    "ask").
     None for an action nothing knows, which is refused."""
     spec = (action or "type").strip().lower()
     if spec == "type":
         return "type"
     if spec == "home":
         return "home"
+    if spec == "ask":
+        return "ask"
     if spec.startswith("agent:"):
         return "agent"
     if spec.startswith("claude:"):
@@ -69,13 +74,13 @@ def check(endpoint, action):
 
 def wake_entry(w):
     """One of an endpoint's wake phrases, as stored or sent: a plain phrase, which uses the global default action, or
-    {"phrase", "action"}, which uses its own. -> {"phrase", "action"}, with action None for the default. "type" and
-    "home" are lower-cased; an agent:/claude: directory is kept as written (web.py checks that it exists)."""
+    {"phrase", "action"}, which uses its own. -> {"phrase", "action"}, with action None for the default. "type",
+    "home" and "ask" are lower-cased; an agent:/claude: directory is kept as written (web.py checks that it exists)."""
     if isinstance(w, dict):
         phrase, action = w.get("phrase"), str(w.get("action") or "").strip()
     else:
         phrase, action = w, ""
-    if action.lower() in ("type", "home"):
+    if action.lower() in ("type", "home", "ask"):
         action = action.lower()
     return {"phrase": " ".join(str(phrase or "").split()), "action": action or None}
 

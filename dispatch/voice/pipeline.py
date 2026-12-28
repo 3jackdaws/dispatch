@@ -14,7 +14,7 @@ from .. import check as compare
 from .. import endpoints
 from ..log import get
 from . import session_commands
-from .dictation import AutoSubmit, Commands, Dictation, TalkButton, punctuate, wake_phrase
+from .dictation import AutoSubmit, Commands, Dictation, TalkButton, first_question, punctuate, wake_phrase
 from .speaker import THRESHOLD, WAKE_THRESHOLD, Gate
 from .targets import Targets
 
@@ -521,8 +521,10 @@ class VoiceInput:
         elif kind == "submit":
             log.info("submit word heard %.0f ms after the last speech (transcription %.0f ms)",
                      (t_text - self.last_speech) * 1000, (t_text - t_end) * 1000)
-            self.dictation.phrases.append(text)
+            self.dictation.phrases.append(first_question(text) if self.asking() else text)
             self.submit(info)
+        elif text.strip() and self.asking():
+            self.ask(text, info)
         elif text.strip():
             self.dictation.phrases.append(text)
             self.record("dictated", info)
@@ -549,6 +551,22 @@ class VoiceInput:
         self.record("command", info, reason=cmd.kind, prompt=said)
         self.sleep("session command", chime=False)
         return True
+
+    def asking(self):
+        """Whether dictation is a quick question (an ask wake phrase, Targets.asking)."""
+        asking = getattr(self.target, "asking", None)
+        return bool(asking and asking())
+
+    def ask(self, text, info):
+        """A phrase of a quick question. Only one sentence is kept (first_question), and once it's complete it's sent
+        straight away, without the submit word: the phrase's end silence was the wait. Sending stops listening, so
+        whatever is said after it isn't heard. A question that trails off waits a little (maybe_auto_submit)."""
+        self.dictation.phrases.append(first_question(text))
+        if self.auto.ask_wait(self.dictation.committed()) == 0:
+            self.submit(info, how="one sentence")
+        else:
+            self.record("dictated", info)
+            self.show()
 
     def record(self, outcome, info=None, reason="", prompt=""):
         """Keep one finished phrase and what became of it, for the transcript history (transcripts.py). info: what was
@@ -686,7 +704,8 @@ class VoiceInput:
         """Send what's dictated once the speaker has been quiet long enough (AutoSubmit), counting down first.
         No sound for it: the mic would hear it as speech and stop the countdown."""
         held = self.held or self.hold_active or self.talk.pressed_at is not None  # (holding the talk button: letting go stops)
-        wait = None if held or not self.listening else self.auto.wait(self.dictation.committed())
+        wait = None if held or not self.listening else (
+            self.auto.ask_wait if self.asking() else self.auto.wait)(self.dictation.committed())
         if wait is None or self.dictation.behind() or not self.target.ready():
             return self.stop_countdown()
         quiet = time.monotonic() - self.last_speech

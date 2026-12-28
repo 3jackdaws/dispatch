@@ -123,6 +123,13 @@ TRAILING = FILLERS | {"and", "or", "but", "so", "because", "like", "then", "also
                       "in", "on", "at", "from", "about", "into", "than", "as", "when", "while", "is", "are", "was"}
 
 
+def first_question(text):
+    """A quick question's text up to its first question or exclamation mark: what's said after it in the same breath
+    ("what day is it? and turn the music down") isn't part of it."""
+    m = re.search(r"[?!](?=\s|$)", text)
+    return text[:m.end()] if m else text
+
+
 class AutoSubmit:
     """When to press Enter by itself once the speaker goes quiet. mode: "off", "smart", or seconds of silence.
     Smart waits a little after a finished sentence and longer after one that trails off ("and", "um", a comma)."""
@@ -148,6 +155,19 @@ class AutoSubmit:
         if text[-1] in ",;:—-(" or (ws and ws[-1] in TRAILING):
             return self.TRAILING
         return self.FINISHED if text[-1] in ".?!…" else self.UNSURE
+
+    ASK_UNSURE, ASK_TRAILING = 1.0, 3.0  # a quick question that doesn't end like a sentence waits this long
+
+    def ask_wait(self, text):
+        """The wait for a quick question (an ask wake phrase), whatever the mode: 0 once it ends a sentence (the phrase's
+        own end silence was the wait), a little longer when it might go on, None when there's nothing yet."""
+        text = text.strip()
+        if not text:
+            return None
+        ws = words(text)
+        if text[-1] in ",;:—-(" or (ws and ws[-1] in TRAILING):
+            return self.ASK_TRAILING
+        return 0 if text[-1] in ".?!…" else self.ASK_UNSURE
 
 
 class TalkButton:

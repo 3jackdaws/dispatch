@@ -161,6 +161,35 @@ The session is kept for 30 minutes after the last request. Its transcripts are i
 `~/.claude/projects/-Users-ian--dispatch-house`. A failed, timed-out (90 s) or missing `claude` falls back to Assist
 for that request (`home.py`).
 
+## Quick questions
+
+`dispatch/quick.py` answers an `ask` wake phrase's question with `claude -p` (no API key is set up, so not the API),
+Claude Sonnet at low effort, in `~/.dispatch/quick`. It is locked down as the house agent is, with the web tools in
+place of Home Assistant's: `--tools ""` and `--disallowedTools`, `--strict-mcp-config` with only the `dispatch-web`
+server, `--allowedTools` its two tools with `--permission-mode dontAsk`, `house_guard.py mcp__dispatch-web__` as the
+`PreToolUse` hook, `--setting-sources ""`, and no session kept.
+
+- **Ahead of the question.** `claude` takes about a second to start, so `Targets.aim("ask")` starts one at the wake
+  phrase (`Asker.prepare`), and the question is written to it as stream-json when it is complete. One process answers
+  one question; one not used within 60 s is stopped. The date, time, timezone and place go in the question, so a
+  process started early has the right time.
+- **One sentence.** While the target is a quick question (`Targets.asking`), each phrase is cut at its first `?` or
+  `!` (`dictation.first_question`), and one that ends like a sentence is sent at once (`VoiceInput.ask`, how "one
+  sentence"); one that doesn't waits `AutoSubmit.ask_wait` (1 s, 3 s after a trailing word), whatever the auto-submit
+  setting. Sending ends listening, so what follows isn't heard. No origin tag goes with it.
+- **Web tools.** `dispatch/quick_web.py` is an MCP server (stdlib, run with the system Python) with `web_search`
+  (Google's results column, 4,000 characters) and `read_page` (http(s) only, no local hosts or IP addresses, 6,000
+  characters). Each runs `pilot.py --browser pilot` (the dedicated Claude Chrome, port 9223; the browser is fixed in
+  the code): `open` a new tab, `text`, then `close` it, also on failure. At most 4 calls per question (the server
+  refuses more, and `Asker` gives up after 5 tool uses). The first lookup says "Let me look that up." on the endpoint.
+- **Answer or hand-off.** The reply is spoken by `QuickTarget` on the endpoint's speaker. A reply of exactly `[home]`
+  or `[agent]` is a hand-off: `Service.quick_handoff` sends it to `ask_home`, or to the endpoint's first `agent:` wake
+  phrase (tagged `[from <name>]`, its reply spoken there as a home-asked agent's is), if the endpoint has that
+  permission, and says otherwise that it needs more than a quick answer. A failure or 30 s timeout says "Sorry, I
+  couldn't answer that just now."
+- **Record.** An `ask` event (`text`, `reply`, `handoff`, `ms`, `searches`) goes out, and an `answered` record with the
+  reply follows the question's `sent` one in the transcripts (`transcripts.group` keeps them together).
+
 ## The notes site's pages in memory
 
 `notes_viewer/static/memory.js` keeps the folder listings, the notes' texts, and each agent's conversation and workers for as
@@ -262,6 +291,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/static/` | the HUD: `hud.html`/`hud.js`/`hud.css`, and `chat.js`/`chat.css` for its conversation (the app's pages are the notes viewer's) |
 | `dispatch/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
 | `dispatch/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
+| `dispatch/quick.py`, `quick_web.py` | quick questions (`ask` wake phrases): Claude Sonnet via `claude -p`, and its web tools over the Claude Chrome (`pilot.py --browser pilot`) |
 | `dispatch/log.py` | the service log (rotated) and the recent lines for the UI |
 | `dispatch/browser.py` | a phone as an endpoint: its page's session, the talk button, its audio both ways (`WebSink`) |
 | `dispatch/status.py` | the Status tab's checks and their cache (`GET /v1/status`) |

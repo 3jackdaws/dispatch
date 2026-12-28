@@ -5,6 +5,7 @@ Voice control for one Mac (Apple Silicon). Say a wake phrase, speak, and Dispatc
 - **Dictation** typed into the app in front.
 - **Claude Code**: a new window, or a session that keeps running in the background.
 - **Home Assistant**: a Claude agent that can only control the house, or Assist.
+- **Quick questions**: one sentence, answered aloud in a second or two by Claude Sonnet, which can search the web.
 
 It also speaks replies (Kokoro TTS), runs several microphone and speaker pairs at once (one per room, say), and has a
 phone app for reading notes and talking to it. Everything runs locally: speech-to-text is NVIDIA Canary-Qwen 2.5B on
@@ -50,6 +51,7 @@ A wake phrase counts at the start of what you say, not in the middle of a senten
 | `claude:<dir>` | A new Claude Code window opens in `<dir>` |
 | `agent:<dir>` | The prompt goes to a Claude Code session running in the background (`screen -r` to watch it). It keeps its context for 30 minutes between wakes |
 | `home` | A Claude agent that can only use Home Assistant handles it, and speaks the reply. Falls back to Home Assistant's Assist if the agent fails |
+| `ask` | A quick question: one sentence, sent as soon as it ends (no submit word; what's said after it is ignored), and answered aloud on the same speaker by Claude Sonnet. See [Quick questions](#quick-questions) |
 
 A prompt to an agent session (`agent:`) is only the words said. Where it was said reaches Claude as context from a
 Claude Code `UserPromptSubmit` hook (`dispatch hook prompt`, `dispatch/prompt_meta.py`, installed in
@@ -149,11 +151,33 @@ look as they did; the phone has [its own glass](#phone-app-notes-viewer).
 
 ## Endpoints
 
+### Quick questions
+
+An `ask` wake phrase ("Quick question, what day is New Year's Day?") is for a question with a short answer. The
+question is the first sentence said: it is sent as soon as it ends (the usual 0.8 s pause, or 1 s when it doesn't end
+like a sentence, 3 s when it trails off with "and" or a comma), without the submit word, and anything said after it is
+not heard. `claude -p` with Claude Sonnet (`claude-sonnet-5-5`, low effort) answers in one or two spoken sentences,
+told the date, time, timezone and that it's in Beaverton, Oregon (`dispatch/quick.py`). It is started when the wake
+phrase is heard, so it is ready by the time the question ends.
+
+It answers straight away when it can, and searches the web only for current things (weather, news, scores, hours). Its
+only tools are `web_search` and `read_page` (`dispatch/quick_web.py`), which open a tab in the dedicated **Claude**
+Chrome profile (the chrome-pilot skill's `pilot.py --browser pilot`, never your own Chrome), read its text and close
+it: no clicking, typing, forms or sign-ins, at most 4 lookups, 30 s in all. While it searches, the speaker says "Let
+me look that up."
+
+A question about the house goes to the house agent (if the endpoint has `home`), and one that needs your files, notes,
+email or calendar goes to the endpoint's first `agent:` wake phrase (if it has `agent`), which says "I'll ask Claude."
+and answers aloud when done. Otherwise it says it can't. The question and answer are in Transcripts.
+
+Typical times, from the end of the question to the answer (add the 0.8 s pause and speech): about 1 s for one it
+knows (the date, a fact), and about 3 s with one web search.
+
 An endpoint is a microphone, a speaker, and what it is allowed to do. Each listens on its own mic and answers on its
 own speaker.
 
-- **Permissions**: `agent`, `terminal` (`claude:` windows), `type` and `home`. A request it isn't allowed is refused
-  out loud and runs nothing. Presets: **Private** (all four) and **Public** (`home` only).
+- **Permissions**: `agent`, `terminal` (`claude:` windows), `type`, `home` and `ask`. A request it isn't allowed is
+  refused out loud and runs nothing. Presets: **Private** (all five) and **Public** (`home` and `ask`).
 - **Wake phrases**: each endpoint picks which phrases it hears and can give a phrase its own target. For example, the
   kitchen sends "Computer" to `home` while the office sends it to `agent:~/notes`.
 - **Devices are chosen by name and never swapped silently.** If one is missing, the menu bar shows ⚠️ and Dispatch
@@ -491,17 +515,18 @@ only while the service is stopped.
   "endpoints": [
     {"id": "office", "name": "Office", "enabled": true,
      "input": "EMEET OfficeCore M0 Plus", "output": "EMEET OfficeCore M0 Plus",
-     "permissions": {"agent": true, "terminal": true, "type": true, "home": true},
+     "permissions": {"agent": true, "terminal": true, "type": true, "home": true, "ask": true},
      "wake_phrases": null},
     {"id": "kitchen", "name": "Kitchen", "enabled": true,
      "input": "Kitchen Speaker", "output": "Kitchen Speaker",
-     "permissions": {"agent": false, "terminal": false, "type": false, "home": true},
-     "wake_phrases": [{"phrase": "Computer", "action": "home"}]}
+     "permissions": {"agent": false, "terminal": false, "type": false, "home": true, "ask": true},
+     "wake_phrases": [{"phrase": "Computer", "action": "home"}, "Quick question"]}
   ],
   "tts": {"voice": "bm_george", "speed": 1.1},
   "voice": {"enabled": true, "wake": true,
             "wake_phrases": [{"phrase": "Input", "action": "type"},
-                             {"phrase": "Computer", "action": "agent:~/notes"}],
+                             {"phrase": "Computer", "action": "agent:~/notes"},
+                             {"phrase": "Quick question", "action": "ask"}],
             "submit_word": "submit", "auto_submit": "smart", "home_mode": "agent",
             "on_wake": "speak --stop", "terminal": null,
             "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,

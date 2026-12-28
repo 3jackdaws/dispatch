@@ -1,5 +1,5 @@
-"""Where dictation goes: the app in front (AppTarget), a new Claude Code window (launch), or a Claude Code session kept
-running in screen (AgentTarget, agent.py)."""
+"""Where dictation goes: the app in front (AppTarget), a new Claude Code window (launch), a Claude Code session kept
+running in screen (AgentTarget, agent.py), Home Assistant (HomeTarget) or a quick question (QuickTarget, quick.py)."""
 import itertools
 import queue
 import secrets
@@ -202,16 +202,79 @@ class HomeTarget:
             self.say(reply)
 
 
-class Targets:
-    """Where dictation goes, as the wake phrase's action says: an app (AppTarget), an agent session, or Home Assistant."""
+class QuickTarget:
+    """A quick question (an ask wake phrase, quick.py): kept as it's said, sent on submit, and the answer is spoken on
+    the endpoint's speaker (say), as HomeTarget's reply is. asker has prepare() (start answering ahead, at the wake
+    phrase) and ask(text, on_search) -> {"kind", "text", "ms", "searches"}, in a thread. A question it hands back
+    (kind "home" or "agent") goes to handoff(kind, text), which sends it on and returns what to say (None: nothing, the
+    agent it went to answers)."""
 
-    def __init__(self, emit, terminal=None, agent_window=30 * 60, registry=None, home=None, origin=None):
+    LOOKUP = "Let me look that up."
+    FAILED = "Sorry, I couldn't answer that just now."
+
+    def __init__(self, emit, say, asker, handoff=None):
+        self.emit, self.say, self.asker = emit, say, asker
+        self.handoff = handoff or (lambda kind, text: "That needs more than a quick answer.")
+        self.text = ""
+        self.jobs = queue.Queue()
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def prepare(self):
+        self.asker.prepare()
+
+    def ready(self):
+        return True
+
+    def type_text(self, s):
+        self.text += s
+
+    def backspace(self, n):
+        self.text = self.text[:len(self.text) - n]
+
+    def enter(self):
+        self.jobs.put(self.text)
+        self.text = ""
+
+    def work(self):
+        while True:
+            text = self.jobs.get()
+            if text.strip():
+                self.answer(text)
+
+    def answer(self, text):
+        try:
+            got = self.asker.ask(text, on_search=lambda: self.say(self.LOOKUP))
+        except Exception as e:  # noqa: BLE001 -- report it and keep the thread for the next question
+            self.emit({"event": "error", "message": f"Quick question: {e}"})
+            got = {"kind": "answer", "text": self.FAILED, "ms": None, "searches": 0}
+        kind, reply = got["kind"], got["text"]
+        if kind != "answer":
+            try:
+                reply = self.handoff(kind, text)
+            except Exception as e:  # noqa: BLE001
+                self.emit({"event": "error", "message": f"Quick question, handing on to {kind}: {e}"})
+                reply = self.FAILED
+        self.emit({"event": "ask", "text": text, "reply": reply or "", "handoff": None if kind == "answer" else kind,
+                   "ms": got.get("ms"), "searches": got.get("searches", 0)})
+        if reply:
+            self.say(reply)
+
+
+class Targets:
+    """Where dictation goes, as the wake phrase's action says: an app (AppTarget), an agent session, Home Assistant, or
+    a quick question."""
+
+    def __init__(self, emit, terminal=None, agent_window=30 * 60, registry=None, home=None, origin=None, quick=None):
         from . import agent
         from ..home import ask
         self.agent, self.emit, self.window = agent, emit, agent_window
         self.app = AppTarget(emit, terminal)
         self.registry = registry or AgentRegistry()
         self.home = home or HomeTarget(emit, lambda text: None, ask)
+        if quick is None:
+            from ..quick import Asker
+            quick = QuickTarget(emit, lambda text: None, Asker())
+        self.quick = quick
         self.origin = origin or (lambda: None)  # the endpoint's name, for the tag on prompts to Claude
         self.current = self.app
 
@@ -223,15 +286,23 @@ class Targets:
         if (action or "").strip().lower() == "home":
             new, self.current = self.current is not self.home, self.home
             return new
+        if (action or "").strip().lower() == "ask":
+            new, self.current = self.current is not self.quick, self.quick
+            self.quick.prepare()  # claude starts while the question is said
+            return new
         new = self.current is not self.app
         self.current = self.app
         return self.app.aim(action) or new
 
     def prefix(self):
         """What opens the prompt in the dictation: the origin tag when it goes to a Claude Code session (an agent, or a
-        window opened for Claude Code). Typed dictation and Home Assistant get none."""
-        to_claude = self.current is not self.home and (self.current is not self.app or self.app.launched)
+        window opened for Claude Code). Typed dictation, Home Assistant and quick questions get none."""
+        to_claude = self.current not in (self.home, self.quick) and (self.current is not self.app or self.app.launched)
         return origin_tag(self.origin()) if to_claude else ""
+
+    def asking(self):
+        """True while dictation is a quick question: one sentence, sent as soon as it ends (the pipeline)."""
+        return self.current is self.quick
 
     def agent_dir(self):
         """The directory of the agent session dictation goes to, or None."""

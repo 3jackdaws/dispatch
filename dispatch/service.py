@@ -24,15 +24,15 @@ from .audio import AudioEngine
 from .browser import Browser, WebSink
 from .config import Config
 from .log import get
-from . import house, schedule, transcripts
+from . import house, quick, schedule, transcripts
 from .home import ask
 from .tts import TTS, Job
 from .voice.pipeline import WakeRace
-from .voice.targets import AgentRegistry, HomeTarget, Targets, origin_tag
+from .voice.targets import AgentRegistry, HomeTarget, QuickTarget, Targets, origin_tag
 
 log = get("service")
 VOICE_EVENTS = {"voice", "transcript", "submitted", "auto-submit", "hold", "agent", "command", "blocked", "error", "refused", "home",
-                "agent-transcript", "subagents", "workers", "settings", "history"}
+                "ask", "agent-transcript", "subagents", "workers", "settings", "history"}
 AGENT_POLL_SEC = 1.0  # how often the agents' transcripts are read
 WORKER_POLL_SEC = 2.0  # how often the dispatch work workers are looked at (their status and latest activity)
 AGENT_KEEP = 300  # messages kept per agent, for a page opened later
@@ -383,8 +383,14 @@ class Service:
         def home_ask(text):
             return self.ask_home(text, origin=origin(), endpoint=eid)
 
+        def quick_emit(ev):
+            if ev.get("event") == "ask":
+                self.quick_answered(eid, ev)
+            emit(ev)
+
+        quick = QuickTarget(quick_emit, say, self.quick, lambda kind, text: self.quick_handoff(eid, kind, text))
         target = Targets(emit, v.get("terminal") or None, float(v["agent_window"]) * 60, registry=self.agent_targets,
-                         home=HomeTarget(emit, say, home_ask), origin=origin)
+                         home=HomeTarget(emit, say, home_ask), origin=origin, quick=quick)
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
                                    permit=permit, keep=keep, race=None if endpoints.is_web(ep) else self.race)
         pipe.muted = bool(self.config.get()["muted"])
@@ -646,6 +652,50 @@ class Service:
         log.info("prompt %s ignored by its agent: %s", hid, reason or "no reason given")
         self._emit_voice({"event": "history", "endpoint": eid, "check": None})
         return True
+
+    def quick_handoff(self, eid, kind, text):
+        """A quick question the quick agent handed back (quick.py): kind "home" goes to the house (ask_home), "agent" to
+        the endpoint's agent (its first agent wake phrase, tagged [from <name>], its spoken reply coming back here), if
+        the endpoint may use them. -> what to say now: the house's reply, a word that it went to the agent, or why not."""
+        ep = self.endpoint(eid)
+        if ep is None:
+            return QuickTarget.FAILED
+        if kind == "home":
+            if not endpoints.check(ep, "home")[0]:
+                return endpoints.REFUSALS["home"]
+            return self.ask_home(text, origin=ep["name"], endpoint=eid)
+        try:
+            action = self._prompt_target(ep, "agent")
+        except ValueError:
+            action = None
+        if not action or not endpoints.check(ep, action)[0]:
+            return "That needs more than a quick answer."
+        from .voice import agent
+
+        def emit(ev):
+            self._emit_voice({**ev, "endpoint": eid})
+        window = float(self.config.get()["voice"]["agent_window"]) * 60
+        self.agent_targets.get(agent.directory(action), window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+        self.asked = (eid, time.monotonic())  # the agent's spoken reply comes back here
+        log.info("%s: a quick question handed to %s", ep["name"], action)
+        return "I'll ask Claude."
+
+    def quick_answered(self, eid, ev):
+        """Keep a quick question's answer in the endpoint's transcripts: an "answered" record after the question's
+        "sent" one (transcripts.group puts them together), the reply as its prompt and how it went as its reason."""
+        ep = self.endpoint(eid)
+        how = [f"{ev['ms'] / 1000:.1f} s" if ev.get("ms") is not None else "failed"]
+        if ev.get("searches"):
+            how.append("searched the web")
+        if ev.get("handoff"):
+            how.append(f"handed to {ev['handoff']}")
+        try:
+            self.history.add(eid, ep["name"] if ep else eid, {
+                "ts": round(time.time(), 2), "outcome": "answered", "text": "", "wake": "", "action": "ask",
+                "seconds": None, "reason": ", ".join(how), "prompt": ev.get("reply") or ""})
+            self._emit_voice({"event": "history", "endpoint": eid, "check": None})
+        except Exception:  # noqa: BLE001 -- the history is best effort
+            log.exception("keeping a quick answer on %s", eid)
 
     def ask_home(self, text, origin=None, endpoint=None):
         """The reply to a home request. A spoken timer request (schedule.parse_request) is answered here, on the endpoint

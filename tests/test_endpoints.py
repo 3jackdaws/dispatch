@@ -77,7 +77,8 @@ class Permissions(unittest.TestCase):
         self.assertTrue(endpoints.clean({"preset": "root"})[1])
         changes, errors = endpoints.clean({"preset": "public", "permissions": {"type": True}})
         self.assertEqual(errors, [])
-        self.assertEqual(changes["permissions"], {"agent": False, "terminal": False, "type": True, "home": True})
+        self.assertEqual(changes["permissions"], {"agent": False, "terminal": False, "type": True, "home": True,
+                                                  "ask": True})
 
 
 class PipelineEnforcement(unittest.TestCase):
@@ -381,7 +382,8 @@ class EndpointsApi(unittest.TestCase):
         r = self.client.post("/v1/endpoints/lobby", json={"permissions": {"type": True}, "enabled": False})
         self.assertEqual(r.status_code, 200, r.text)
         lobby = self.svc.endpoint("lobby")
-        self.assertEqual(lobby["permissions"], {"agent": False, "terminal": False, "type": True, "home": True})
+        self.assertEqual(lobby["permissions"], {"agent": False, "terminal": False, "type": True, "home": True,
+                                               "ask": True})
         self.assertFalse(lobby["enabled"])
         self.assertEqual(self.client.post("/v1/endpoints/nope", json={}).status_code, 404)
         self.assertEqual(self.client.post("/v1/endpoints/lobby", json={"permissions": {"root": True}}).status_code, 400)

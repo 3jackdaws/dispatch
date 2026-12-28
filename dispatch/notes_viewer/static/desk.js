@@ -245,7 +245,7 @@
 
     // "agent:~/notes" -> ["agent", "~/notes"]; "type" -> ["type", ""]
     function wakeAction(action) {
-      if (/^home$/i.test((action || "").trim())) return ["home", ""];
+      if (/^(home|ask)$/i.test((action || "").trim())) return [action.trim().toLowerCase(), ""];
       const m = /^(claude|agent):(.*)$/i.exec(action || "");
       return m ? [m[1].toLowerCase(), m[2].trim()] : ["type", ""];
     }
@@ -352,9 +352,10 @@
     // -- audio endpoints: a microphone and a speaker each, and what each may do (the service checks it before anything runs)
 
     const CAPS = [["agent", "Claude Code agents (agent:)"], ["terminal", "New Claude Code windows (claude:)"],
-                  ["type", "Typing into the app in front (type)"], ["home", "Home control (Home Assistant)"]];
-    const PRESET = { private: { agent: true, terminal: true, type: true, home: true },
-                     public: { agent: false, terminal: false, type: false, home: true } };
+                  ["type", "Typing into the app in front (type)"], ["home", "Home control (Home Assistant)"],
+                  ["ask", "Quick questions (answered aloud, with web search)"]];
+    const PRESET = { private: { agent: true, terminal: true, type: true, home: true, ask: true },
+                     public: { agent: false, terminal: false, type: false, home: true, ask: true } };
     let epEdit = null, draft = null, epLevelTimer = null, epsKey = "";
 
     const stateText = st => `<span class="${st.state === "error" || st.state === "reconnecting" ? "err" : ""}">${esc(st.state)}</span>: ${esc(st.message || "")}`;
@@ -395,8 +396,9 @@
     }
 
     // A target is what a wake phrase does on one endpoint: the permission it needs, and its words in the picker.
-    const TARGET_CAP = { type: "type", home: "home", agent: "agent", claude: "terminal" };
+    const TARGET_CAP = { type: "type", home: "home", ask: "ask", agent: "agent", claude: "terminal" };
     const TARGET_TEXT = { type: "types into the app in front", home: "controls the house (Home Assistant)",
+                          ask: "answers a quick question aloud",
                           agent: "sends to the Claude Code agent in", claude: "opens a new Claude Code session in" };
     const targetText = action => {
       const [kind, dir] = wakeAction(action);
@@ -553,7 +555,9 @@
           el("option", { value: "agent", title: "Claude Code kept running in screen, in auto mode; “clear context”, “new session” or “switch to sonnet” manage it" },
             "sends to the Claude Code agent in"),
           el("option", { value: "home", title: "Home Assistant's Assist: what's said is sent to it and its reply is spoken" },
-            "controls the house (Home Assistant)"));
+            "controls the house (Home Assistant)"),
+          el("option", { value: "ask", title: "One sentence, sent when it ends and answered aloud by Claude Sonnet, which can search the web in the Claude Chrome" },
+            "answers a quick question aloud"));
         does.value = kind;
         const cells = [phrase, does];
         if (kind === "claude" || kind === "agent") {
@@ -823,7 +827,7 @@
       sent: ["sent", "ok"], dictated: ["dictated", "ok"], woke: ["woke", ""], empty: ["nothing said", ""],
       dropped: ["not sent", "bad"], refused: ["refused", "bad"], ignored: ["not for us", ""],
       cancelled: ["cancelled", ""], scratched: ["scratched", ""], held: ["held", ""],
-      command: ["session command", ""], clear: ["cleared", ""], new: ["new session", ""], "other-voice": ["other voice", ""],
+      command: ["session command", ""], clear: ["cleared", ""], new: ["new session", ""], "other-voice": ["other voice", ""], answered: ["answered", "ok"],
     };
     // The wake phrase's own judgement (against the wake-word recordings, or as speech without them), for a pill's title
     const trWake = w => w ? `; wake: ${w.enrolled ? "" : "not "}${esc(w.voice)} ${w.score} (${w.by === "wake" ? "by the wake-word recordings" : "as speech"})` : "";
@@ -841,6 +845,7 @@
       const a = action || "type";
       if (a === "type") return "app in front";
       if (a === "home") return "house";
+      if (a === "ask") return "quick question";
       const m = /^(claude|agent):(.*)$/i.exec(a);
       if (m) return (m[1].toLowerCase() === "claude" ? "new Claude Code: " : "Claude Code: ") + (m[2].trim() || "~");
       return a;
@@ -857,7 +862,7 @@
       if (range === "today") return new Date(new Date().setHours(0, 0, 0, 0)).getTime() / 1000;
       return null;
     }
-    const TR_PROMPT = { sent: "sent", dropped: "not sent", cancelled: "cancelled", scratched: "dropped" };
+    const TR_PROMPT = { sent: "sent", dropped: "not sent", cancelled: "cancelled", scratched: "dropped", answered: "answer" };
     // Parakeet's view of a phrase (parakeet.py), from the record's check. A check that was skipped or failed has none.
     function trBadge(agreement, silent, n = 1) {
       if (silent) return `<span class="pill bad">${n > 1 ? n + " × " : ""}Parakeet heard nothing</span>`;

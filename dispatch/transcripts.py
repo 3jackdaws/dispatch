@@ -17,7 +17,7 @@ DIR = os.environ.get("DISPATCH_TRANSCRIPTS") or os.path.expanduser("~/.config/di
 RETAIN_DAYS = 30
 DAY = 86400
 GROUP_GAP_SEC = 60.0  # a session's phrases are this close together at most (listening ends after 20 s idle)
-ENDS = {"sent", "cancelled", "dropped", "refused", "clear", "new", "command", "ignored"}  # outcomes that end a session
+ENDS = {"sent", "cancelled", "dropped", "refused", "clear", "new", "command", "ignored", "answered"}  # outcomes that end a session
 WEAK = 0.5  # a part of a group that agrees with Parakeet less than this, on its own, is counted as weak
 
 
@@ -29,12 +29,13 @@ def group(rows, gap=GROUP_GAP_SEC):
     """Records (any order) merged into groups, one per voice session: a record with a wake phrase starts a group, and
     an outcome in ENDS (sent, cancelled, ...) ends it, so "Computer ... cancel" is one entry. Records with no wake go
     with the open group of their endpoint, if the last one is less than gap seconds before; a typed prompt (the phone
-    app's text box) is a group of its own. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
+    app's text box) is a group of its own. A quick question's answer ("answered", which comes after the question was sent)
+    goes with the endpoint's last group, if it's less than gap seconds before. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
     parts' texts joined), targets (the distinct actions), outcomes (outcome -> how many parts)}. The records stay as
     they are, in parts. Returns the groups oldest first."""
-    open_, out = {}, []  # endpoint -> the group still open for it
+    open_, last, out = {}, {}, []  # endpoint -> the group still open for it, and its last group
     for r in sorted(rows, key=lambda r: r["ts"]):
-        g = open_.get(r["endpoint"])
+        g = (last if r["outcome"] == "answered" else open_).get(r["endpoint"])
         if g is not None and not r.get("wake") and not r.get("typed") and r["outcome"] != "ignored" \
                 and r["ts"] - g["end"] < gap:
             g["parts"].append(r)
@@ -44,6 +45,7 @@ def group(rows, gap=GROUP_GAP_SEC):
                  "start": r["ts"], "end": r["ts"], "parts": [r]}
             out.append(g)
         open_[r["endpoint"]] = None if r["outcome"] in ENDS else g
+        last[r["endpoint"]] = g
     for g in out:
         parts = g["parts"]
         g["text"] = " ".join(p["text"] for p in parts if p.get("text"))
