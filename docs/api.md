@@ -20,7 +20,7 @@ Speech to a missing speaker fails with HTTP 500; it is never sent to another dev
 - `GET /v1/watchdog?limit=N`: the Activity tab's watchdog part (`watchdog.py`): its last check (`state`), its events oldest
   first (`events`, each `{t, level, kind, text}`, with `label` and `what` for an action), and `restarts` per job in the
   last day. Read from the files the watchdog writes, so it works without the service's own state.
-- `POST /v1/config` `{muted?, tts?, hud?}`. An endpoint's devices are changed with `POST /v1/endpoints/<id>`.
+- `POST /v1/config` `{muted?, tts?, hud?, notes?: {site}}`. An endpoint's devices are changed with `POST /v1/endpoints/<id>`.
 - `POST /v1/audio/restart` (reopens all streams), `POST /v1/service/restart` (the service exits; launchd starts it).
 
 ## Endpoints

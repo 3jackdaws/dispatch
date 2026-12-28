@@ -533,7 +533,8 @@ only while the service is stopped.
             "on_wake": "speak --stop", "terminal": null,
             "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,
             "speaker_wake_threshold": 0.60},
-  "hud": {"enabled": true, "height": 50}
+  "hud": {"enabled": true, "height": 50},
+  "notes": {"site": "https://notes.example.com"}
 }
 ```
 
@@ -543,6 +544,9 @@ only while the service is stopped.
   `~/.config/ha/token.txt`).
 - `terminal`: `com.apple.Terminal`, `com.googlecode.iterm2`, or null for the default.
 - `on_wake`: a command run on each wake phrase. The default stops speech.
+- `notes`: `site` is the https address the phone opens the notes app at (a tunnel or proxy to port 8890), only the
+  address, with nothing after it. Set it on the Status tab, under Phone setup. It is empty at first: then there is no
+  setup code for the Android app, no iPhone Shortcut and no check of the public site.
 - `speaker_check`, `speaker_threshold`, `speaker_wake`, `speaker_wake_threshold`: see [Voices](#voices-speaker-recognition).
 
 ## Troubleshooting

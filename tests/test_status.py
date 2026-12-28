@@ -116,12 +116,22 @@ class Notes(unittest.TestCase):
         self.assertEqual(status.notes_local_check(lambda *a, **k: (200, None))["status"], OK)
         self.assertEqual(status.notes_local_check(lambda *a, **k: (None, "refused"))["status"], DOWN)
 
+    def public(self, site, *answer):
+        self.asked = []
+        return status.notes_public_checks({"notes": {"site": site}}, lambda url, **k: self.asked.append(url) or answer)
+
     def test_the_public_site_is_ok_with_401_and_down_when_unreachable(self):
-        it = status.notes_public_check(lambda *a, **k: (401, None))
-        self.assertEqual(it["status"], OK)
+        it, = self.public("https://notes.example.com", 401, None)
+        self.assertEqual((it["name"], it["status"]), ("Public (notes.example.com)", OK))
         self.assertIn("401", it["detail"])
-        self.assertEqual(status.notes_public_check(lambda *a, **k: (None, "timed out"))["status"], DOWN)
-        self.assertEqual(status.notes_public_check(lambda *a, **k: (502, None))["status"], WARN)
+        self.assertEqual(self.asked, ["https://notes.example.com/"])
+        self.assertEqual(self.public("https://notes.example.com", None, "timed out")[0]["status"], DOWN)
+        self.assertEqual(self.public("https://notes.example.com", 502, None)[0]["status"], WARN)
+
+    def test_the_public_site_is_left_out_when_unset_and_not_asked_when_unusable(self):
+        self.assertEqual((self.public("", 401, None), self.asked), ([], []))
+        it, = self.public("http://notes.example.com", 401, None)
+        self.assertEqual((it["status"], self.asked), (WARN, []))
 
 
 class House(unittest.TestCase):
@@ -210,11 +220,11 @@ class Log(unittest.TestCase):
 
 class Build(unittest.TestCase):
     def test_a_check_that_raises_is_one_down_line_and_the_cache_is_reused(self):
-        svc = SimpleNamespace(started=time.time())
+        svc = SimpleNamespace(started=time.time(), config=SimpleNamespace(get=dict))
         with mock.patch.object(status, "launch_jobs", return_value=[]), \
                 mock.patch.object(status, "service_checks", side_effect=RuntimeError("bad state")), \
                 mock.patch.object(status, "notes_local_check", return_value=status.item("Notes viewer", "l", OK, "")), \
-                mock.patch.object(status, "notes_public_check", return_value=status.item("Notes viewer", "p", OK, "")), \
+                mock.patch.object(status, "notes_public_checks", return_value=[status.item("Notes viewer", "p", OK, "")]), \
                 mock.patch.object(status, "house_checks", return_value=[]), \
                 mock.patch.object(status, "home_check", return_value=status.item("Home Assistant", "h", OK, "")), \
                 mock.patch.object(status, "log_check", return_value=status.item("Logs", "log", OK, "")):

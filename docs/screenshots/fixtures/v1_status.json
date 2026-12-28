@@ -93,7 +93,7 @@
     },
     {
      "group": "Notes viewer",
-     "name": "Public (notes.isogen.net)",
+     "name": "Public (notes.example.com)",
      "status": "ok",
      "detail": "reachable, HTTP 401 without a token (expected)"
     }

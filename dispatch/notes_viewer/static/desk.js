@@ -179,6 +179,9 @@
           <h3>Phone setup</h3>
           <div class="msg">The Android app (Dispatch on the side button) scans this to set itself up: it holds the notes site's
             link with its token, so show it only to your own phone.</div>
+          <div class="drow"><label for="notesSite" title="The https address the phone opens the notes app at, such as https://notes.example.com. The phone gets the app's token for it.">Notes site address</label>
+            <span class="hrow"><input id="notesSite" type="text" inputmode="url" size="28" placeholder="https://notes.example.com" autocomplete="off" spellcheck="false">
+              <button id="notesSiteSave" class="small">Save</button> <span id="notesSiteMsg" class="msg"></span></span></div>
           <div class="hrow btns"><button id="phoneQrShow">Show the QR code</button></div>
           <div id="phoneQr"></div>
         </section>
@@ -198,6 +201,7 @@
     root.querySelectorAll("[data-icon]").forEach(t => t.append(window.agentView.icon(t.dataset.icon)));
     const $ = id => root.querySelector("#" + id);
     let status = null;
+    let shownSite = null; // the notes site's saved address, as last put in its field
     let voiceEv = null, transcript = null; // the last voice event, and what's being dictated
 
     function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
@@ -714,6 +718,8 @@
       $("tSpeaking").textContent = s.tts.speaking ? "yes" : "no";
       $("tQueued").textContent = s.tts.queued;
       const tv = s.tts.voice || {};
+      const site = (status.config.notes || {}).site || "";
+      if (site !== shownSite) { shownSite = site; $("notesSite").value = site; } // only a change: not over what is typed
       if (!editing("ttsVoice")) $("ttsVoice").value = tv.voice || "";
       if (!editing("ttsSpeed")) $("ttsSpeed").value = tv.speed || "";
       renderEndpoints(s.endpoints);
@@ -1072,9 +1078,19 @@
     $("statusRefresh").onclick = loadStatus;
 
     // Phone setup: the notes site's link as a QR code (GET /v1/phone-setup, this Mac only), drawn here (vendor/qrcode.js)
+    const hideQr = () => { $("phoneQr").replaceChildren(); $("phoneQrShow").textContent = "Show the QR code"; };
+    $("notesSiteSave").onclick = async () => {
+      try {
+        const saved = await api("/v1/config", { notes: { site: $("notesSite").value } });
+        $("notesSite").value = saved.config.notes.site;
+        hideQr(); // it was for the old address
+        flash($("notesSiteMsg"), "saved");
+      } catch (e) { flash($("notesSiteMsg"), e.message, true); }
+      loadStatus();
+    };
     $("phoneQrShow").onclick = async () => {
       const box = $("phoneQr");
-      if (box.childElementCount) { box.replaceChildren(); $("phoneQrShow").textContent = "Show the QR code"; return; }
+      if (box.childElementCount) { hideQr(); return; }
       let body;
       try { body = await api("/v1/phone-setup"); }
       catch (e) { box.replaceChildren(el("div", { className: "msg" }, e.message)); return; }

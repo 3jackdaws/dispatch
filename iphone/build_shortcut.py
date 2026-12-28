@@ -28,9 +28,9 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from dispatch import notes_site  # noqa: E402
 from dispatch.notes_viewer import auth  # noqa: E402
 
-SITE = os.environ.get("NOTES_VIEWER_PUBLIC", "https://notes.isogen.net")
 ROUTE = "/api/voice/shortcut"
 AGENT_PAGE = "/#/agent"
 OUT = Path(os.path.expanduser("~/.config/dispatch/iphone/Dispatch.shortcut"))
@@ -107,15 +107,21 @@ def build(site, token, out, show_result=False):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--site", default=SITE, help=f"the notes site (default {SITE})")
+    p.add_argument("--site", help="the notes site (default: the address in Dispatch's settings)")
     p.add_argument("--out", type=Path, default=OUT, help=f"the signed Shortcut (default {OUT})")
     p.add_argument("--show-result", action="store_true",
                    help="wait for the reply and show it as text, instead of opening the Agent page")
     args = p.parse_args()
+    try:
+        site = notes_site.clean_site(args.site) or notes_site.site()
+    except ValueError as e:
+        sys.exit(str(e))
+    if not site:
+        sys.exit(notes_site.UNSET + ", or give it with --site")
     if not auth.TOKEN_PATH.is_file():
         sys.exit(f"no token at {auth.TOKEN_PATH}: start the notes viewer once (make notes-install)")
-    build(args.site, auth.TOKEN_PATH.read_text().strip(), args.out, args.show_result)
-    print(f"built {args.out} ({args.out.stat().st_size // 1024} KB), for {args.site.rstrip('/')}{ROUTE}")
+    build(site, auth.TOKEN_PATH.read_text().strip(), args.out, args.show_result)
+    print(f"built {args.out} ({args.out.stat().st_size // 1024} KB), for {site}{ROUTE}")
 
 
 if __name__ == "__main__":

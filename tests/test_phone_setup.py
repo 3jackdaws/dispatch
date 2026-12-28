@@ -21,7 +21,9 @@ class PhoneSetup(unittest.TestCase):
         patch = mock.patch.object(web, "NOTES_TOKEN", self.token)
         patch.start()
         self.addCleanup(patch.stop)
-        self.app = create_app(fake_service())
+        self.svc = fake_service()
+        self.svc.config.update({"notes": {"site": "https://notes.example.com"}})
+        self.app = create_app(self.svc)
 
     def get(self, client=("127.0.0.1", 50000), base="http://127.0.0.1:8881", **headers):
         return TestClient(self.app, base_url=base, client=client).get("/v1/phone-setup", headers=headers)
@@ -30,7 +32,7 @@ class PhoneSetup(unittest.TestCase):
         for base in ("http://127.0.0.1:8881", "http://localhost:8881", "http://[::1]:8881"):
             r = self.get(base=base)
             self.assertEqual(r.status_code, 200, base)
-            self.assertEqual(r.json(), {"link": "https://notes.isogen.net/?token=s3cret-token"})
+            self.assertEqual(r.json(), {"link": "https://notes.example.com/?token=s3cret-token"})
             self.assertEqual(r.headers["cache-control"], "no-store")
 
     def test_not_from_another_machine_or_another_host_name(self):
@@ -44,6 +46,30 @@ class PhoneSetup(unittest.TestCase):
         from dispatch.notes_viewer import auth
         if "NOTES_VIEWER_TOKEN_FILE" not in os.environ and auth.PROJECT == Path(os.path.expanduser("~/ai/dispatch")):
             self.assertEqual(Path(os.path.expanduser("~/ai/dispatch/notes-viewer.token")), auth.TOKEN_PATH)
+
+    def test_no_site_no_link_and_the_token_isnt_read(self):
+        for site, says in (("", "isn't set"), ("http://notes.example.com", "https://"), (7, "https://")):
+            self.svc.config.update({"notes": {"site": site}})
+            with mock.patch.object(web, "NOTES_TOKEN", None):  # reading it would raise
+                r = self.get()
+            self.assertEqual(r.status_code, 404, site)
+            self.assertIn(says, r.json()["error"])
+
+    def save(self, site):
+        with self.assertLogs("dispatch.service") as log:
+            r = TestClient(self.app, client=("127.0.0.1", 50000)).post("/v1/config", json={"notes": {"site": site}})
+        self.assertNotIn("s3cret", r.text + "".join(log.output))
+        return r
+
+    def test_the_address_is_saved_or_refused(self):
+        self.svc.settings_changed, self.svc.audio.poke = mock.Mock(), mock.Mock()
+        r = self.save(" https://Notes.Example.com:443/ ")
+        self.assertEqual((r.status_code, r.json()["config"]["notes"]["site"]), (200, "https://notes.example.com"))
+        r = self.save("https://other.example.com/?token=s3cret-token")  # the whole link, pasted: said, never logged
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.svc.config.get()["notes"]["site"], "https://notes.example.com")
+        self.assertEqual(self.save("").json()["config"]["notes"]["site"], "")
+        self.assertEqual(self.get().status_code, 404)
 
     def test_no_token_yet(self):
         os.remove(self.token)

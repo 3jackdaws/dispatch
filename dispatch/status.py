@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-from . import __version__, home, house
+from . import __version__, home, house, notes_site
 from .log import LOG_PATH
 from .voice import agent as claude_agent
 from .watchdog import INTERVAL_SEC as WATCHDOG_INTERVAL_SEC, STATE_PATH as WATCHDOG_STATE
@@ -31,7 +31,6 @@ WAIT_SEC = 6.0  # a check still running after this is reported as not answering
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # ~/ai/dispatch
 LAUNCHD_DIR = os.path.join(PROJECT, "launchd")
 NOTES_LOCAL = os.environ.get("NOTES_VIEWER_STATUS_URL", "http://127.0.0.1:8890/healthz")
-NOTES_PUBLIC = "https://notes.isogen.net/"  # HEAD only, no token: the status code says it is reachable
 LOG_WINDOW_SEC = 3600
 LOG_TAIL_BYTES = 2 << 20  # the log is read from its last 2 MB: an hour of lines is far less
 LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\w+)\s+\S+: (.*)$")
@@ -184,15 +183,23 @@ def notes_local_check(probe=probe_http):
     return item("Notes viewer", "On this Mac (port 8890)", DOWN, err or f"HTTP {code}")
 
 
-def notes_public_check(probe=probe_http):
-    code, err = probe(NOTES_PUBLIC, method="HEAD", timeout=4.0)
+def notes_public_checks(settings, probe=probe_http):
+    """The notes site from outside (a HEAD, with no token), or nothing when its address isn't set."""
+    try:
+        site = notes_site.site(settings)
+    except ValueError as e:
+        return [item("Notes viewer", "Public address", WARN, str(e))]
+    if not site:
+        return []
+    name = f"Public ({site.removeprefix('https://')})"
+    code, err = probe(site + "/", method="HEAD", timeout=4.0)
     if code is None:
-        return item("Notes viewer", "Public (notes.isogen.net)", DOWN, f"not reachable: {err}")
+        return [item("Notes viewer", name, DOWN, f"not reachable: {err}")]
     if code == 401:  # the viewer's answer without a token: reachable, as it should be
-        return item("Notes viewer", "Public (notes.isogen.net)", OK, "reachable, HTTP 401 without a token (expected)")
+        return [item("Notes viewer", name, OK, "reachable, HTTP 401 without a token (expected)")]
     if code >= 400:  # refused or failing at the edge: the code is shown
-        return item("Notes viewer", "Public (notes.isogen.net)", WARN, f"reachable, but HTTP {code}")
-    return item("Notes viewer", "Public (notes.isogen.net)", OK, f"reachable, HTTP {code}")
+        return [item("Notes viewer", name, WARN, f"reachable, but HTTP {code}")]
+    return [item("Notes viewer", name, OK, f"reachable, HTTP {code}")]
 
 
 def house_checks(now=None, find_claude=claude_agent.find_claude, claude_json=house.CLAUDE_JSON):
@@ -318,7 +325,7 @@ def build(svc, now=None):
     jobs = {"launch": lambda: [launchd_check(label) for label in launch_jobs()],
             "service": lambda: service_checks(svc, now),
             "notes-local": lambda: [notes_local_check()],
-            "notes-public": lambda: [notes_public_check()],
+            "notes-public": lambda: notes_public_checks(svc.config.get()),
             "house": lambda: house_checks(now),
             "home": lambda: [home_check()],
             "watchdog": lambda: [watchdog_check(now=now)],

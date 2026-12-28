@@ -19,7 +19,7 @@ def status(**bad):
     checks = [("Launch agents", "local.dispatch", "running, pid 1"), ("Launch agents", "local.dispatch-notes", "running, pid 2"),
               ("Launch agents", "local.dispatch-ui", "running, pid 3"), ("Watchdog", "Watchdog", "checks every 15 s"),
               ("Service", "Version", "version 1.0.0"), ("Service", "Canary-Qwen (speech to text)", "loaded"), ("Service", "Kokoro (speech)", "ready"),
-              ("Service", "Endpoint Office", "mic: listening"), ("Notes viewer", "Public (notes.isogen.net)", "reachable"),
+              ("Service", "Endpoint Office", "mic: listening"), ("Notes viewer", "Public (notes.example.com)", "reachable"),
               ("House agent", "claude command", "/opt/homebrew/bin/claude"), ("Home Assistant", "http://ha.local:8123", "reachable"),
               ("Logs", "Service log, last hour", "0 errors, 0 warnings in the last hour")]
     groups = {}
@@ -40,7 +40,7 @@ class Rows(unittest.TestCase):
 
     def test_a_row_is_its_worst_check_in_a_few_words(self):
         got = rows(**{"Watchdog": ("warn", "last check 9 min ago: it has stopped (make watchdog-install)"),
-                      "Public (notes.isogen.net)": ("down", "not reachable: timed out"),
+                      "Public (notes.example.com)": ("down", "not reachable: timed out"),
                       "http://ha.local:8123": ("warn", "reachable, but the token was refused"),
                       "Kokoro (speech)": ("down", "failed to load: /Users/x/model"),
                       "local.dispatch": ("warn", "running, pid 1; last exit code 9")})

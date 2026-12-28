@@ -41,6 +41,8 @@ DEFAULTS = {
     # The HUD (the menu bar app's panel at the top right of the screen) while dictating to an agent.
     # height: the tallest it grows, in % of the screen, before the oldest messages go off the top.
     "hud": {"enabled": True, "height": 50},
+    # The notes viewer. site: its public https address, which the phone opens (notes_site.py); empty: no phone setup.
+    "notes": {"site": ""},
 }
 
 

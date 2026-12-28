@@ -76,10 +76,13 @@
   it gets nothing the page doesn't. To show the reply as text it also reads `GET /api/agent` (above: the notes agent's
   current session only), as the notes app's Agent page does. Its APK is served at `GET /download/dispatch-assistant.apk`, token-gated, one fixed
   file (`~/.config/dispatch/android/dispatch-assistant.apk`, `NOTES_VIEWER_APK` moves it) that `make android` puts
-  there: nothing in the request names a path. The app keeps the site address and the token in its private storage, and takes only a link to
-  notes.isogen.net over https. Its setup QR code (the link with the token) is shown by Dispatch's own web page on the
-  Mac (`GET /v1/phone-setup` on 127.0.0.1:8881, which answers only a loopback client addressing a loopback host name, so
-  a rebound DNS name can't read it); the notes viewer has no such route.
+  there: nothing in the request names a path. The app has no site built in. It takes the address and the token from the
+  setup link (https only), shows the address and asks before it saves or sends anything, keeps both in its private
+  storage, and then refuses a link to any other site until that one is forgotten in the app. It follows no redirects, so
+  the token stays with that site. The setup QR code (the link with the token) is on the Mac's Status tab
+  (`GET /v1/phone-setup` on 127.0.0.1:8881, which answers only a loopback client addressing a loopback host name, so a
+  rebound DNS name can't read it; the notes viewer relays it to the Mac itself only). The link's address is the `notes`
+  `site` setting, which has no default: until it is set to a plain https address, no link is made.
 - **The iPhone Shortcut** (`iphone/`, the Action button: Record Audio, then Get Contents of URL) uses one route,
   `POST /api/voice/shortcut`, with the recording as the body. The token comes only in `Authorization: Bearer <token>`
   (Shortcuts keeps no cookie, and the URL would put it in logs): the cookie and `?token=` are refused there, so a page
@@ -97,7 +100,7 @@
   written reply after that prompt, read from the notes agent's current session as `GET /api/agent` reads it. It waits
   up to 55 s (`NOTES_VIEWER_SHORTCUT_WAIT`) and then answers with what is there; `?wait=<seconds>` waits less, and
   `?wait=0` answers (202, "Sent: …") as soon as the prompt is sent. The Shortcut uses `?wait=0` and then opens
-  `https://notes.isogen.net/#/agent` in Safari, which needs Safari's own `nv_auth` cookie: the URL it opens carries no
+  the notes site's `/#/agent` in Safari, which needs Safari's own `nv_auth` cookie: the URL it opens carries no
   token. Each request is logged with the client
   address, the body's size, the time, the status and the lengths of what was heard and replied, not the text. The
   signed Shortcut holds the token, so it is a secret like the token file: `make shortcut` writes it to

@@ -13,7 +13,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import endpoints, log as logmod, schedule, status as status_checks, watchdog as wdog
+from . import endpoints, log as logmod, notes_site, schedule, status as status_checks, watchdog as wdog
 from .tts import Job, SR, blend
 from .audio import OutputUnavailable
 from .service import SYSTEM_SOUNDS, VOICE_EVENTS, launch_terminals
@@ -38,7 +38,6 @@ def _sse_line(ev):
 ACTIONS_OK = ("type", "claude:", "agent:")
 TELL_MAX = 8000  # characters of a follow-up typed to a worker
 PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility"}
-NOTES_SITE = os.environ.get("NOTES_VIEWER_PUBLIC", "https://notes.isogen.net")  # what the phone opens (the app's setup QR)
 # The notes viewer's token (notes_viewer/auth.py), named here: Dispatch.app's copy of the code has no notes_viewer
 NOTES_TOKEN = Path(os.environ.get("NOTES_VIEWER_TOKEN_FILE", os.path.expanduser("~/ai/dispatch/notes-viewer.token")))
 NOTES_LOCAL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the notes viewer on this Mac: the app's pages
@@ -250,12 +249,18 @@ def create_app(svc):
         if not local_page(request):
             return JSONResponse({"error": "only from this Mac"}, status_code=403)
         try:
+            site = notes_site.site(svc.config.get())
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        if not site:
+            return JSONResponse({"error": notes_site.UNSET}, status_code=404)
+        try:
             token = NOTES_TOKEN.read_text().strip()
         except OSError:
             token = ""
         if not token:
             return JSONResponse({"error": "the notes viewer has no token yet (start it once)"}, status_code=404)
-        return JSONResponse({"link": f"{NOTES_SITE.rstrip('/')}/?token={token}"}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"link": f"{site}/?token={token}"}, headers={"Cache-Control": "no-store"})
 
     @app.get("/health")
     def health():
@@ -324,8 +329,9 @@ def create_app(svc):
     @app.post("/v1/config")
     async def config(request: Request):
         body = await request.json()
+        # not the notes site as it was typed: a pasted link can hold the token (what is saved is logged below)
         logmod.get("service").info("config request from %s UA=%r body=%s", request.client,
-                                   request.headers.get("user-agent"), json.dumps(body))
+                                   request.headers.get("user-agent"), json.dumps({**body, "notes": "..."} if "notes" in body else body))
         changes, errors = {}, []
         if "tts" in body:
             t = body["tts"] or {}
@@ -355,6 +361,11 @@ def create_app(svc):
                 except (TypeError, ValueError):
                     errors.append("HUD height: a % of the screen")
             changes["hud"] = hud
+        if "site" in (body.get("notes") or {}):
+            try:
+                changes["notes"] = {"site": notes_site.clean_site(body["notes"]["site"])}
+            except ValueError as e:
+                errors.append(str(e))
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
         if changes:

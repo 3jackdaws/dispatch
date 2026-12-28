@@ -1,7 +1,11 @@
 """The iPhone Shortcut (iphone/build_shortcut.py): its actions, the URLs and the token's place. Not signed here."""
 import importlib.util
 import os
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("build_shortcut", os.path.join(ROOT, "iphone", "build_shortcut.py"))
@@ -45,6 +49,28 @@ class Workflow(unittest.TestCase):
         self.assertEqual([a["WFWorkflowActionIdentifier"] for a in actions][-1], "is.workflow.actions.showresult")
         self.assertEqual(get["WFURL"], "https://notes.example/api/voice/shortcut")
         self.assertEqual(shown["Text"]["Value"]["attachmentsByRange"]["{0, 1}"]["OutputUUID"], get["UUID"])
+
+
+class Site(unittest.TestCase):
+    def run_main(self, args, settings):
+        token = Path(tempfile.mkdtemp()) / "token"
+        token.write_text("tok-123\n")
+        with mock.patch.object(sys, "argv", ["build_shortcut", *args]), mock.patch.object(build_shortcut.auth, "TOKEN_PATH", token), \
+                mock.patch.object(build_shortcut.notes_site, "_notes", return_value=settings), \
+                mock.patch.object(build_shortcut, "build", side_effect=SystemExit("built")) as build, \
+                self.assertRaises(SystemExit) as stop:
+            build_shortcut.main()
+        return build.call_args and build.call_args.args[0], str(stop.exception)
+
+    def test_the_site_is_the_setting_or_the_argument(self):
+        self.assertEqual(self.run_main([], {"site": "https://notes.example.com/"})[0], "https://notes.example.com")
+        self.assertEqual(self.run_main(["--site", "https://b.example.com"], {"site": "https://a.example.com"})[0], "https://b.example.com")
+
+    def test_without_a_usable_site_nothing_is_built(self):
+        site, said = self.run_main([], {})
+        self.assertIsNone(site)
+        self.assertIn("isn't set", said)
+        self.assertIsNone(self.run_main(["--site", "http://notes.example.com"], {})[0])
 
 
 if __name__ == "__main__":

@@ -319,7 +319,7 @@ def make_handler(token: str):
             if ctype.startswith("text/") or ctype == "application/javascript":
                 ctype += "; charset=utf-8"
             headers = dict(extra)
-            # private: Cloudflare (notes.isogen.net) must not keep a copy, or a change to the app takes hours to show
+            # private: a proxy in front (Cloudflare, say) must not keep a copy, or a change to the app takes hours to show
             headers["Cache-Control"] = "private, no-cache" if no_cache else "private, max-age=3600"
             if rel == "sw.js":
                 headers["Service-Worker-Allowed"] = "/"

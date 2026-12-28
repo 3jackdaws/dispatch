@@ -1303,7 +1303,7 @@ class FromTheMac(_Relay):
     """Other agents than the notes agent, and typing as Dispatch's own page did: only for a request from the Mac itself
     (a loopback client addressing a loopback name, with no proxy's forwarding header), on top of the token."""
     ELSEWHERE = "/Users/x/elsewhere"
-    REMOTE = ({"Host": "notes.isogen.net"}, {"X-Forwarded-For": "203.0.113.9"}, {"Cf-Connecting-Ip": "203.0.113.9"},
+    REMOTE = ({"Host": "notes.example.com"}, {"X-Forwarded-For": "203.0.113.9"}, {"Cf-Connecting-Ip": "203.0.113.9"},
               {"Host": "mac.local:8890"}, {"Forwarded": "for=203.0.113.9"})
 
     def get(self, path, headers=None):
