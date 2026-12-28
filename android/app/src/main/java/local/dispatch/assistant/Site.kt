@@ -1,13 +1,15 @@
 package local.dispatch.assistant
 
 import android.content.Context
-import android.net.Uri
+import java.net.URI
+import java.net.URISyntaxException
+import java.net.URLDecoder
+import java.util.Locale
 
 /** Where Dispatch is: the notes site's address and its token, kept in the app's private storage. */
 data class Site(val base: String, val token: String) {
     companion object {
         private const val PREFS = "site"
-        const val HOST = "notes.isogen.net" // the notes site: a link (or a scanned code) for another host is refused
 
         fun load(ctx: Context): Site? {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -21,16 +23,26 @@ data class Site(val base: String, val token: String) {
                 .putString("base", site.base).putString("token", site.token).apply()
         }
 
-        /** The notes site's link as it is shared (https://notes.isogen.net/?token=...), pasted or scanned -> the site, or
-         *  null if it isn't one. Only https: the token must not cross a network in the clear. Only the notes site: a
-         *  code from anywhere else must not get this phone's microphone. */
+        fun forget(ctx: Context) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        }
+
+        /** The notes site's link as it is shared (https://notes.example.com/?token=...), pasted or scanned -> the site,
+         *  or null if it isn't one. Only https: the token must not cross a network in the clear. Any host will do here:
+         *  SetupActivity shows it and asks before it is saved or sent anything. */
         fun parse(link: String): Site? {
-            val uri = Uri.parse(link.trim())
-            if (uri.scheme != "https" || !uri.host.equals(HOST, ignoreCase = true)) return null
-            val token = uri.getQueryParameter("token")?.trim().orEmpty()
+            val uri = try { URI(link.trim()) } catch (_: URISyntaxException) { return null }
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+            if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null) return null
+            val value = uri.rawQuery.orEmpty().split("&").firstOrNull { it.startsWith("token=") } ?: return null
+            val token = try { URLDecoder.decode(value.removePrefix("token="), "UTF-8").trim() } catch (_: IllegalArgumentException) { return null }
             if (token.isEmpty()) return null
-            val port = if (uri.port > 0) ":${uri.port}" else ""
-            return Site("https://$HOST$port", token)
+            val port = if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""
+            return Site("https://$host$port", token)
         }
     }
+
+    /** Whether link may take this site's place: only the same site, with another token. This phone's microphone goes to
+     *  one site, until it is forgotten in the app. */
+    fun allows(link: Site) = link.base == base
 }

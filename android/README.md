@@ -27,7 +27,8 @@ or a tap outside. Closing it ends the session, and a reply that comes later is k
 
 The site and token are entered once in the app: scan the Phone setup QR code (Dispatch's web page on the Mac, Status
 tab; Google's code scanner from Play services, so no camera permission), or paste the notes site's link
-(`https://notes.isogen.net/?token=…`). Only https, and only that host.
+(`https://notes.example.com/?token=…`). Only https. The app has no site built in: it shows the link's address and asks
+before it saves or sends anything, and after that takes only links to the same site, until "Forget this site".
 
 ## Build
 

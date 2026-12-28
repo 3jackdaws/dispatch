@@ -2,6 +2,7 @@ package local.dispatch.assistant
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.role.RoleManager
 import android.content.ClipboardManager
 import android.content.Intent
@@ -67,6 +68,10 @@ class SetupActivity : Activity() {
             save()
         }
         button("Save") { save() }
+        button("Forget this site") {
+            Site.forget(this)
+            refresh()
+        }
 
         text("2. The microphone", 18f)
         micView = text("")
@@ -115,9 +120,26 @@ class SetupActivity : Activity() {
     private fun save(link: String = linkBox.text.toString()) {
         val site = Site.parse(link)
         if (site == null) {
-            siteView.text = "That isn't the notes site's link (https://${Site.HOST}/?token=…)."
+            siteView.text = "That isn't the notes site's link (https://…/?token=…)."
             return
         }
+        val current = Site.load(this)
+        if (current != null) {
+            if (current.allows(site)) store(site)
+            else siteView.text = "That link is for ${site.base}, but this phone is set to ${current.base}. Forget this site first to change it."
+            return
+        }
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("Use this site?")
+            .setMessage("${site.base}\n\nWhat you say to Dispatch on this phone will be sent there. Continue only if this is your own notes site.")
+            .setPositiveButton("Use it") { _, _ -> store(site) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Keeps the site, and asks it whether it works. */
+    private fun store(site: Site) {
         Site.save(this, site)
         linkBox.setText("")
         siteView.text = "Saved ${site.base}. Checking…"

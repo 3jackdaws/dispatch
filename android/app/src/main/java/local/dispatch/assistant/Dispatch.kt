@@ -19,6 +19,7 @@ class Dispatch(private val site: Site, endpoint: String = "phone") {
             setRequestProperty("Cookie", "nv_auth=${site.token}")
             setRequestProperty("User-Agent", "DispatchAssistant/1.0 (Android)")
             connectTimeout = 8000
+            instanceFollowRedirects = false // the token goes to the site that was agreed to, and nowhere else
         }
 
     /** Reads the session's events, calling onEvent with each, until the stream ends (or close() is called from another
