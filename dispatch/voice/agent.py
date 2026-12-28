@@ -4,8 +4,8 @@
 Claude Code runs in auto permission mode, so it can work without anyone at the keyboard, and is told (SPOKEN)
 to speak a short summary with `~/.local/bin/speak` when it's done. Watch it, or take
 over, with `screen -r <name>` (session_name() gives the name). The same session is kept while it's in use;
-after `window` seconds without a prompt, the next one starts with /clear. "clear context" sends /clear,
-"new session" restarts Claude Code. The first time in a directory, Claude Code asks whether to trust it:
+after `window` seconds without a prompt, the next one starts with /clear. What is said to the session itself ("clear
+context", "switch to sonnet") is session_commands.py, on this Agent. The first time in a directory, Claude Code asks whether to trust it:
 nothing is sent until the user has answered that themselves (screen -r).
 
 Claude Code writes each session's transcript to ~/.claude/projects/<directory, - for /.>/<session>.jsonl
@@ -43,6 +43,7 @@ ENTER_DELAY_SEC = 0.3  # Enter right after a paste would be part of the paste
 SESSION_ENV = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
                "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_EXECPATH",
                "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"}
+WORKING = "esc to interrupt"  # on Claude Code's status line during a turn
 TRUST_PROMPT = "trust this folder"  # Claude Code's first run in a directory: only the user may answer that
 STAMPS = os.path.expanduser("~/Library/Caches/com.ian.dispatch")  # when each session last got a prompt
 PROJECTS = os.path.expanduser("~/.claude/projects")
@@ -96,9 +97,49 @@ class Agent:
     def screen_cmd(self, *args):
         return self.run([self.screen, "-S", self.name, "-p", "0", *args], capture_output=True, text=True)
 
-    def running(self):
+    def screen_pid(self):
+        """The process of the running screen session, or None."""
         out = self.run([self.screen, "-ls", self.name], capture_output=True, text=True).stdout
-        return re.search(rf"^\s*\d+\.{re.escape(self.name)}\s", out, re.M) is not None
+        m = re.search(rf"^\s*(\d+)\.{re.escape(self.name)}\s", out, re.M)
+        return int(m[1]) if m else None
+
+    def running(self):
+        return self.screen_pid() is not None
+
+    def info(self):
+        """What the Claude Code in the screen says of itself (its file in SESSIONS): {"sessionId", "status" ("idle",
+        "busy", or "waiting" for an answer on its screen), ...}; None if it isn't running or doesn't say."""
+        parent = self.screen_pid()
+        if parent is None:
+            return None
+        out = self.run(["/bin/ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            pid, _, ppid = line.strip().partition(" ")
+            if ppid.strip() != str(parent):
+                continue
+            try:
+                with open(os.path.join(SESSIONS, f"{pid}.json"), encoding="utf-8") as f:
+                    info = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(info, dict) and info.get("sessionId"):
+                return info
+        return None
+
+    def status(self):
+        """"idle", "busy" (in a turn), "waiting" (for an answer on its screen), or None when it isn't running."""
+        info = self.info()
+        if info and info.get("status"):
+            return info["status"]
+        if not self.running():
+            return None
+        return "busy" if WORKING in self.screen_text() else "idle"  # a Claude Code that keeps no such file
+
+    def transcript(self):
+        """The transcript of the session in the screen: exactly that one when Claude Code says which it is (None until it's
+        written), else the folder's last active one."""
+        info = self.info()
+        return session_transcript(self.path, info["sessionId"], PROJECTS) if info else latest_transcript(self.path, PROJECTS)
 
     def start(self):
         if not self.screen:
@@ -135,9 +176,13 @@ class Agent:
         if self.running():
             self.screen_cmd("-X", "quit")
 
+    def press(self, keys):
+        """Press keys, given as the characters a terminal sends (e.g. "\\033[B", the down arrow)."""
+        self.screen_cmd("-X", "stuff", keys)
+
     def interrupt(self):
         """Press Escape: Claude Code stops the turn under way (what the user does to stop it)."""
-        self.screen_cmd("-X", "stuff", "\033")
+        self.press("\033")
 
     def type(self, text):
         """Paste text literally (screen's stuff would read ^ and \\ as escapes), then press Enter."""
@@ -186,18 +231,6 @@ class Agent:
         os.makedirs(os.path.dirname(self.stamp), exist_ok=True)
         with open(self.stamp, "w"):
             pass  # its mtime says when
-
-    def clear(self):
-        """Clear the context of the running session (nothing to do if none is running)."""
-        if self.running():
-            self.check_trusted()
-            self.type("/clear")
-        self.forget()
-
-    def new(self):
-        """Restart Claude Code."""
-        self.stop()
-        self.start()
 
 
 def session_info(session):

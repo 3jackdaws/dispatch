@@ -527,6 +527,28 @@ class Http(unittest.TestCase):
             self.assertEqual(json.loads(body), {"session": None, "busy": False, "reason": "no session yet",
                                                 "title": None, "turns": [], "subagents": []})
 
+    def test_the_agent_page_has_the_session_commands(self):
+        def command(kind, session, at, state="done"):
+            return {"id": kind, "command": kind, "state": state, "title": kind, "detail": "", "said": kind, "session": session,
+                    "at": at, "endpoint": "office"}
+
+        def get(sid, commands, headers=None):
+            with mock.patch.object(voice_control, "agent", lambda directory=None: (sid, False, None)), \
+                    mock.patch.object(voice_control, "commands", lambda directory=None: commands):
+                status, got, body = self.request("/api/agent", headers={**self.cookie(), **(headers or {})})
+                return status, got, json.loads(body) if body else None
+        waiting = command("compact", None, 1, "waiting")
+        _, headers, body = get(SID, [command("model", SID, 1), command("effort", "another", 1), waiting])
+        self.assertEqual([c["id"] for c in body["commands"]], ["model", "compact"])  # one of another session is left out
+        self.assertTrue(body["turns"])
+        status, _, _ = get(SID, [command("model", SID, 1)], {"If-None-Match": headers["ETag"]})
+        self.assertEqual(status, 200)  # a command moved on: a new ETag, though the transcript is the same
+        new = command("new", "s2", 4e9)
+        _, _, body = get(SID, [new])  # just started, with no transcript yet: Dispatch still names the old session
+        self.assertEqual((body["session"], body["turns"], body["commands"]), ("s2", [], [new]))
+        _, _, body = get(SID, [command("new", "s2", 1)])  # the session named has been active since
+        self.assertEqual((body["session"], body.get("commands")), (SID, None))
+
     def test_no_route_serves_another_session(self):
         # the session list, a session by id and the house agent's sessions are gone; the request names no session
         for path in ("/api/sessions", f"/api/session/{SID}", "/api/sessions?source=house", f"/api/session/{SID}?source=house",

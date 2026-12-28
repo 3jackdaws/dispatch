@@ -550,7 +550,7 @@
         const does = el("select", { title: "What this wake phrase does", onchange: () => change(n, { action: wakeSpec(does.value, where) }) },
           el("option", { value: "type" }, "types into the app in front"),
           el("option", { value: "claude" }, "opens a new Claude Code session in"),
-          el("option", { value: "agent", title: "Claude Code kept running in screen, in auto mode; “clear context” and “new session” manage it" },
+          el("option", { value: "agent", title: "Claude Code kept running in screen, in auto mode; “clear context”, “new session” or “switch to sonnet” manage it" },
             "sends to the Claude Code agent in"),
           el("option", { value: "home", title: "Home Assistant's Assist: what's said is sent to it and its reply is spoken" },
             "controls the house (Home Assistant)"));
@@ -823,7 +823,7 @@
       sent: ["sent", "ok"], dictated: ["dictated", "ok"], woke: ["woke", ""], empty: ["nothing said", ""],
       dropped: ["not sent", "bad"], refused: ["refused", "bad"], ignored: ["not for us", ""],
       cancelled: ["cancelled", ""], scratched: ["scratched", ""], held: ["held", ""],
-      clear: ["cleared", ""], new: ["new session", ""], "other-voice": ["other voice", ""],
+      command: ["session command", ""], clear: ["cleared", ""], new: ["new session", ""], "other-voice": ["other voice", ""],
     };
     // The wake phrase's own judgement (against the wake-word recordings, or as speech without them), for a pill's title
     const trWake = w => w ? `; wake: ${w.enrolled ? "" : "not "}${esc(w.voice)} ${w.score} (${w.by === "wake" ? "by the wake-word recordings" : "as speech"})` : "";

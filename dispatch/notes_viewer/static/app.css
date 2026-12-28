@@ -426,6 +426,22 @@ details.step[open] > summary > .ico:last-child { transform: rotate(180deg); }
 .report-full { padding: 0 16px 14px 54px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; color: var(--ink-2); }
 .more { display: block; margin: 0 auto 12px; }
 
+/* a session command (agent.js commandNode): a plate across the middle of the conversation, so it isn't taken for a prompt */
+.turn.command { align-items: center; margin: 22px 0; }
+.command-card {
+  display: flex; align-items: center; gap: 12px; max-width: 100%; min-width: min(300px, 100%); padding: 10px 14px 10px 10px;
+  border-radius: var(--radius); background: var(--teal-soft); font-size: 14px;
+}
+.command-card .tile.wk { background: var(--well); }
+.cmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow-wrap: anywhere; }
+.cmain b { font-size: 15px; font-weight: 600; color: var(--ink); }
+.cdetail { font-size: 13px; color: var(--ink-2); }
+.csrc { font-size: 12px; color: var(--ink-2); }
+.command-card .okmark { flex: none; color: var(--ok); }
+.command-card .okmark svg.i { width: 18px; height: 18px; }
+.turn.command.failed .command-card { background: color-mix(in srgb, var(--bad) 10%, var(--well)); }
+.turn.command.failed .tile.wk { color: var(--bad); }
+
 /* what's being said to the agent, as a bubble after the conversation (app.js startLive) */
 .live-turn { margin: 0 0 14px; padding: 0 16px; }
 .live-turn[hidden] { display: none; }

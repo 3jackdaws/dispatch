@@ -699,6 +699,12 @@ def create_app(svc):
         """Each agent's conversation so far (agent-transcript events add to them)."""
         return {"agents": list(svc.agents.values())}
 
+    @app.get("/v1/agents/commands")
+    def agent_commands(directory: str):
+        """The session commands ("clear context", "switch to sonnet") of the agent in directory: {commands}, their latest
+        "command" events, oldest first (Service.commands)."""
+        return {"commands": svc.commands(os.path.expanduser(directory))}
+
     @app.get("/v1/subagents")
     def subagents():
         """Each agent's sub-agents (the Agent tool's runs in its current session), for the Agent panel."""

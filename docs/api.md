@@ -50,6 +50,11 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
   its session is closed if it was still up, and a `workers` event goes out at once; 404 for no such worker, 409 while
   it's running),
   `GET /v1/subagents/<id>/messages?directory=`. Worker statuses: `running`, `idle`, `failed`, `cancelled`, `closed`.
+- `GET /v1/agents/commands?directory=`: the session commands ("clear context", "switch to sonnet") said or typed to that
+  agent since its session was last cleared, oldest first, as `{commands}`: the latest `command` event of each, `{id, step,
+  command, state, title, detail, said, spoken, directory, session, at, endpoint}`. `command` is `clear`, `new`, `model`,
+  `which-model`, `effort`, `compact` or `stop`; `state` is `running`, `waiting` (for Claude's turn to end), `done` or
+  `failed`. `POST /v1/agents/prompt` and `POST /v1/web/<id>/prompt` add `command` (its id) to the reply when the text was one.
 - `GET /v1/transcripts?endpoint=all|<id or name>&since=<epoch>&until=<epoch>&before=<next>&limit=50&group=1`: what the
   endpoints heard, newest first. `group=1` (the default) merges phrases from one endpoint less than 10 s apart into one
   entry with its `parts`; `next` is the `before` for the next page (a group is never split across pages).
@@ -79,7 +84,7 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
   enrolled voices, enrolling nothing (`kind: "wake"`: one saying of the wake word, against the wake-word samples); the result is `enrollment` as above. 409 also when no voice is enrolled.
 - `DELETE /v1/voices/<name>`: forget a voice; `DELETE /v1/voices/<name>/enrollments/<id>`: one recording of it (the
   voice goes with its last). 404 for no such voice or recording.
-- `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `blocked`,
+- `GET /v1/voice/events` (server-sent: `voice`, `transcript`, `submitted`, `auto-submit`, `hold`, `agent`, `command`, `blocked`,
   `error`, `refused`, `home`, `agent-transcript`, `subagents`, `workers`, `settings`, `history`). `GET /v1/events` adds
   the `audio` and `schedule` events, and starts with the latest `subagents` and `workers` event of every agent.
 

@@ -102,6 +102,8 @@
         return state === 'listening' ? { ...hud, state: 'sending', text: ev.text, partial: '' } : hud
       case 'agent':
         return state === 'sending' && ev.did === 'send' ? { ...hud, state: 'sent' } : hud
+      case 'command':
+        return hudCommand(hud, ev, closed)
       case 'agent-transcript': { // what the Agent tab shows from here on, less the prompt the HUD already has
         if ((state !== 'sending' && state !== 'sent') || !sameDir(ev.directory, hud.dir)) return hud
         // The session the Agent tab shows: a reset brings another one (the agent was restarted, or a newer session
@@ -156,6 +158,29 @@
     return { state: 'notice', where: 'Schedule', dir: null, text: '', partial: '', replies: [], earlier: [], cards: [card] }
   }
 
+  // A session command's event (voice/session_commands.py: "clear context", "switch to sonnet"; running, waiting, done or
+  // failed): the prompt being said on its endpoint turns out to be one, so the HUD becomes the command's (state
+  // "command", command: the event), and follows it by its id. Over a conversation that's still going, or a prompt being
+  // said elsewhere, it is a card in it instead.
+  function hudCommand (hud, ev, closed = null) {
+    const mine = c => c.event === 'command' && c.id === ev.id
+    if (hud && hud.state === 'command' && hud.command.id === ev.id) return { ...hud, command: ev, earlier: commandEarlier(hud.earlier, ev) }
+    if (hud && (hud.cards || []).some(mine)) return { ...hud, cards: hud.cards.map(c => mine(c) ? ev : c) }
+    // (step 0 is the command being said just now; a later step while listening is of one said before)
+    const going = hud && (hudThinking(hud) || (hud.state === 'listening' && (ev.step > 0 || hud.endpoint !== (ev.endpoint || null))))
+    if (going) return { ...hud, cards: [...(hud.cards || []), ev] }
+    const before = hud || closed, same = before && sameDir(before.dir, ev.directory)
+    const earlier = !same ? [] : [...before.earlier, ...(before.state === 'sent' && before.text
+      ? [{ role: 'user', text: before.text, time: before.at }, ...before.replies] : [])]
+    return {
+      state: 'command', command: ev, where: ev.directory.replace(/\/+$/, '').split('/').pop() || ev.directory, dir: ev.directory,
+      endpoint: ev.endpoint || null, text: '', partial: '', replies: [], earlier: commandEarlier(earlier, ev), cards: [],
+      session: same ? before.session : null, at: new Date(ev.at * 1000).toISOString()
+    }
+  }
+  // A cleared or new session has nothing earlier
+  const commandEarlier = (earlier, ev) => ev.state === 'done' && (ev.command === 'clear' || ev.command === 'new') ? [] : earlier
+
   // The agent is still at it: not reached yet, or no reply yet or it last ran a tool, unless its transcript says the
   // turn that took up the prompt has ended (busy false once picked: a turn can end on a tool call).
   function hudThinking (hud) {
@@ -166,11 +191,13 @@
     return !last || last.role === 'tool' || last.role === 'user'
   }
 
+  const COMMAND_LINGER = { done: 8000, failed: 15000 }
   const CARD_LINGER = { set: 6000, cancelled: 5000, rang: 20000, ran: 15000, missed: 15000, refused: 10000 }
 
   // How long the HUD stays up as it is, in ms (null: until something changes): long enough to read the reply.
   function hudLinger (hud) {
     if (hud.state === 'listening') return null
+    if (hud.state === 'command') return COMMAND_LINGER[hud.command.state] || 10 * 60 * 1000 // (a safety net: no outcome came)
     const cards = hud.cards || []
     const card = cards.length ? CARD_LINGER[cards[cards.length - 1].event] || 6000 : 0
     if (hud.state === 'notice') return card
@@ -191,6 +218,12 @@
     if (hud.state === 'listening') {
       if (hud.sendAt == null) return bar('mic', 'Listening', [`to ${hud.where}`, opts.place && `${opts.place} mic`], { live: 'wave' })
       return bar('mic', `Sending in ${(Math.max(0, hud.sendAt - now) / 1000).toFixed(1)}s`, [`to ${hud.where}`, 'keep talking to add more'])
+    }
+    if (hud.state === 'command') {
+      const c = hud.command, busy = c.state === 'running' || c.state === 'waiting', failed = c.state === 'failed'
+      return bar('command', failed ? 'Command failed' : busy ? 'Session command' : 'Command done',
+        failed ? [c.detail] : [c.detail || (c.said && `“${c.said}”`), hud.where, opts.place],
+        { tone: failed ? 'bad' : busy ? '' : 'ok', live: failed ? '' : busy ? 'spin' : 'ok' })
     }
     if (hud.state === 'sending') return bar('go', 'Sending', [`to ${hud.where}`, opts.place], { live: 'spin' })
     if (hud.state === 'failed') return bar('x', 'Not sent', [hud.message], { tone: 'bad' })

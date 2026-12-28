@@ -96,17 +96,14 @@ class Commands:
                 if any(SequenceMatcher(None, w, x).ratio() >= NEAR_WAKE_RATIO for x in self.wake_words)]
 
     def parse(self, phrase):
-        """A finished phrase -> (kind, text). kind: "cancel", "scratch", "clear", "new", "hold", "submit" (text
-        without the submit word) or "text"; spoken commands only count as a phrase of their own."""
+        """A finished phrase -> (kind, text). kind: "cancel", "scratch", "hold", "submit" (text without the submit
+        word) or "text"; spoken commands only count as a phrase of their own. (The ones for an agent's session, such as
+        "clear context", are session_commands.py's.)"""
         ws = words(phrase)
         if ws == ["cancel"]:
             return "cancel", ""
         if ws == ["scratch", "that"]:
             return "scratch", ""
-        if ws == ["clear", "context"]:
-            return "clear", ""  # these two are for agent sessions; elsewhere they're only words
-        if ws == ["new", "session"]:
-            return "new", ""
         if [w for w in ws if w not in FILLERS] in HOLD_PHRASES:  # "hmm, let me think"
             return "hold", ""
         if ws and all(w in FILLERS for w in ws):

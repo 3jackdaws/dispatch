@@ -13,6 +13,7 @@ import time
 from .. import check as compare
 from .. import endpoints
 from ..log import get
+from . import session_commands
 from .dictation import AutoSubmit, Commands, Dictation, TalkButton, punctuate, wake_phrase
 from .speaker import THRESHOLD, WAKE_THRESHOLD, Gate
 from .targets import Targets
@@ -500,15 +501,10 @@ class VoiceInput:
                 self.record("ignored", {**info, "action": None}, reason="no wake phrase")
             return
         self.last_activity = time.monotonic()
-        said = text
         kind, text = self.commands.parse(text)
-        if kind in ("clear", "new"):
-            if self.target.session(kind):
-                self.chime("submit")
-                self.record(kind, info)
-                self.show()
-                return
-            kind, text = "text", said  # only words, unless dictating to an agent
+        if (kind == "submit" or kind == "text" and not self.hold_active) \
+                and self.session_command([*self.dictation.phrases, text], info, kind == "submit"):
+            return  # (held on a phone, it's the whole prompt only once the button is let go: submit)
         if kind == "cancel":
             self.record("cancelled", info, prompt=self.dictation.committed())
             self.cancel()
@@ -535,6 +531,25 @@ class VoiceInput:
             self.record("woke" if info["wake"] else "empty", info)
             self.show()
 
+    def session_command(self, phrases, info=None, submit=True):
+        """Do what was said if it is a session command ("clear context", session_commands.py) and dictation goes to an
+        agent -> whether it was; it is then not a prompt, and listening stops, since the outcome is spoken here. Only the
+        whole prompt counts: a phrase after others is one only once they're all being sent (submit)."""
+        phrases = [p for p in phrases if p.strip()]
+        said = " ".join(phrases)
+        cmd = session_commands.match(said) if (submit or len(phrases) == 1) and self.target.agent_dir() else None
+        if cmd is None:
+            return False
+        if not self.race_settled():  # a louder room heard it too (WakeRace): the command is that one's
+            return True
+        self.chime("submit")
+        self.dictation.clear()
+        log.info("on %s: %r is the session command %s", self.name, said, " ".join(filter(None, cmd)))
+        self.target.command(cmd, said=said, emit=self.emit, say=self.say)
+        self.record("command", info, reason=cmd.kind, prompt=said)
+        self.sleep("session command", chime=False)
+        return True
+
     def record(self, outcome, info=None, reason="", prompt=""):
         """Keep one finished phrase and what became of it, for the transcript history (transcripts.py). info: what was
         heard (text, wake, action, seconds); the current target when None. prompt: the text involved, e.g. what was sent
@@ -543,7 +558,7 @@ class VoiceInput:
         pending = info.pop("pending", None) or (self.check(info) if outcome in IN_PROMPT else None)
         if outcome == "scratched" and self.checks:
             self.checks.pop()  # the phrase dropped from the prompt
-        if outcome in ("sent", "cancelled", "clear", "new"):
+        if outcome in ("sent", "cancelled", "command"):
             self.checks = []
         clip = info.pop("clip", None)  # the phrase's audio, for Parakeet: not kept in the record
         if self.keep is None:
@@ -585,6 +600,8 @@ class VoiceInput:
             self.new_phrase()
             if text:
                 self.dictation.phrases.append(self.commands.parse(text)[1])
+        if self.session_command(self.dictation.phrases, info):
+            return
         text = self.dictation.committed()
         if text and self.target.ready():
             self.chime("submit")  # before typing or sending: the tone is the user's cue, and the send can take a moment

@@ -271,6 +271,21 @@ def agent(directory=None):
     return None, False, "no notes agent" if directory is None else "no session yet"
 
 
+COMMAND_FIELDS = ("id", "command", "state", "title", "detail", "said", "session", "at", "endpoint")
+
+
+def commands(directory=None):
+    """The session commands ("clear context", "switch to sonnet") said to the agent in directory (the notes agent's when
+    None), oldest first, only what the page shows of each (GET /v1/agents/commands); [] when Dispatch doesn't answer."""
+    want = _real(directory) if directory else str(files.NOTES_ROOT)
+    try:
+        status, body = _call("GET", f"/v1/agents/commands?directory={urllib.parse.quote(want)}")
+    except (OSError, ValueError):
+        return []
+    rows = body.get("commands") if status == 200 and isinstance(body, dict) else None
+    return [{k: c.get(k) for k in COMMAND_FIELDS} for c in rows or [] if isinstance(c, dict)]
+
+
 def agents(local):
     """(HTTP status, {"agents": [{directory, name, notes, wake?}], "local"}): the agents the Agent page can show. From the
     Mac itself (local), every agent: those Dispatch has a conversation for and those an agent: wake phrase sends to
@@ -319,7 +334,7 @@ def desk_prompt(body):
         return 503, {"error": "Dispatch is not answering"}
     if status != 200:
         return status, {"error": reply.get("error") or f"HTTP {status}"}
-    return 200, {"sent": True, "session": reply.get("session")}
+    return 200, {"sent": True, "session": reply.get("session"), **({"command": reply["command"]} if reply.get("command") else {})}
 
 
 def _prompt_path():
@@ -359,7 +374,7 @@ def prompt_send(body):
         return 503, {"error": "Dispatch is not answering"}
     if status != 200:
         return status, {"error": reply.get("error") or f"HTTP {status}"}
-    return 200, {"sent": True, "session": reply.get("session")}
+    return 200, {"sent": True, "session": reply.get("session"), **({"command": reply["command"]} if reply.get("command") else {})}
 
 
 SHORTCUT_ENDPOINT = os.environ.get("NOTES_VIEWER_SHORTCUT_ENDPOINT", "iphone")  # the iPhone Shortcut's (shortcut.py)
@@ -394,7 +409,8 @@ def transcripts():
     """Dispatch's transcription, as it changes: {"event": "transcript", "text", "partial"}, with what the dictation
     bubble needs to follow it: {"event": "voice", "state", "agent", "endpoint"} (an agent wake starts it, stopping drops
     it; endpoint is the one listening, or ""),
-    {"event": "submitted", "text"} and {"event": "error"}. Only those events are passed on from its stream.
+    {"event": "submitted", "text"}, {"event": "command", "directory", "state"} (a session command moved on: the page reads
+    the conversation again) and {"event": "error"}. Only those events are passed on from its stream.
     {"event": "offline"} when it doesn't answer or its stream ends, and None for a keepalive."""
     req = urllib.request.Request(VOICE_URL + "/v1/voice/events", headers={"Accept": "text/event-stream"})
     try:
@@ -418,6 +434,8 @@ def transcripts():
                            "endpoint": str(ev.get("endpoint") or "")}
                 elif kind == "submitted":
                     yield {"event": "submitted", "text": str(ev.get("text") or "")}
+                elif kind == "command":
+                    yield {"event": "command", "directory": str(ev.get("directory") or ""), "state": str(ev.get("state") or "")}
                 elif kind == "error":
                     yield {"event": "error"}
     except (OSError, ValueError):

@@ -126,6 +126,24 @@ with the check enabled, the model loaded and at least one voice enrolled; otherw
   (`dispatch/voices.py`).
 - Each phrase's record gets `speaker`: `{voice, score, enrolled, cut, wake}`.
 
+## Session commands
+
+`dispatch/voice/session_commands.py`: `SPECS` lists the commands and their words, `match` finds one (the whole prompt or
+nothing), `run` does it on an `agent.Agent`. The pipeline (`VoiceInput.session_command`) and the pages' text boxes
+(`Service.typed_command`) both call `AgentTarget.command`, which queues it with that agent's prompts (`stop` and
+`which-model` run at once), and publishes each step as a `command` event. `Service` keeps the latest per agent for the
+Agent page (`/v1/agents/commands`); the HUD follows the events.
+
+- The session is identified by the process in the screen: `~/.claude/sessions/<pid>.json` has its session ID and whether
+  it is idle, busy or waiting for an answer (`Agent.info`). Other sessions in the same folder are never mistaken for it.
+- Confirmed by: another session ID (`clear`, `new`), the slash command's own output in the transcript (`model`, `effort`,
+  `compact`), the interruption or an idle session (`stop`).
+- `/model <name>` and `/effort <level>` also save the default for all new sessions, so the menus are used instead, read
+  from the screen and moved one key at a time, with their "use this session only" key (`s`). `/model <name>` is typed only
+  when that is already the user's default.
+- Escape before Claude has begun to answer puts the prompt back in Claude Code's message box; `stop` clears it, or the
+  next prompt would be joined to it.
+
 ## House agent
 
 `dispatch/house.py` runs `claude -p` in `~/.dispatch/house` (not the notes folder, so no notes CLAUDE.md applies),

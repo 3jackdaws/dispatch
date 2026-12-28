@@ -118,7 +118,7 @@ function words () {
     w.textContent = e ? e.label || (e.kind === 'action' ? e.prompt : null) || { timer: 'Timer', alarm: 'Alarm' }[e.kind] || 'Schedule'
       : `${hud.where} · ${cards.length} notices`
   } else {
-    w.textContent = hud.text
+    w.textContent = hud.state === 'command' ? hud.command.title : hud.text
   }
 }
 
@@ -128,6 +128,10 @@ function trail (counting) {
   if (counting) {
     if (!t.querySelector('.ring')) t.replaceChildren(el('span', 'ring'))
     return drain()
+  }
+  if (hud.state === 'command') {
+    const s = hud.command.state
+    return t.replaceChildren(el('span', `pill ${{ done: 'ok', failed: 'bad' }[s] || ''}`, s))
   }
   if (hud.state === 'notice' && cards.length === 1) {
     const ev = cards[0], tone = window.chat.cardTone(ev)
@@ -173,6 +177,10 @@ const foldStep = run => step('steps', [`${run.length} steps`, ' · ', el('code',
 const reportStep = r => step('worker', [el('b', '', r.title || r.id), ` ${r.status} · `, r.result.replace(/\s+/g, ' ')],
   r.failed ? '✕' : '✓', 'report')
 
+// A session command among the steps: its tile, and how it went
+const commandStep = ev => step('command', [el('b', '', ev.title), ev.detail ? ` · ${ev.detail}` : ''],
+  ev.state === 'failed' ? '✕' : ev.state === 'done' ? '✓' : '…', 'command-step')
+
 // A schedule card with its kind's icon; solo: the HUD is that card's notice, its title and state in the well
 function card (ev, solo) {
   const li = window.chat.scheduleCard(ev)
@@ -191,7 +199,8 @@ function render (listsOnly = false) {
   const chat = window.chat
   const thinking = chat.hudThinking(hud)
   const counting = hud.state === 'listening' && hud.sendAt != null
-  document.body.className = [hud.state, thinking && 'thinking', counting && 'counting'].filter(Boolean).join(' ')
+  document.body.className = [hud.state, thinking && 'thinking', counting && 'counting',
+    hud.state === 'command' && hud.command.state === 'failed' && 'command-failed'].filter(Boolean).join(' ')
   document.body.style.maxHeight = `${Math.round(window.screen.availHeight * settings.height / 100)}px`
   earlier()
   words()
@@ -204,7 +213,7 @@ function render (listsOnly = false) {
   const xs = chat.hudSteps(chat.merge(chat.withFrom(hud.replies), cards))
   const items = []
   for (const x of xs) {
-    if (x.card) { items.push(card(x.card, solo)); continue }
+    if (x.card) { items.push(x.card.event === 'command' ? commandStep(x.card) : card(x.card, solo)); continue }
     if (x.fold) { items.push(foldStep(x.fold)); continue }
     if (x.role === 'tool') { items.push(toolStep(x)); continue }
     const r = x.role === 'user' && chat.workerReport(x.text)

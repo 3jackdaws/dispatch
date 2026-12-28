@@ -31,14 +31,16 @@ from .voice.pipeline import WakeRace
 from .voice.targets import AgentRegistry, HomeTarget, Targets, origin_tag
 
 log = get("service")
-VOICE_EVENTS = {"voice", "transcript", "submitted", "auto-submit", "hold", "agent", "blocked", "error", "refused", "home",
+VOICE_EVENTS = {"voice", "transcript", "submitted", "auto-submit", "hold", "agent", "command", "blocked", "error", "refused", "home",
                 "agent-transcript", "subagents", "workers", "settings", "history"}
 AGENT_POLL_SEC = 1.0  # how often the agents' transcripts are read
 WORKER_POLL_SEC = 2.0  # how often the dispatch work workers are looked at (their status and latest activity)
 AGENT_KEEP = 300  # messages kept per agent, for a page opened later
 # Commands that start or act on dictation: ignored while voice input is switched off (the dial still sends them).
 DICTATION_COMMANDS = {"listen", "toggle", "press", "release", "submit", "cancel"}
+COMMANDS_KEEP = 20  # session commands kept per agent, for its conversation on the pages
 RING_SOUND, RINGS = "Glass", 3  # a timer or alarm that's due: this chime, this many times, then what it's for
+COMMANDS_LOCK = threading.Lock()
 SCHEDULE_EVENTS_KEEP = 30  # schedule events kept for the pages (GET /v1/schedule)
 TYPED_MAX = 2000  # characters of a prompt typed on a web endpoint's page (the phone app's text box)
 
@@ -89,6 +91,7 @@ class Service:
         self.ep_voice = {}  # endpoint id -> the voice state its pipeline last reported
         self.voice_state = {"state": "loading", "reason": "starting"}  # what the pages show: one state for all endpoints
         self.agent_targets = AgentRegistry()  # the agent sessions, shared by every endpoint
+        self.quick = quick.Asker()  # quick questions (ask wake phrases), shared by every endpoint
         self.race = WakeRace()  # the room endpoints' wakes of one phrase, at about the same time: the loudest keeps it
         self.history = transcripts.History()  # what each endpoint heard, and what became of it (the Transcripts tab)
         self.audio = AudioEngine(self.config, self._emit_audio, input_file=os.environ.get("DISPATCH_INPUT_FILE"))
@@ -128,9 +131,46 @@ class Service:
             self.browsers[ev["endpoint"]].voice(ev)  # a phone's own state, for its page (the shared one below is for the rest)
         if ev.get("event") == "submitted" and ev.get("endpoint") in self.browsers:
             self.browsers[ev["endpoint"]].submitted(ev.get("text") or "")  # what a recording became (browser.py)
+        if ev.get("event") == "command":
+            self._keep_command(ev)
         if ev.get("event") == "voice":
             ev = self._page_voice(ev)
         self.bus.publish("voice", ev)
+
+    def _keep_command(self, ev):
+        """Keep a session command's latest event for the agent's conversation (commands): in the order they ended, and a
+        cleared or new session starts without the earlier ones. On a phone's endpoint it is what a recording became."""
+        d = os.path.realpath(ev["directory"])
+        with COMMANDS_LOCK:
+            kept = self.__dict__.setdefault("session_commands", {})
+            rows = [r for r in kept.get(d, []) if r["id"] != ev["id"]]
+            first = len(rows) == len(kept.get(d, []))
+            if ev["state"] == "done" and ev["command"] in ("clear", "new"):
+                rows = [r for r in rows if r["state"] in ("running", "waiting")]
+            kept[d] = [*rows, ev][-COMMANDS_KEEP:]
+        browser = self.browsers.get(ev.get("endpoint"))
+        if browser is not None and first:
+            browser.submitted(ev["said"])
+        if browser is not None and ev["spoken"]:
+            browser.spoke(ev["spoken"])
+
+    def commands(self, d):
+        """The session commands of the agent in directory d (their latest "command" events), oldest first."""
+        with COMMANDS_LOCK:
+            return list(self.__dict__.get("session_commands", {}).get(os.path.realpath(d), []))
+
+    def typed_command(self, ep, d, text, emit):
+        """Do text typed to the agent in directory d if it is a session command (voice/session_commands.py), as if said on
+        ep: the outcome is spoken there. -> its id, or None: then it's an ordinary prompt."""
+        from .voice import session_commands
+        cmd = session_commands.match(text)
+        if cmd is None:
+            return None
+        window = float(self.config.get()["voice"]["agent_window"]) * 60
+        cid = self.agent_targets.get(d, window, emit).command(
+            cmd, said=text, emit=emit, say=lambda words: self._speak_on(words, self._output_of(ep["id"])))
+        log.info("%s: %r typed: the session command %s", ep["name"], text, " ".join(filter(None, cmd)))
+        return cid
 
     def _page_voice(self, ev):
         """The voice state the pages show. Each endpoint's own state is kept; the page shows listening if any endpoint is,
@@ -548,18 +588,21 @@ class Service:
 
         def emit(ev):
             self._emit_voice({**ev, "endpoint": ep["id"]})
-        window = float(self.config.get()["voice"]["agent_window"]) * 60
-        self.agent_targets.get(d, window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
-        self.asked = (ep["id"], time.monotonic())  # the agent's spoken reply comes back here, as for a spoken prompt
-        log.info("%s: typed prompt (%d characters) sent to %s", ep["name"], len(text), action)
+        command = self.typed_command(ep, d, text, emit)
+        if command is None:
+            window = float(self.config.get()["voice"]["agent_window"]) * 60
+            self.agent_targets.get(d, window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+            self.asked = (ep["id"], time.monotonic())  # the agent's spoken reply comes back here, as for a spoken prompt
+            log.info("%s: typed prompt (%d characters) sent to %s", ep["name"], len(text), action)
         try:
-            self.history.add(ep["id"], ep["name"], {"ts": round(time.time(), 2), "outcome": "sent", "text": text,
+            self.history.add(ep["id"], ep["name"], {"ts": round(time.time(), 2),
+                                                    "outcome": "command" if command else "sent", "text": text,
                                                     "wake": "", "typed": True, "action": action, "seconds": None,
                                                     "reason": "typed", "prompt": text})
             self._emit_voice({"event": "history", "endpoint": ep["id"], "check": None})
         except Exception:  # noqa: BLE001 -- the history is best effort, as for a spoken one
             log.exception("keeping a typed prompt on %s", ep["name"])
-        return self.typed_info(eid, expect)
+        return {**self.typed_info(eid, expect), **({"command": command} if command else {})}
 
     def desk_prompt(self, d, text):
         """Text typed into the Dispatch page's Agent panel, for the agent in directory d: sent to that session as if said
@@ -586,11 +629,13 @@ class Service:
 
         def emit(ev):
             self._emit_voice({**ev, "endpoint": ep["id"]})
-        window = float(self.config.get()["voice"]["agent_window"]) * 60
-        self.agent_targets.get(d, window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
-        log.info("%s: text from the Dispatch page (%d characters) sent to the agent in %s", ep["name"], len(text), d)
+        command = self.typed_command(ep, d, text, emit)
+        if command is None:
+            window = float(self.config.get()["voice"]["agent_window"]) * 60
+            self.agent_targets.get(d, window, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+            log.info("%s: text from the Dispatch page (%d characters) sent to the agent in %s", ep["name"], len(text), d)
         t = self.transcripts.get(d)
-        return {"directory": d, "session": t.session if t else None}
+        return {"directory": d, "session": t.session if t else None, **({"command": command} if command else {})}
 
     def ignore_heard(self, hid, reason=""):
         """Mark the prompt with this heard id as dropped by its agent (transcripts.History.ignore), and have the

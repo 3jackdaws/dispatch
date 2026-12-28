@@ -544,6 +544,10 @@
         const text = ev.text || d.text;
         d = null;
         if (text) hooks.submitted(text);
+      } else if (ev.event === 'command') { // said to the session itself: not a prompt
+        if (isMine(ev.directory)) hooks.command();
+        if (!d) return;
+        d = null;
       } else if (ev.event === 'error' || ev.event === 'offline') {
         if (!d) return;
         d = null;
@@ -1189,6 +1193,7 @@
     // the bubble for what's being dictated to the agent shown
     startLive(live, (dir) => (where ? AV.sameDir(dir, where) : /(^|\/)notes\/?$/.test(dir)), {
       submitted: onSubmitted,
+      command: () => { refresh(); quickPoll(); }, // a session command moved on: its plate shows at once
     });
 
     const draw = (data) => {
@@ -1200,11 +1205,16 @@
       settleSent(data);
       const start = Math.max(0, turns.length - conv.showing);
       const nodes = [];
+      const since = start > 0 && turns[start].time ? Date.parse(turns[start].time) / 1000 : 0;
+      const commands = (data.commands || []).filter((c) => c.at >= since);
       if (start > 0) {
         nodes.push(h('button', { class: 'btn more', onclick: () => { conv.showing += SHOW_LAST; draw(last); } },
           `Show ${Math.min(start, SHOW_LAST)} earlier`));
       }
-      for (const t of turns.slice(start)) nodes.push(AV.turnNode(t, turnOpts(opened)));
+      for (const x of AV.withCommands(turns.slice(start), commands)) {
+        nodes.push(x.command ? AV.commandNode(x.command, turnOpts(opened), hud.names[x.command.endpoint] || '')
+          : AV.turnNode(x.turn, turnOpts(opened)));
+      }
       for (const p of sent.waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
       if (data.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), 'Working…'));
       // the message box's status row: how long since the last prompt, and the steps since
@@ -1215,7 +1225,7 @@
         calls: turns.slice(lastUser + 1).flatMap((t) => (t.role === 'assistant' && t.calls) || []),
       } : null;
       drawHud();
-      if (!turns.length && !sent.waiting.length) {
+      if (!turns.length && !sent.waiting.length && !commands.length) {
         nodes.push(h('p', { class: 'muted empty' }, 'Nothing yet: say the agent\'s wake phrase, a request, then the submit word, or type below.'));
       }
       box.replaceChildren(...nodes);
@@ -1363,7 +1373,8 @@
     syncPrompt();
     const unpend = at.pending ? at.pending(text) : () => {}; // shown in the conversation at once, taken back if not sent
     try {
-      await voiceControl(at.url || '/api/voice/prompt', at.body ? at.body(text) : { text });
+      const done = await voiceControl(at.url || '/api/voice/prompt', at.body ? at.body(text) : { text });
+      if (done.command) unpend(); // a session command ("clear context"): its plate shows, not a prompt
       promptText.value = '';
       keepDraft();
       fitPrompt();

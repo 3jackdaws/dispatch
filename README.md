@@ -62,6 +62,35 @@ Typed dictation (`type`) is only the words, and Assist gets the words as they we
 Dictation is sent when you say the submit word (`submit`), or by itself after a pause (`auto_submit`: `smart`, a
 number of seconds, or `off`).
 
+#### Session commands
+
+Said to an agent (`agent:`) as the whole prompt, these are for its Claude Code session itself. Dispatch does them in the
+session and never sends them as a prompt. The submit word is optional, "please" and "can you" are fine, and typing one in
+the Agent page's text box works too.
+
+| Say | What happens |
+| --- | --- |
+| "clear context" (or the conversation, session, chat) | The conversation is cleared |
+| "new session", "start a new session", "restart Claude" | Claude Code is restarted |
+| "switch to Sonnet", "use the Opus model", "set the model to Haiku", "switch to Opus 5.5", "switch to the default model" | The model changes (Opus, Sonnet, Haiku or Fable) |
+| "which model are you using?", "what's the current model?" | The model is said |
+| "set effort to high", "max effort" (low, medium, high, extra high, max) | The reasoning effort changes |
+| "compact", "compact the context" | The conversation is summarised to free up context |
+| "stop", "stop that", "interrupt" | Claude stops what it is doing |
+
+A sentence with these words in it is still a prompt ("clear the table in my notes"), and so is one said after other
+words of the same prompt. Listening stops after a command, so its spoken outcome isn't heard as dictation.
+
+The outcome is spoken where the command was said ("Session cleared.", "Now using Sonnet 5.5."), shown in the HUD's well
+with a ⌘ on a teal tint (red when it failed), and as a plate across the Agent page's conversation. It says done only once
+Claude Code has confirmed it (its transcript, or its own session file); otherwise it says what went wrong. While Claude is
+working, a command waits for it to finish and says so (10 minutes at most), and prompts said after it wait behind it.
+"stop" and "which model" don't wait. A model or effort chosen this way is for that session only: it lasts through "clear
+context" but not "new session", and the default for other sessions stays as it is.
+
+The words and what they do are in `dispatch/voice/session_commands.py`. It works Claude Code's own menus, so a Claude Code
+update that changes them can make a switch fail (written for 2.1.352).
+
 **Two rooms, one wake.** When the same wake phrase is heard on two or more room microphones within 1.5 s (`WAKE_RACE_SEC`
 in `dispatch/voice/pipeline.py`), only the loudest one answers. Loudness is the loudest 160 ms of the phrase at each
 microphone. The other endpoint's session stops quietly: it chimes nothing, types nothing and sends nothing. The log has

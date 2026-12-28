@@ -27,7 +27,8 @@ _cache = {}
 _lock = threading.Lock()
 
 # user messages that are plumbing rather than something the user typed
-_SKIP_PREFIXES = ("<system-reminder>", "Base directory for this skill", "<command-", "<task-notification>")
+_SKIP_PREFIXES = ("<system-reminder>", "Base directory for this skill", "<command-", "<local-command-",
+                  "<task-notification>")
 
 
 def _iso_to_epoch(ts):
@@ -188,7 +189,7 @@ def current(sid, directory=None):
         report = t["role"] == "user" and worker_report(t["text"])
         if report:
             t["report"] = report
-    body = {"session": sid, "title": data["title"], "updated": _iso(st.st_mtime), "turns": turns,
+    body = {"session": sid, "title": data["title"], "updated": _iso(st.st_mtime), "active": data["active"], "turns": turns,
             "subagents": _subagents(path, etag)}
     return etag, body
 

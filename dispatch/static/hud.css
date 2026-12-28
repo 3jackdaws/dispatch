@@ -80,6 +80,11 @@ body.notice #words { font-size: 17px; color: var(--ink); padding-top: 0; }
 .caret { display: inline-block; width: 2px; height: 1.1em; margin-left: 2px; vertical-align: -3px; border-radius: 1px;
   background: var(--teal); animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
+/* a session command ("clear context"): what became of it as large as a prompt, in a well of its own tint */
+body.command #words { font-size: 18px; font-weight: 600; color: var(--ink); padding-top: 0; }
+body.command #well { background: color-mix(in srgb, var(--teal) 16%, rgb(40, 44, 42)); }
+body.command #glyph:not(.bad) { color: var(--teal); }
+body.command.command-failed #well { background: color-mix(in srgb, var(--bad) 16%, rgb(48, 42, 41)); }
 body.failed #well { box-shadow: inset 0 0 0 1.5px var(--bad), 0 1px 3px rgba(0, 0, 0, 0.08); }
 #trail { flex: none; align-self: center; display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 12px; }
 #trail:empty { display: none; }
@@ -104,7 +109,7 @@ body.failed #well { box-shadow: inset 0 0 0 1.5px var(--bad), 0 1px 3px rgba(0, 
 #bar .spin, #bar .check { color: var(--teal); }
 #bar .check { color: var(--ok); font-weight: 700; }
 body.failed #bar b { color: var(--bad); }
-body.failed #bar .part { white-space: normal; }
+body:is(.failed, .command-failed) #bar .part { white-space: normal; }
 /* the voice level: five bars, moving by themselves until a level comes in */
 .wave { flex: none; display: flex; gap: 3px; align-items: center; height: 18px; color: var(--teal); }
 .wave i { width: 2.5px; border-radius: 2px; background: currentColor; height: 6px; animation: wv 0.9s ease-in-out infinite;
@@ -183,6 +188,11 @@ li.schedule .sched-left { font: 600 34px/1 var(--mono); font-variant-numeric: ta
 li.schedule.solo .sched-head { display: none; }
 li.schedule.solo :is(.sched-meta, .sched-prompt, .sched-row) { margin-left: 0; }
 li.schedule.solo .sched-row { margin-top: 4px; }
+
+/* a session command in a conversation that's going on */
+#log li.step.command-step { background: color-mix(in srgb, var(--teal) 12%, transparent); }
+li.step.command-step .t { color: var(--teal); }
+li.step.command-step .l b { color: var(--on-slab); font-weight: 600; }
 
 /* a worker's report: a step with the worker's tile, its title and how it went */
 li.step.report .l b { color: var(--on-slab); font-weight: 600; }

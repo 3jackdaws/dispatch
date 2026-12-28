@@ -586,15 +586,22 @@ def make_handler(token: str):
         def _agent(self, head, extra, directory=None):
             """An agent's current session: the notes agent's, or (from the Mac only, _picked_dir) the agent in
             directory. Dispatch says which session that is and whether it's busy; its transcript is read here. Nothing
-            in the request picks a session."""
+            in the request picks a session. commands: the session commands said to this session."""
             sid, busy, reason = voice_control.agent(directory)
             found = agent_view.current(sid, directory) if sid else None
+            commands = voice_control.commands(directory)
+            fresh = next((c for c in reversed(commands) if c["state"] == "done" and c["command"] in ("clear", "new")), None)
+            if fresh and fresh["session"] and fresh["session"] != sid and fresh["at"] > (found and found[1]["active"] or 0):
+                sid, found, reason = fresh["session"], None, None  # a new session: it has no transcript before its first prompt
+            commands = [c for c in commands if c["session"] in (None, sid)]
             if found is None:
-                body = {"session": None, "busy": False, "reason": reason, "title": None, "turns": [], "subagents": []}
+                body = {"session": sid if commands else None, "busy": False, "reason": reason, "title": None, "turns": [],
+                        "subagents": [], **({"commands": commands} if commands else {})}
                 return self._json(200, body, head, {**extra, "Cache-Control": "no-cache"})
             etag, body = found
-            etag = etag[:-1] + ("-busy" if busy else "") + '"'
-            body["busy"] = busy
+            mark = "-" + hashlib.sha1(json.dumps(commands).encode()).hexdigest()[:8] if commands else ""
+            etag = etag[:-1] + ("-busy" if busy else "") + mark + '"'
+            body.update(busy=busy, **({"commands": commands} if commands else {}))
             headers = {**extra, "ETag": etag, "Cache-Control": "no-cache"}
             if self._unchanged(etag):
                 return self._send(304, b"", headers=headers, head=head)

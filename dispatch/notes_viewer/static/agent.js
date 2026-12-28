@@ -153,6 +153,7 @@
     play: '<path d="M7 5v14l12-7z"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     alarm: '<circle cx="12" cy="13" r="7"/><path d="M12 10v3l2 1M5 4 3 6M19 4l2 2"/>',
+    command: '<path d="M9 9h6v6H9zM9 9H6.5A2.5 2.5 0 1 1 9 6.5zM15 9V6.5A2.5 2.5 0 1 1 17.5 9zM15 15h2.5a2.5 2.5 0 1 1-2.5 2.5zM9 15v2.5A2.5 2.5 0 1 1 6.5 15z"/>',
     bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
     more: '<circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/>',
   };
@@ -272,6 +273,34 @@
     return h('div', { class: 'turn assistant' }, ...parts);
   }
 
+  // A session command (what was said to the session itself, e.g. "clear context"; dispatch/voice/session_commands.py) as
+  // a plate across the conversation, not a prompt's bubble: what became of it, then the words, where and when. c: {title,
+  // state (running, waiting, done or failed), command, said, detail, at (epoch s)}; place: the endpoint's name
+  function commandNode(c, opts, place) {
+    const failed = c.state === 'failed';
+    const busy = c.state === 'running' || c.state === 'waiting';
+    const src = [c.said ? `“${c.said}”` : null, place, c.at ? opts.clock(c.at * 1000) : null].filter(Boolean).join(' · ');
+    return h('div', { class: `turn command${failed ? ' failed' : busy ? ' busy' : ''}`, role: 'status' },
+      h('div', { class: 'command-card' },
+        h('span', { class: 'tile wk' }, busy ? h('span', { class: 'spin' }) : icon('command')),
+        h('span', { class: 'cmain' }, h('b', null, c.title), c.detail ? h('span', { class: 'cdetail' }, c.detail) : null,
+          h('span', { class: 'csrc' }, src)),
+        busy ? null : failed ? h('span', { class: 'pill bad' }, 'failed') : h('span', { class: 'okmark', title: 'done' }, icon('check'))));
+  }
+
+  // The turns with the commands among them by time, as {turn} and {command}; one still under way is last
+  function withCommands(turns, commands = []) {
+    const busy = (c) => c.state === 'running' || c.state === 'waiting';
+    const rest = commands.filter((c) => !busy(c)).sort((a, b) => a.at - b.at);
+    const out = [];
+    for (const turn of turns) {
+      const t = turn.time ? Date.parse(turn.time) / 1000 : NaN;
+      while (rest.length && rest[0].at < t) out.push({ command: rest.shift() });
+      out.push({ turn });
+    }
+    return [...out, ...rest.map((command) => ({ command })), ...commands.filter(busy).map((command) => ({ command }))];
+  }
+
   // A worker's transcript: prompts and replies as a conversation's, its tool calls in a row as one list of steps
   function workerTurns(msgs, opts) {
     return grouped(msgs).map((m) => m.run ? toolRun(m.run, opts.opened || new Set())
@@ -343,6 +372,6 @@
   Object.assign(exports, {
     sentNow, stillWaiting,
     h, sameDir, elapsed, clip, subagentFacts, workerFacts, entries, runningCount, grouped, workerReport,
-    toolCall, toolRun, stepLine, reportNode, turnNode, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
+    toolCall, toolRun, stepLine, reportNode, turnNode, commandNode, withCommands, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
   });
 })(typeof module !== 'undefined' ? module.exports : (window.agentView = {}));

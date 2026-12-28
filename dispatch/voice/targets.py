@@ -1,7 +1,10 @@
 """Where dictation goes: the app in front (AppTarget), a new Claude Code window (launch), or a Claude Code session kept
 running in screen (AgentTarget, agent.py)."""
+import itertools
 import queue
+import secrets
 import threading
+import time
 
 
 def origin_tag(name):
@@ -71,7 +74,8 @@ class AppTarget:
 
 class AgentTarget:
     """Dictation for a Claude Code session in screen (agent.py): kept here as it's said (the app shows it), then
-    pasted into the session on submit. Sending can take seconds (starting Claude Code), so a thread does it."""
+    pasted into the session on submit. Sending can take seconds (starting Claude Code), so a thread does it, and the
+    session commands (session_commands.py) in turn with the prompts."""
 
     def __init__(self, agent, emit):
         self.agent, self.emit, self.text = agent, emit, ""
@@ -91,16 +95,54 @@ class AgentTarget:
         self.jobs.put(("send", self.text))
         self.text = ""
 
-    def session(self, kind):
-        """"clear" the session's context, or start a "new" one."""
-        self.jobs.put((kind, None))
-        return True
+    def command(self, cmd, said="", emit=None, say=None):
+        """Do a session command (session_commands.Command), said as `said`, after what's queued for the session (at once
+        when it's one of session_commands.NOW). Each step is a "command" event on emit (state "running", "waiting" for
+        Claude's turn to end, then "done" or "failed"), and the outcome is spoken with say: both the ones of the endpoint
+        it came from."""
+        from . import session_commands
+        emit, say = emit or self.emit, say or (lambda text: None)
+        cid, spec = secrets.token_hex(4), session_commands.BY_KIND[cmd.kind]
+        steps = itertools.count()
+
+        def report(state, title=None, spoken=None, detail="", session=None):
+            emit({"event": "command", "id": cid, "step": next(steps), "command": cmd.kind, "state": state,
+                  "title": title or spec.doing, "detail": detail, "spoken": spoken or "", "said": said,
+                  "directory": self.agent.path, "session": session, "at": time.time()})
+            if spoken:
+                say(spoken)
+
+        def session():
+            try:
+                return (self.agent.info() or {}).get("sessionId")
+            except Exception:  # noqa: BLE001 -- only says which conversation it belongs to
+                return None
+
+        def do():
+            try:
+                done = session_commands.run(self.agent, cmd, report)
+            except session_commands.Failed as e:
+                return report("failed", spec.failed, f"{spec.failed}. {e}", str(e), session())
+            except Exception as e:  # noqa: BLE001 -- shown and said; the thread goes on with the next prompt
+                return report("failed", spec.failed, f"{spec.failed}.", f"{type(e).__name__}: {e}", session())
+            report("done", done.title, done.spoken, done.detail, session())
+            if cmd.kind in ("clear", "new"):
+                emit({"event": "agent", "did": cmd.kind, "session": self.agent.name, "text": None})
+        report("running")
+        if cmd.kind in session_commands.NOW:
+            threading.Thread(target=do, daemon=True).start()
+        else:
+            self.jobs.put(("command", do))
+        return cid
 
     def work(self):
         while True:
             kind, text = self.jobs.get()
+            if kind == "command":
+                text()  # it reports its own outcome
+                continue
             try:
-                self.agent.send(text) if kind == "send" else getattr(self.agent, kind)()
+                self.agent.send(text)
             except Exception as e:  # noqa: BLE001 -- report it and keep the thread for the next prompt
                 self.emit({"event": "error", "message": f"Claude Code agent: {e}"})
                 continue
@@ -196,9 +238,9 @@ class Targets:
         target = getattr(self.current, "agent", None)
         return target.path if target is not None else None
 
-    def session(self, kind):
-        """A session command: False if dictation isn't going to an agent, so it's only words."""
-        return hasattr(self.current, "session") and self.current.session(kind)
+    def command(self, cmd, **how):
+        """Do a session command on the agent dictation goes to (AgentTarget.command)."""
+        return self.current.command(cmd, **how)
 
     def ready(self):
         return self.current.ready()
