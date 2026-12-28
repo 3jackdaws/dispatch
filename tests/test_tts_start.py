@@ -2,7 +2,7 @@
 
 Nothing plays: sounddevice's OutputStream is replaced by a fake that records what it is given, and the watchdog thread
 is not started. The race is forced deterministically: the first write of a job holds the output lock, and the idle
-check runs from another thread while that write is in progress, as the watchdog's does. Run by hand: .venv/bin/python tests/tts_start_test.py.
+check runs from another thread while that write is in progress, as the watchdog's does. Run with `make test`.
 """
 import os
 import sys
@@ -73,7 +73,7 @@ class SpeechStartTest(unittest.TestCase):
     def test_idle_check_during_a_job_s_first_write_keeps_the_new_stream(self):
         """The previous job wrote long ago (stale out_last). The watchdog's check runs while the new job opens its stream
         and writes its first block. The stream must stay open, so the job's audio is not cut and restarted."""
-        block = np.zeros(audio.OUT_BLOCK, np.float32)
+        block = np.zeros(240, np.float32)
         sink = self.eng.out_sink()
         self.eng._output("Fake speaker").last = time.monotonic() - 3600  # idle since the last job
         now = time.monotonic()  # the watchdog read the clock before it reached the lock
@@ -98,7 +98,7 @@ class SpeechStartTest(unittest.TestCase):
         self.assertEqual(len(FakeStream.opened), 1, "the stream was reopened mid-job")
 
     def test_idle_check_still_closes_a_stream_that_has_been_idle(self):
-        block = np.zeros(audio.OUT_BLOCK, np.float32)
+        block = np.zeros(240, np.float32)
         sink = self.eng.out_sink()
         sink.write(block)
         stream = FakeStream.opened[0]

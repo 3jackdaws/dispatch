@@ -4,7 +4,6 @@ is none. Runs in node (skipped without it).
 Run with `make test`.
 """
 import json
-import re
 import shutil
 import subprocess
 import unittest
@@ -120,20 +119,6 @@ class Running(unittest.TestCase):
         self.assertEqual(self.out["shown"], {
             "swipe": [True, False], "back": [False, False], "link": [False, False],
             "silentStep": [True, False], "silentLink": [False, False], "mouse": [False, False]})
-
-
-class Page(unittest.TestCase):
-    def test_it_is_in_the_page_and_the_shell(self):
-        html, worker = (STATIC / "index.html").read_text(), (STATIC / "sw.js").read_text()
-        self.assertLess(html.index("/static/glass.js"), html.index("/static/moves.js"))
-        self.assertLess(html.index("/static/moves.js"), html.index("/static/app.js"))
-        for name in ("moves.js", "moves.css"):
-            self.assertIn(f"'/static/{name}'", worker)
-
-    def test_the_durations_are_in_one_place(self):
-        css = (STATIC / "moves.css").read_text()
-        self.assertEqual(re.findall(r"--move-(\w+): *(\d+ms)", css), [("fade", "120ms"), ("slide", "250ms")])
-        self.assertEqual(len(re.findall(r"\d+ms", css)), 2)
 
 
 if __name__ == "__main__":

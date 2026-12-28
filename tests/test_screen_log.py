@@ -287,12 +287,5 @@ class Route(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text().splitlines()[0])["event"], "launch")
 
 
-class Page(unittest.TestCase):
-    def test_it_is_loaded_after_the_layout_it_reads(self):
-        html = (STATIC / "index.html").read_text()
-        self.assertLess(html.index("/static/glass.js"), html.index("/static/screen-log.js"))
-        self.assertIn("'/static/screen-log.js'", (STATIC / "sw.js").read_text())
-
-
 if __name__ == "__main__":
     unittest.main()

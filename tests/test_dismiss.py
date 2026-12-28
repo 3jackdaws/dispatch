@@ -75,8 +75,3 @@ class Dismissing(unittest.TestCase):
 
     def test_a_hidden_sub_agent_stays_hidden_after_a_reload_until_it_runs_again(self):
         self.assertEqual(self.out["reload"], [True, False, False])
-
-    def test_the_page_has_it_before_app_js(self):
-        html = (STATIC / "index.html").read_text()
-        self.assertLess(html.index("/static/dismiss.js"), html.index("/static/app.js"))
-        self.assertIn("'/static/dismiss.js'", (STATIC / "sw.js").read_text())

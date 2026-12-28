@@ -112,7 +112,8 @@ class AgentView(unittest.TestCase):
         self.assertEqual(len(tiles["kids"]), 3)  # the last three of the four before it
         self.assertEqual((long["class"], long["kids"]), ("long", ["4 earlier"]))
         self.assertEqual((short["class"], short["kids"]), ("short", ["+4"]))
-        css = open(os.path.join(ROOT, "dispatch", "notes_viewer", "static", "app.css")).read()
+        with open(os.path.join(ROOT, "dispatch", "notes_viewer", "static", "app.css")) as f:
+            css = f.read()
         phone = css[css.index("@media (max-width: 599px) {\n  .fold-mini"):]
         self.assertIn(".fold-mini .short { display: inline;", phone)  # shown small on a phone, not hidden
 

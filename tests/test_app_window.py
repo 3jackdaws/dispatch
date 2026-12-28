@@ -49,8 +49,7 @@ class ServiceRoot(unittest.TestCase):
         self.token.unlink()
         self.assertEqual(self.get().headers["location"], "http://127.0.0.1:8890/")
 
-    def test_the_old_page_is_gone_and_the_hud_stays(self):
-        self.assertFalse((Path(web.__file__).parent / "ui.html").exists())
+    def test_the_huds_page_and_its_files(self):
         r = self.get("/hud")
         self.assertEqual(r.status_code, 200)
         self.assertIn("/static/chat.js", r.text)

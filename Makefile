@@ -38,7 +38,7 @@ logs:
 	@tail -f $(HOME)/Library/Logs/dispatch.log
 
 test:
-	@$(PY) -m unittest discover -s tests -v
+	@$(PY) -m unittest discover -s tests -b
 
 # The dispatch command (bin/dispatch: timers, alarms and scheduled requests), linked into ~/.local/bin
 cli:

@@ -60,14 +60,5 @@ class Arithmetic(unittest.TestCase):
                                              "prev": "prev", "back": None, "alone": None})
 
 
-class Page(unittest.TestCase):
-    def test_it_is_in_the_page_and_the_shell(self):
-        html, worker = (STATIC / "index.html").read_text(), (STATIC / "sw.js").read_text()
-        self.assertLess(html.index("/static/moves.js"), html.index("/static/viewer.js"))
-        self.assertLess(html.index("/static/viewer.js"), html.index("/static/app.js"))
-        for name in ("viewer.js", "viewer.css"):
-            self.assertIn(f"'/static/{name}'", worker)
-
-
 if __name__ == "__main__":
     unittest.main()

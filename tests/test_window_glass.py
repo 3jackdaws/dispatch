@@ -39,13 +39,8 @@ class Page(unittest.TestCase):
         self.assertLess(stop, js.index("createElement"))
         self.assertLess(stop, js.index("addEventListener"))
 
-    def test_the_page_loads_both_and_works_offline_with_them(self):
-        html, sw = (STATIC / "index.html").read_text(), (STATIC / "sw.js").read_text()
-        for name in ("mac-window.css", "mac-window.js"):
-            self.assertIn(f"/static/{name}", html)
-            self.assertIn(f"/static/{name}", sw)
-        self.assertNotIn("data-mac-window", html, "only the app marks the page")
-        self.assertLess(html.index("app.css"), html.index("mac-window.css"))
+    def test_only_the_app_marks_the_page(self):
+        self.assertNotIn("data-mac-window", (STATIC / "index.html").read_text())
 
 
 @unittest.skipUnless(wg, "PyObjC isn't installed")

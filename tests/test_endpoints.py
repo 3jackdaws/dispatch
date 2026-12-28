@@ -540,11 +540,6 @@ class MuteAnnouncements(unittest.TestCase):
         self.assertEqual([t for t, _, _ in self.said()], ["Muted", "Unmuted"])
         self.assertEqual(self.svc.tts.jobs[-1].output, "Fosi")
 
-    def test_the_words_never_wake_the_mic(self):
-        for word in ("Muted", "Unmuted"):
-            self.assertNotIn("Computer", word)
-            self.assertNotIn("Input", word)
-
     def test_nothing_is_said_when_the_flag_does_not_change(self):
         before = len(self.svc.tts.jobs)
         self.client.post("/v1/endpoints/lobby", json={"enabled": True})

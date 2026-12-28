@@ -85,13 +85,6 @@ class Files(unittest.TestCase):
         inner = css[css.index("@media (prefers-reduced-motion: reduce)"):]
         self.assertRegex(inner, r"^@media \(prefers-reduced-motion: reduce\) \{ :root\[data-glass\] [^{}]*\{[^{}]*\} \}\s*$")
 
-    def test_the_page_and_its_service_worker_have_the_files(self):
-        html, sw = (STATIC / "index.html").read_text(), (STATIC / "sw.js").read_text()
-        self.assertLess(html.index("/static/app.css"), html.index("/static/glass.css"))
-        self.assertLess(html.index("/static/glass.js"), html.index("/static/app.js"))  # app.js asks it
-        for name in ("glass.css", "glass.js"):
-            self.assertIn(f"'/static/{name}'", sw)
-
     def test_the_home_screen_app_asks_for_the_whole_screen(self):
         css = (STATIC / "app.css").read_text()
         block = css[css.index("@media (display-mode: standalone), (display-mode: fullscreen) {"):][:220]

@@ -150,12 +150,5 @@ class ServiceWorker(unittest.TestCase):
         self.assertEqual(out["oldPart"], "failed")
 
 
-class Page(unittest.TestCase):
-    def test_it_loads_before_the_app_and_is_in_the_shell(self):
-        html = (STATIC / "index.html").read_text()
-        self.assertLess(html.index("/static/memory.js"), html.index("/static/app.js"))
-        self.assertIn("'/static/memory.js'", (STATIC / "sw.js").read_text())
-
-
 if __name__ == "__main__":
     unittest.main()

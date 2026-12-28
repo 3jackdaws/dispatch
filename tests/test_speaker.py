@@ -120,7 +120,8 @@ class GateAlone(unittest.TestCase):
 
     def test_a_failing_model_never_counts_as_another_voice(self):
         self.gate.embedder.fail = True
-        verdicts = [self.gate.step(b, True) for b in tv("explosion boss")]
+        with self.assertLogs("dispatch", "ERROR"):
+            verdicts = [self.gate.step(b, True) for b in tv("explosion boss")]
         self.assertEqual(set(verdicts), {None})
 
 
@@ -224,7 +225,8 @@ class PromptAndBackgroundVoices(unittest.TestCase):
     def test_a_failing_model_fails_open(self):
         vi = make_gated()
         vi.gate.embedder.fail = True
-        feed(vi, Speech.blocks("Computer turn on the lights") + tv("explosion boss") + Speech.silence())
+        with self.assertLogs("dispatch", "ERROR"):
+            feed(vi, Speech.blocks("Computer turn on the lights") + tv("explosion boss") + Speech.silence())
         self.assertIn("explosion", vi.target.text)
 
     def test_the_check_switched_off(self):
