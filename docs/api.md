@@ -1,7 +1,7 @@
 # HTTP API
 
-The service listens on 127.0.0.1:8881 (`DISPATCH_HOST` and `DISPATCH_PORT` change it) and has no login, so
-only local processes can reach it. Errors are 400 with `errors` or `error`, 404 for an unknown id, 503 when the speech
+The service listens on 127.0.0.1:8881 (`DISPATCH_HOST` and `DISPATCH_PORT` change it) and has no login: only
+local processes can reach it, and a request that a website's page sends (its `Origin` isn't this Mac) gets a 403. Errors are 400 with `errors` or `error`, 404 for an unknown id, 503 when the speech
 model failed to load.
 
 ## Speech

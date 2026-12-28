@@ -7,10 +7,10 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import numpy as np
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from . import endpoints, log as logmod, schedule, status as status_checks, watchdog as wdog
@@ -51,6 +51,16 @@ def local_page(request):
     host = (request.headers.get("host") or "").strip()
     host = host[1:host.index("]")] if host.startswith("[") and "]" in host else host.split(":")[0]
     return bool(request.client) and request.client.host in LOOPBACK and host in LOOPBACK
+
+
+def no_foreign_page(request: Request):
+    """Refuses what a website open in a browser on this Mac sends here. A browser puts a page's address in Origin with every
+    POST, and sends one with plain-text JSON to another site without asking first; the service has no login, and its
+    settings include a shell command. speak, the notes viewer and the menu bar send no Origin, and the HUD's page is this
+    server's own."""
+    origin = request.headers.get("origin")
+    if origin is not None and urlsplit(origin).hostname not in LOOPBACK:
+        raise HTTPException(403, "not from a web page")
 
 
 def action_error(action):
@@ -179,7 +189,8 @@ def replay(svc, lists=False):
 
 
 def create_app(svc):
-    app = FastAPI(title="dispatch", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="dispatch", docs_url=None, redoc_url=None, openapi_url=None,
+                  dependencies=[Depends(no_foreign_page)])
 
     async def _tts_ready():
         """None once the Kokoro model is loaded; otherwise the 503 response to send (it failed to load)."""

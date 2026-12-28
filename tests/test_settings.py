@@ -8,10 +8,12 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
+from fastapi.testclient import TestClient
+
 from dispatch.config import Config
 from dispatch.service import Bus, Service
 from dispatch.voice.targets import AgentRegistry
-from dispatch.web import check_voice
+from dispatch.web import check_voice, create_app
 
 
 class CheckVoiceTest(unittest.TestCase):
@@ -80,6 +82,28 @@ def fake_service(enabled=True):
     published = []
     svc.bus.publish = lambda channel, ev: published.append(ev)
     return svc, published
+
+
+class ForeignPages(unittest.TestCase):
+    """The service has no login: a website open in this Mac's browser must not reach it."""
+
+    def post(self, **headers):
+        svc, _ = fake_service()
+        client = TestClient(create_app(svc), base_url="http://127.0.0.1:8881")
+        # what a page may send to another site without the browser asking first: JSON as plain text
+        r = client.post("/v1/voice/settings", content='{"voice": {"on_wake": "touch /tmp/x"}}',
+                        headers={"Content-Type": "text/plain", **headers})
+        return r.status_code, svc.config.get()["voice"]["on_wake"]
+
+    def test_a_websites_post_changes_nothing(self):
+        for origin in ("https://evil.example", "null", "http://127.0.0.1.evil.example"):
+            status, on_wake = self.post(Origin=origin)
+            self.assertEqual(status, 403, origin)
+            self.assertNotEqual(on_wake, "touch /tmp/x")
+
+    def test_programs_and_this_macs_own_pages_go_through(self):
+        for headers in ({}, {"Origin": "http://127.0.0.1:8881"}, {"Origin": "http://localhost:8881"}):
+            self.assertEqual(self.post(**headers), (200, "touch /tmp/x"), headers)
 
 
 class AgentWindow(unittest.TestCase):
