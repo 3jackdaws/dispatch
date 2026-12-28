@@ -21,13 +21,14 @@ from urllib.parse import quote
 import objc
 import rumps
 from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSApplicationActivationPolicyRegular,
-                    NSBackingStoreBuffered, NSMakeRect, NSViewHeightSizable, NSViewWidthSizable, NSWindow, NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable, NSWindowStyleMaskResizable,
-                    NSWindowStyleMaskTitled)
+                    NSBackingStoreBuffered, NSMakeRect, NSWindow, NSWindowStyleMaskClosable,
+                    NSWindowStyleMaskMiniaturizable, NSWindowStyleMaskResizable, NSWindowStyleMaskTitled)
 from Foundation import NSObject, NSURL, NSURLRequest
 from PyObjCTools import AppHelper
 from WebKit import WKWebView, WKWebViewConfiguration
 
 from . import __version__, log as logmod
+from .window_glass import GlassWindow
 from menubar import BASE, Menu
 
 SERVICE_LABEL = "local.dispatch"
@@ -57,12 +58,20 @@ def notes_url():
 
 
 class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate")]):
-    """Logs whether the window's page loaded, so the log shows it."""
+    """Logs whether the window's page loaded, so the log shows it, and keeps the window opaque while there is no page."""
 
-    def initWithLog_(self, log):
+    def initWithLog_glass_(self, log, glass):
         self = objc.super(_Navigation, self).init()
-        self.log = log
+        self.log, self.glass = log, glass
         return self
+
+    def webView_didCommitNavigation_(self, web, navigation):
+        self.glass.reset()
+
+    def webViewWebContentProcessDidTerminate_(self, web):
+        self.log.warning("window: the page's process stopped; loading it again")
+        self.glass.reset()
+        web.reload()
 
     def webView_didFinishNavigation_(self, web, navigation):
         self.log.info("window loaded %s", _shown(web.URL().absoluteString()))
@@ -75,14 +84,34 @@ class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate"
 
 
 class _WebView(WKWebView):
-    """A click on the window while Dispatch isn't the active app goes to the page too, not only to activating it."""
+    """A click on the window while Dispatch isn't the active app goes to the page too, not only to activating it.
+    Keeps the last press, which the page may ask to move the window with (window_glass.py)."""
+    last_down = None
 
     def acceptsFirstMouse_(self, event):
         return True
 
+    def mouseDown_(self, event):
+        self.last_down = event
+        objc.super(_WebView, self).mouseDown_(event)
+
+    def lastMouseDown(self):
+        return self.last_down
+
 
 class _WindowDelegate(NSObject, protocols=[objc.protocolNamed("NSWindowDelegate")]):
-    """Closing the window takes Dispatch back out of the Dock (LSUIElement: a menu bar app otherwise)."""
+    """Closing the window takes Dispatch back out of the Dock (LSUIElement: a menu bar app otherwise). In
+    full screen the glass is off."""
+    glass = None
+
+    def windowWillEnterFullScreen_(self, note):
+        self.glass.set_full(True)
+
+    def windowDidFailToEnterFullScreen_(self, window):
+        self.glass.set_full(False)
+
+    def windowDidExitFullScreen_(self, note):
+        self.glass.set_full(False)
 
     def windowWillClose_(self, note):
         NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
@@ -97,6 +126,7 @@ class AppWindow:
         self.web = None
         self.nav = None
         self.delegate = None
+        self.glass = None
 
     def show(self):
         if self.win is None:
@@ -108,14 +138,14 @@ class AppWindow:
             win.setReleasedWhenClosed_(False)
             self.delegate = _WindowDelegate.alloc().init()
             win.setDelegate_(self.delegate)
-            web = _WebView.alloc().initWithFrame_configuration_(rect, WKWebViewConfiguration.alloc().init())
-            web.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
-            self.nav = _Navigation.alloc().initWithLog_(self.log)
+            config = WKWebViewConfiguration.alloc().init()
+            web = _WebView.alloc().initWithFrame_configuration_(rect, config)
+            url = notes_url()
+            self.glass = self.delegate.glass = GlassWindow(win, web, config.userContentController(), url, self.log)
+            self.nav = _Navigation.alloc().initWithLog_glass_(self.log, self.glass)
             web.setNavigationDelegate_(self.nav)
-            win.setContentView_(web)
             win.center()
             self.win, self.web = win, web
-            url = notes_url()
             if "?token=" not in url:
                 self.log.warning("no notes viewer token at %s: the window opens on its not-authorised page", NOTES_TOKEN)
             web.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(url)))

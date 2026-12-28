@@ -95,6 +95,12 @@ page, and an **On this Mac** part of the menu with the service's own tabs. These
 itself, never through the tunnel even with the token (see
 [notes-viewer-security.md](docs/notes-viewer-security.md#from-the-mac-itself)).
 
+The window is glass where that helps: the left menu is macOS's own Liquid Glass, with the desktop showing through, and the
+toolbar's buttons and the message box float over the page. Notes, the conversation, lists and cards stay solid. The page
+runs up under the title bar: drag the window by the empty part of its top. It is solid with **Reduce transparency** on
+(System Settings, Accessibility, Display), in full screen, and when narrower than 1000 px. Desktop browsers
+look as they did; the phone has [its own glass](#phone-app-notes-viewer).
+
 - **Agent**: the Claude Code session that voice prompts go to (the notes agent, or any agent from the picker), and its
   sub-agents and workers (below). A text box under the conversation types to it as if said on the Mac's first
   endpoint (Office). Under each prompt Dispatch sent, a

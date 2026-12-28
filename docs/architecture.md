@@ -21,6 +21,15 @@ prompts name the app rather than `python`:
   from `notes-viewer.token`; the log leaves it out), which shows the Mac's tabs to a request from the Mac itself. A second launch (from Finder, say) shows the
   running window instead (single-instance lock `~/Library/Caches/com.ian.dispatch/ui.lock`, then SIGUSR1). The app
   has no Dock icon (`LSUIElement`).
+- **Glass** (`dispatch/window_glass.py`): the page fills the window, under a transparent title bar with an empty toolbar,
+  which gives the window macOS 26's larger corners and sets the traffic lights in. A native `NSGlassEffectView` (on an
+  older macOS, an `NSVisualEffectView` with the sidebar material) sits behind the transparent web view, where the page
+  leaves a hole for its left menu. The native side marks the page (`<html data-mac-window="glass">`, or `"solid"` for
+  Reduce transparency and full screen) before its scripts run, and `mac-window.js` posts back where the menu is and when the
+  mouse goes down on the empty top (`performWindowDragWithEvent:`). All the styles are in `mac-window.css`, under that
+  mark, so other clients don't change. Glass over the page itself (buttons, message box) is CSS, as a view behind the web
+  view can only show the desktop. The window is opaque until the page asks for glass, so a page that fails to load or
+  crashes is never see-through.
 - **Build**: `app/build.sh` assembles `app/build/Dispatch.app`. A small C host (`app/launcher.c`) loads
   libpython from the bundle and runs `dispatch/` and `menubar.py` in its own process. The stdlib and packages come
   from `.venv` as copy-on-write clones. The code is copied in, so rebuild after changing `dispatch/` or
@@ -169,6 +178,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/status.py` | the Status tab's checks and their cache (`GET /v1/status`) |
 | `dispatch/watchdog.py` | the watchdog: probes each job, judges failures (grace, thresholds, backoff, deferral while speaking), restarts or resets audio, writes its last check for the Status tab and its events for the Activity tab (`watchdog-events.jsonl`) |
 | `dispatch/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
+| `dispatch/window_glass.py` | the window's glass: the native view, the page's mark and messages (its page half: `notes_viewer/static/mac-window.{css,js}`) |
 | `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
 | `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button) |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |

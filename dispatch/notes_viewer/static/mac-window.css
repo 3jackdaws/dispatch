@@ -1,0 +1,106 @@
+/* Dispatch.app's own window (dispatch/window_glass.py marks the page <html data-mac-window="glass" | "solid">). Every rule
+   here is under that mark, so browsers, phones and the other apps are as app.css has them.
+   Two kinds of glass: behind the left menu it is the Mac's own (the page leaves a hole there, and the menu only tints
+   it); the toolbar's buttons and the message box float over the page itself, so they are drawn here. Notes, the
+   conversation, lists, panels and cards stay solid. "solid" (Reduce transparency, full screen): the same shapes, filled. */
+html[data-mac-window] {
+  --g-menu: light-dark(rgba(247, 249, 246, 0.34), rgba(20, 25, 24, 0.36));
+  --g-page: light-dark(rgba(255, 255, 255, 0.44), rgba(52, 58, 56, 0.46));
+  --g-rim: light-dark(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.26));
+  --g-line: light-dark(rgba(20, 30, 25, 0.13), rgba(255, 255, 255, 0.1));
+  --g-shade: light-dark(rgba(20, 30, 25, 0.16), rgba(0, 0, 0, 0.45));
+  --g-sel: light-dark(rgba(255, 255, 255, 0.66), rgba(255, 255, 255, 0.11));
+}
+html[data-mac-window] .topbar, html[data-mac-window] .brand, html[data-mac-window] .menu-head { user-select: none; -webkit-user-select: none; cursor: default; }
+.mac-edge { display: none; }
+
+/* a narrow window: as on a phone, with room for the traffic lights */
+@media (max-width: 999.98px) {
+  html[data-mac-window]:not([data-mac-full]) .topbar { padding-left: 92px; }
+  html[data-mac-window]:not([data-mac-full]) .menu { padding-top: 48px; }
+}
+
+@media (min-width: 1000px) {
+  html[data-mac-window] { --menu-w: 248px; background: transparent; }
+  html[data-mac-window] body { background: none; }
+  /* the page's solid background around the menu's hole */
+  html[data-mac-window] body::before {
+    content: ""; position: absolute; z-index: -1; left: 8px; top: 8px; bottom: 8px; width: 232px; border-radius: 18px;
+    box-shadow: 0 2px 10px var(--g-shade), 0 0 0 40px var(--bg);
+  }
+  html[data-mac-window] .menu {
+    --mac-docked: 1; /* mac-window.js: the native glass goes behind it */
+    left: 8px; top: 8px; bottom: 8px; width: 232px; height: auto; border: 0; border-radius: 18px; padding-top: 44px;
+    background: var(--g-menu); box-shadow: inset 0 0 0 0.5px var(--g-line);
+  }
+  html[data-mac-full] .menu { padding-top: 12px; }
+  /* the quiet greys are too weak on glass */
+  html[data-mac-window] .menu, html[data-mac-window] .micbar {
+    --ink-2: light-dark(#2f3935, #dde4e0); --ink-3: light-dark(#38433e, #d0d8d4);
+  }
+  html[data-mac-window] .menu { --teal: light-dark(#07625e, #7feadf); }
+  html[data-mac-window] .menu a.on { background: var(--g-sel); box-shadow: inset 0 0 0 0.5px var(--g-line); }
+  html[data-mac-window] .menu a:not(.on):hover { background: color-mix(in srgb, var(--g-sel) 45%, transparent); }
+  html[data-mac-window] .menu .nbadge { background: var(--g-sel); }
+  html[data-mac-window] .menu .logo { color: light-dark(#fff, #06201e); }
+  html[data-mac-window] .menu-foot { border-color: var(--g-line); }
+
+  /* the page runs up under the toolbar and fades out there */
+  html[data-mac-window] .topbar, html[data-mac-window] body.has-back .topbar {
+    position: absolute; left: var(--menu-w); right: 0; top: 0; padding: 0 16px 0 20px; background: none; border: 0;
+  }
+  html[data-mac-window] .app { background: var(--bg); padding-top: var(--top); scroll-padding-top: var(--top); }
+  html[data-mac-window] .mac-edge {
+    display: block; position: absolute; z-index: 1; left: var(--menu-w); right: 0; top: 0; height: calc(var(--top) + 20px); pointer-events: none;
+    background: linear-gradient(var(--bg) 25%, color-mix(in srgb, var(--bg) 70%, transparent) 65%, transparent);
+  }
+  html[data-mac-window] body.to-worker .mac-edge { height: var(--top); background: var(--bg); }
+  html[data-mac-window] body.in-session .mac-edge {
+    right: var(--pw); height: calc(var(--top) + 76px); background: linear-gradient(var(--bg) 74%, color-mix(in srgb, var(--bg) 60%, transparent) 88%, transparent);
+  }
+  html[data-mac-window] .app:has(> .agent-page), html[data-mac-window] .app:has(> .split), html[data-mac-window] .app.full { padding-top: 0; }
+  html[data-mac-window] .app.full > .fill { top: var(--top); height: calc(100% - var(--top)); }
+  html[data-mac-window] .agent-log { padding-top: var(--top); }
+  html[data-mac-window] .agent-ctx { min-height: 44px; padding: 4px 20px; background: none; border: 0; }
+  html[data-mac-window] .agent-ctx code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* a long path */
+  html[data-mac-window] .agent-ctx > span { white-space: nowrap; }
+  html[data-mac-window] .agent-panel { padding-top: var(--top); }
+  html[data-mac-window] .fcol { padding-top: calc(var(--top) + 4px); }
+  html[data-mac-window] .preview { scroll-padding-top: calc(var(--top) + 12px); }
+  html[data-mac-window] .preview .column, html[data-mac-window] .preview .outline { padding-top: calc(var(--top) + 24px); }
+  html[data-mac-window] .preview .outline { max-height: 100dvh; }
+  html[data-mac-window] .preview .text-view, html[data-mac-window] .preview > .center { padding-top: calc(var(--top) + 14px); }
+
+  html[data-mac-window] .topbar .search, html[data-mac-window] .topbar .actions, html[data-mac-window] .topbar .icon-btn,
+  html[data-mac-window] .agent-ctx .agent-pick, html[data-mac-window] .micbar {
+    background: var(--g-page); -webkit-backdrop-filter: blur(14px) saturate(1.7); backdrop-filter: blur(14px) saturate(1.7);
+    box-shadow: inset 0 0 0 1px var(--g-line), inset 0 1.5px 1px -0.5px var(--g-rim), inset 0 0 10px -3px var(--g-rim), 0 3px 12px var(--g-shade);
+  }
+  html[data-mac-window] .topbar .search { border-radius: 17px; --ink-3: light-dark(#56625c, #a9b4af); }
+  html[data-mac-window] .topbar .search:focus-within { box-shadow: inset 0 0 0 1.5px var(--teal), 0 3px 12px var(--g-shade); }
+  html[data-mac-window] .topbar .search kbd { background: none; box-shadow: none; }
+  html[data-mac-window] .topbar .actions { gap: 0; height: 34px; border-radius: 17px; padding: 0 4px; }
+  html[data-mac-window] .topbar .actions:empty { display: none; }
+  html[data-mac-window] .topbar .actions .btn { background: none; box-shadow: none; padding: 5px 12px; border-radius: 14px; }
+  html[data-mac-window] .topbar .actions .btn:hover { background: var(--g-sel); }
+  html[data-mac-window] .topbar .icon-btn:not([hidden], .menu-btn) {
+    display: grid; place-items: center; width: 34px; height: 34px; padding: 0 2px 5px 0; border-radius: 50%; color: var(--ink); font-size: 26px;
+  }
+  html[data-mac-window] .agent-ctx .agent-pick { height: 28px; padding: 0 10px; border: 0; border-radius: 14px; color: var(--ink); }
+  /* the message box: what is typed stays in a solid well */
+  html[data-mac-window] .micbar { border-radius: 26px; }
+  html[data-mac-window] body.can-type .prompt { border-radius: 20px; --ink-3: light-dark(#69746f, #98a39e); }
+
+  /* Reduce transparency, and full screen */
+  html[data-mac-window="solid"] .menu { background: var(--side); box-shadow: inset 0 0 0 1px var(--rim-2); }
+  html[data-mac-window="solid"] .menu a.on { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim-2); }
+  html[data-mac-window="solid"] .menu .nbadge { background: var(--well); }
+  html[data-mac-window="solid"] .mac-edge { height: var(--top); background: var(--bg); border-bottom: 1px solid var(--rim); }
+  html[data-mac-window="solid"] body.in-session .mac-edge { height: calc(var(--top) + 48px); background: var(--bg); }
+  html[data-mac-window="solid"] .topbar .search, html[data-mac-window="solid"] .topbar .actions, html[data-mac-window="solid"] .topbar .icon-btn,
+  html[data-mac-window="solid"] .agent-ctx .agent-pick, html[data-mac-window="solid"] .micbar {
+    background: var(--well); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--rim-2);
+  }
+  html[data-mac-window="solid"] .micbar { background: var(--side); }
+  html[data-mac-window="solid"] .worker-head { background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
