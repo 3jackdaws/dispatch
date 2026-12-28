@@ -56,7 +56,7 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
   `which-model`, `effort`, `compact` or `stop`; `state` is `running`, `waiting` (for Claude's turn to end), `done` or
   `failed`. `POST /v1/agents/prompt` and `POST /v1/web/<id>/prompt` add `command` (its id) to the reply when the text was one.
 - `GET /v1/transcripts?endpoint=all|<id or name>&since=<epoch>&until=<epoch>&before=<next>&limit=50&group=1`: what the
-  endpoints heard, newest first. `group=1` (the default) merges phrases from one endpoint less than 10 s apart into one
+  endpoints heard, newest first. `group=1` (the default) merges phrases from one endpoint less than 60 s apart into one
   entry with its `parts`; `next` is the `before` for the next page (a group is never split across pages).
 - `GET /v1/transcripts/heard?id=<id>&endpoint=all|<id or name>&limit=5&all=0`: what Canary-Qwen and Parakeet each
   heard in the latest prompts that were sent (`all=1`: every voice session), newest first, as `{heard: [...]}`. Each has

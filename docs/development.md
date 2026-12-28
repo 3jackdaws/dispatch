@@ -14,11 +14,11 @@ audio device opens.
 
 By hand, from `.venv/bin/python`:
 
-- `tests/device_test.py` and `tests/tts_start_test.py`: checks that open no real device (the second uses fake streams).
+- `tests/device_test.py`: this Mac's devices by name, and where the wake phrase goes. It opens no device.
 - `tests/pipeline_file_test.py WAV [--expect-send PATH | --expect-none]`: runs the real wake and dictation pipeline on
   a 16 kHz WAV in place of the microphone. The Claude Code session is replaced by a recorder, so nothing is typed and no
   session starts. `DISPATCH_TEST_DIR` sets its scratch folder. It loads the enrolled voices, so the speaker check runs
-as in the service; `DISPATCH_VOICES=<file>` points it at another voices file (an empty one: no check).
+  as in the service; `DISPATCH_VOICES=<file>` points it at another voices file (an empty one: no check).
 
 ## Running a test instance
 

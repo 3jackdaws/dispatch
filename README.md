@@ -9,7 +9,7 @@ Voice control for one Mac (Apple Silicon). Say a wake phrase, speak, and Dispatc
 
 It also speaks replies (Kokoro TTS), runs several microphone and speaker pairs at once (one per room, say), and has a
 phone app for reading notes and talking to it. Everything runs locally: speech-to-text is NVIDIA Canary-Qwen 2.5B on
-MLX.
+the Mac's GPU.
 
 ![The Agent page on the Mac](docs/screenshots/mac-agent.png)
 
@@ -151,6 +151,18 @@ look as they did; the phone has [its own glass](#phone-app-notes-viewer).
 
 ## Endpoints
 
+An endpoint is a microphone, a speaker, and what it is allowed to do. Each listens on its own mic and answers on its
+own speaker.
+
+- **Permissions**: `agent`, `terminal` (`claude:` windows), `type`, `home` and `ask`. A request it isn't allowed is
+  refused out loud and runs nothing. Presets: **Private** (all five) and **Public** (`home` and `ask`).
+- **Wake phrases**: each endpoint picks which phrases it hears and can give a phrase its own target. For example, the
+  kitchen sends "Computer" to `home` while the office sends it to `agent:~/notes`.
+- **Devices are chosen by name and never swapped silently.** If one is missing, the menu bar shows ⚠️ and Dispatch
+  keeps retrying the mic. Speech is never sent to another device. "System default" is a choice of its own: it follows
+  whatever macOS's default is at the moment.
+- **A phone can be an endpoint**: the notes app (below) has a mic button. Hold to talk, tap to keep listening.
+
 ### Quick questions
 
 An `ask` wake phrase ("Quick question, what day is New Year's Day?") is for a question with a short answer. The
@@ -172,18 +184,6 @@ and answers aloud when done. Otherwise it says it can't. The question and answer
 
 Typical times, from the end of the question to the answer (add the 0.8 s pause and speech): about 1 s for one it
 knows (the date, a fact), and about 3 s with one web search.
-
-An endpoint is a microphone, a speaker, and what it is allowed to do. Each listens on its own mic and answers on its
-own speaker.
-
-- **Permissions**: `agent`, `terminal` (`claude:` windows), `type`, `home` and `ask`. A request it isn't allowed is
-  refused out loud and runs nothing. Presets: **Private** (all five) and **Public** (`home` and `ask`).
-- **Wake phrases**: each endpoint picks which phrases it hears and can give a phrase its own target. For example, the
-  kitchen sends "Computer" to `home` while the office sends it to `agent:~/notes`.
-- **Devices are chosen by name and never swapped silently.** If one is missing, the menu bar shows ⚠️ and Dispatch
-  keeps retrying the mic. Speech is never sent to another device. "System default" is a choice of its own: it follows
-  whatever macOS's default is at the moment.
-- **A phone can be an endpoint**: the notes app (below) has a mic button. Hold to talk, tap to keep listening.
 
 ## Schedule (timers, alarms, later requests)
 
@@ -507,7 +507,7 @@ which launchd cannot see. `make watchdog-uninstall` stops it and `make watchdog-
 
 ## Config
 
-`~/.config/dispatch/config.json`. Change settings in the app's Voice input and Audio pages (on the Mac). The service rewrites the file, so edit it by hand
+`~/.config/dispatch/config.json`. Change settings in the app's Voice input and Endpoints pages (on the Mac). The service rewrites the file, so edit it by hand
 only while the service is stopped.
 
 ```json
@@ -578,9 +578,9 @@ On the Mac (Dispatch.app's window):
 | --- | --- |
 | ![Transcripts](docs/screenshots/mac-transcripts.png) | ![Voice input](docs/screenshots/mac-voice-input.png) |
 
-| Audio | Status (dark) |
+| Endpoints | Status (dark) |
 | --- | --- |
-| ![Audio](docs/screenshots/mac-audio.png) | ![Status, dark](docs/screenshots/mac-status-dark.png) |
+| ![Endpoints](docs/screenshots/mac-audio.png) | ![Status, dark](docs/screenshots/mac-status-dark.png) |
 
 Phone app:
 

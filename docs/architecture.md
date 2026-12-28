@@ -286,6 +286,9 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/web.py` | the HTTP API and server-sent events |
 | `dispatch/transcripts.py` | the transcript history: a JSON Lines file per endpoint, queried by the API, 30 days kept |
 | `dispatch/check.py`, `voice/parakeet.py` | Parakeet's second opinion on each phrase: the alignment and agreement, and the background checker |
+| `dispatch/schedule.py` | timers, alarms and scheduled requests: the store, its thread, the CLI and the MCP server the house agent uses |
+| `dispatch/work.py` | worker agents (`dispatch work`): their sessions, reports and follow-ups |
+| `dispatch/prompt_meta.py` | where a prompt was said and its agreement, given to Claude Code by the `UserPromptSubmit` hook |
 | `dispatch/voices.py` | `dispatch voices`: list, enroll and remove voices |
 | `dispatch/heard.py` | `dispatch heard`: a spoken prompt's two transcriptions side by side, and marking one ignored |
 | `dispatch/static/` | the HUD: `hud.html`/`hud.js`/`hud.css`, and `chat.js`/`chat.css` for its conversation (the app's pages are the notes viewer's) |
@@ -298,8 +301,9 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/watchdog.py` | the watchdog: probes each job, judges failures (grace, thresholds, backoff, deferral while speaking), restarts or resets audio, writes its last check for the Status tab and its events for the Activity tab (`watchdog-events.jsonl`) |
 | `dispatch/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
 | `dispatch/window_glass.py` | the window's glass: the native view, the page's mark and messages (its page half: `notes_viewer/static/mac-window.{css,js}`) |
-| `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `launch.py` (`claude:` windows), `keys.py` |
+| `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `session_commands.py` ("clear context" and the rest), `launch.py` (`claude:` windows), `keys.py` |
 | `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button; `glass.js` and `glass.css`: the touch layout) |
+| `bin/dispatch` | the `dispatch` command: schedule, `work`, `heard`, `voices` and `hook` |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
 | `launchd/` | the four LaunchAgents (`make app`, `make notes-install` and `make watchdog-install` copy them to `~/Library/LaunchAgents`) |
