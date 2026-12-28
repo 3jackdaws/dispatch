@@ -323,6 +323,7 @@ class Service:
         out = {**v, "wake_phrases": endpoints.wake_phrases_for(ep, phrases)}
         if endpoints.is_web(ep):
             out.pop("wake", None)
+            out["false_wake_rules"] = False  # a phone is held or switched on by hand, and cancels its own echo
             out["talk"] = endpoints.talk_target(ep, phrases)
         return out
 

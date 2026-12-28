@@ -11,6 +11,7 @@ as JSON on stdin. hook() finds the record for that prompt (the same words, white
 written in the last MAX_AGE_SEC; each is used once) and prints its context, which reaches Claude next to the prompt:
 
   Dispatch: from Office · heard 4c26f5 · 94% agree      (Dispatch: from Office · unchecked; Dispatch: from Phone)
+  Dispatch: from Office · heard 4c26f5 · 94% agree · check: wake word mid-sentence      (look before acting: rules.py)
 
 and which Claude Code keeps in the transcript as an attachment (hook_additional_context). Nothing matches a prompt
 typed at the keyboard: it prints nothing. It never blocks or fails a prompt: any error, and it prints nothing.
@@ -29,14 +30,15 @@ MAX_AGE_SEC = 600  # a prompt typed while Claude is busy is queued, and only sub
 KEEP = 50  # records kept at most
 
 FROM = re.compile(r"^\s*\[from ([^\]]+)\]\s*")
-HEARD = re.compile(r"\s*\[heard (?:([0-9a-f]+): (\d+)% agree|unchecked)\]\s*$")
+HEARD = re.compile(r"\s*\[heard (?:([0-9a-f]+): (?:(\d+)% agree|unchecked)(?:, check: ([^\]]+))?|unchecked)\]\s*$")
 # the context hook() prints, read back from a transcript (agent.messages, agent_view)
-CONTEXT = re.compile(r"^Dispatch: from (.+?)(?: · (?:heard ([0-9a-f]+) · (\d+)% agree|(unchecked)))?$")
+CONTEXT = re.compile(r"^Dispatch: from (.+?)(?: · (?:heard ([0-9a-f]+) · )?(?:(\d+)% agree|(unchecked))(?: · check: (.+))?)?$")
 
 
 def split(text):
     """A prompt as Dispatch builds it -> (its words, meta or None). meta: {"endpoint", "heard" (the id, or None),
-    "agree" (percent, or None), "spoken" (it had a heard tag, checked or not)}."""
+    "agree" (percent, or None), "spoken" (it had a heard tag, checked or not), and "check", what the agent should check before
+    acting (rules.py), when it is marked}."""
     text = str(text or "")
     f = FROM.match(text)
     if not f:
@@ -45,26 +47,31 @@ def split(text):
     h = HEARD.search(rest)
     words = rest[:h.start()] if h else rest
     return words.strip(), {"endpoint": f[1].strip(), "heard": h[1] if h else None,
-                           "agree": int(h[2]) if h and h[2] else None, "spoken": bool(h)}
+                           "agree": int(h[2]) if h and h[2] else None, "spoken": bool(h),
+                           **({"check": h[3]} if h and h[3] else {})}
 
 
 def context(meta):
     """meta -> the line Claude gets, e.g. "Dispatch: from Office · heard 4c26f5 · 94% agree"."""
     parts = [f"from {meta['endpoint']}"]
+    if meta.get("heard"):
+        parts.append(f"heard {meta['heard']}")
     if meta.get("agree") is not None:
-        parts += [f"heard {meta['heard']}", f"{meta['agree']}% agree"]
+        parts.append(f"{meta['agree']}% agree")
     elif meta.get("spoken"):
         parts.append("unchecked")
+    if meta.get("check"):
+        parts.append(f"check: {meta['check']}")
     return "Dispatch: " + " · ".join(parts)
 
 
 def parse(line):
-    """A context line (or the old inline tags' meta) -> {"endpoint", "heard", "agree", "spoken"}; None for any other
-    text."""
+    """A context line -> its meta, as split gives it; None for any other text."""
     m = CONTEXT.match(str(line or "").strip())
     if not m:
         return None
-    return {"endpoint": m[1], "heard": m[2], "agree": int(m[3]) if m[3] else None, "spoken": bool(m[3] or m[4])}
+    return {"endpoint": m[1], "heard": m[2], "agree": int(m[3]) if m[3] else None, "spoken": bool(m[3] or m[4]),
+            **({"check": m[5]} if m[5] else {})}
 
 
 def _norm(text):

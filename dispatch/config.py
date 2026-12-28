@@ -47,6 +47,8 @@ DEFAULTS = {
         # an enrolled voice. speaker_wake: a wake phrase must be in an enrolled voice too. speaker_wake_threshold: the
         # same for a wake phrase judged against wake-word samples (their own scale, higher).
         "speaker_check": True, "speaker_threshold": 0.30, "speaker_wake": False, "speaker_wake_threshold": 0.60,
+        # Drop or mark prompts that look like false wakes on the rooms' microphones (rules.py). Phones are exempt.
+        "false_wake_rules": True,
     },
     # The HUD (the menu bar app's panel at the top right of the screen) while dictating to an agent.
     # height: the tallest it grows, in % of the screen, before the oldest messages go off the top.

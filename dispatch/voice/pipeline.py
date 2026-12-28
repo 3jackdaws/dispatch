@@ -11,7 +11,7 @@ import threading
 import time
 
 from .. import check as compare
-from .. import endpoints
+from .. import endpoints, rules
 from ..log import get
 from . import session_commands
 from .dictation import AutoSubmit, Commands, Dictation, TalkButton, first_question, punctuate, wake_phrase
@@ -32,6 +32,7 @@ WAKE_WINDOW_BLOCKS = math.ceil((WAKE_WINDOW_SEC + WAKE_OVERLAP_SEC) / BLOCK_SEC)
 RELEASE_TAIL_SEC = 0.3  # keep hearing this long after the talk button is let go: the last word trails off
 WAKE_RACE_SEC = 1.5  # the same wake phrase heard on two room mics this close together is one race (WakeRace)
 CHECK_WAIT_SEC = 1.0  # a prompt to Claude waits this long at most for Parakeet's checks of its phrases (59 ms typical)
+HEARD_WAKE = "heard the wake phrase"  # what started listening, for the state event and by_voice
 IN_PROMPT = {"dictated", "woke", "empty", "held"}  # outcomes of phrases that are part of the prompt being dictated
 FOREIGN_PREROLL_BLOCKS = 6  # between phrases, in a voice that isn't enrolled: kept, as the speaker may have started in it
 RESUME_BLOCKS = 5  # an enrolled voice judged again after a cut: its speech began about this long before (half the window)
@@ -191,6 +192,9 @@ class VoiceInput:
     claim = None  # the Claim of the wake phrase being listened for (None: none, or the dial's or talk button's)
     checks = ()  # the Parakeet checks (check.Pending) of the phrases in the prompt being dictated, for its agreement
     gate = None  # whose voice it is (speaker.Gate): speech in a voice not enrolled doesn't keep a prompt open
+    false_wake_rules = False  # the false-wake rules (rules.py) apply here: a room's microphone, with the setting on
+    by_voice = False  # a wake phrase started this listening (not the dial or a talk button): the rules apply to it
+    wakes = ()  # (Canary's text, its check or None) of the finished phrases with a wake phrase, since listening started
     speaker_wake = False  # a wake phrase must be in an enrolled voice too (the speaker_wake setting)
     enrolling = None  # an enrollment under way (see enroll)
 
@@ -242,6 +246,9 @@ class VoiceInput:
         if not self.permit(action)[0]:  # every caller checks first (for_prompt, allowed_dial); this is the last check
             return
         self.action, self.claim = action, claim
+        self.by_voice, self.wakes = how == HEARD_WAKE, []
+        if not self.dictation.phrases:
+            self.checks = []  # those of a prompt given up on (it timed out) say nothing about this one
         if self.target.aim(action):
             self.dictation.forget()
         self.listening = True
@@ -364,7 +371,7 @@ class VoiceInput:
             if self.race_lost():
                 return None
             if not self.listening:  # (said again while listening, it's just left out)
-                self.wake("heard the wake phrase", action, self.claim)
+                self.wake(HEARD_WAKE, action, self.claim)
             return rest
         if self.has_wake:
             return None  # a partial that lost the wake phrase; wait for a better one
@@ -576,7 +583,7 @@ class VoiceInput:
         pending = info.pop("pending", None) or (self.check(info) if outcome in IN_PROMPT else None)
         if outcome == "scratched" and self.checks:
             self.checks.pop()  # the phrase dropped from the prompt
-        if outcome in ("sent", "cancelled", "command"):
+        if outcome in ("sent", "cancelled", "command", "rejected"):
             self.checks = []
         clip = info.pop("clip", None)  # the phrase's audio, for Parakeet: not kept in the record
         if self.keep is None:
@@ -598,9 +605,11 @@ class VoiceInput:
         in the prompt's checks: a wake phrase starts a new prompt. -> the check.Pending, or None (no clip, no
         Parakeet, or Parakeet is behind: the phrase is recorded with the check skipped)."""
         clip = info.pop("clip", None)
-        if clip is None or self.checker is None:
+        pending = compare.Pending(info.get("text")) if clip is not None and self.checker is not None else None
+        if info.get("wake"):
+            self.wakes = [*self.wakes, (info.get("text") or "", pending)]
+        if pending is None:
             return None
-        pending = compare.Pending(info.get("text"))
         if not self.checker.submit(clip, info.get("text"), pending.set):
             pending.set({"skipped": "busy"})
         if info.get("wake") and len(self.dictation.phrases) <= 1:
@@ -608,9 +617,10 @@ class VoiceInput:
         self.checks = [*self.checks, pending]
         return pending
 
-    def submit(self, info=None, how=""):
-        """Send what's dictated. info: the finished phrase that asked for it (the submit word), kept with what was sent;
-        how: what else asked, e.g. the auto-submit."""
+    def submit(self, info=None, how="", by_hand=False):
+        """Send what's dictated, unless it looks like a false wake (verdict). info: the finished phrase that asked for it
+        (the submit word), kept with what was sent; how: what else asked, e.g. the auto-submit; by_hand: the dial did, so
+        somebody meant it."""
         if not self.race_settled():  # a wake in a race: nothing is sent from an endpoint that lost it (WakeRace)
             return
         if self.in_speech:  # e.g. the dial's submit while still talking: keep what was said
@@ -621,12 +631,21 @@ class VoiceInput:
         if self.session_command(self.dictation.phrases, info):
             return
         text = self.dictation.committed()
-        if text and self.target.ready():
-            self.chime("submit")  # before typing or sending: the tone is the user's cue, and the send can take a moment
         info = dict(info) if info else None
         if info is not None:
             info["pending"] = self.check(info)  # the submit phrase's own words are part of the prompt
-        tail, hid = self.heard_tail() if text else ("", None)
+        guarded = bool(text) and self.false_wake_rules and self.by_voice and not by_hand
+        score, marks = None, []
+        if guarded:  # before the chime, as a dropped prompt makes no sound: the checks are usually in already
+            score, whole = self.agreement()
+            reason, marks = rules.verdict(self.wake_place(), score if whole else None)
+            if reason:
+                return self.reject(info, text, reason, score)
+        if text and self.target.ready():
+            self.chime("submit")  # before typing or sending: the tone is the user's cue, and the send can take a moment
+        if text and not guarded and self.target.prefix():
+            score = self.agreement()[0]
+        tail, hid = self.heard_tail(score, marks) if text else ("", None)
         if not self.dictation.submit(tail):
             self.emit({"event": "error", "message": "not sent: bring the app you dictated into to the front"})
             self.record("dropped", info, reason="the app in front isn't the one dictated into", prompt=text)
@@ -641,18 +660,43 @@ class VoiceInput:
         # The submit chime already says it's done, so a sent phrase adds no sleep chime.
         self.sleep("sent", chime=not text)
 
-    def heard_tail(self):
-        """The end of a prompt to Claude, and its id: Parakeet's agreement with what Canary heard over the prompt's
-        phrases, and the id `dispatch heard <id>` shows both texts by (kept on the "sent" record); " [heard unchecked]"
-        when no phrase was checked in time, ("", None) when it doesn't go to Claude. Agent.send takes it off the prompt
-        for the hook context (prompt_meta)."""
+    def agreement(self):
+        """(Parakeet's agreement with what Canary heard over the prompt's phrases, or None when none was checked in time;
+        whether all of them were)."""
+        if not self.checks:
+            return None, False
+        score = compare.prompt_agreement(self.checks, CHECK_WAIT_SEC)
+        return score, all("text" in (p.wait(0) or {}) for p in self.checks)
+
+    def wake_place(self):
+        """Where the finished texts have the wake phrase (rules.wake_place), by either model."""
+        texts = [t for text, pending in self.wakes for t in (text, ((pending and pending.wait(0)) or {}).get("text")) if t]
+        return rules.wake_place(texts, self.commands.wake_spans)
+
+    def reject(self, info, text, reason, score):
+        """Drop a prompt that looks like a false wake, without a sound: nothing is sent, what was typed into an app is taken
+        back out, and listening stops. The log and the transcript record (outcome "rejected") say why."""
+        hid = secrets.token_hex(3)
+        log.info("on %s: dropped (heard %s): %s: %r", self.name, hid, reason, text[:300])
+        self.dictation.clear()
+        self.dictation.forget()  # (typed text stays where it is when its app isn't in front)
+        info = {**(info or {"text": "", "wake": "", "action": self.action, "seconds": None}), "heard": hid}
+        self.record("rejected", info, reason=reason, prompt=text)
+        self.show()
+        self.sleep("false wake", chime=False)
+
+    def heard_tail(self, score, marks=()):
+        """The end of a prompt to Claude, and its id: Parakeet's agreement (score, see agreement), the id `dispatch heard
+        <id>` shows both texts by (kept on the "sent" record), and marks, what the agent should check before acting (rules.py);
+        " [heard unchecked]" when no phrase was checked in time and nothing is marked, ("", None) when it doesn't go to
+        Claude. Agent.send takes it off the prompt for the hook context (prompt_meta)."""
         if not self.target.prefix():
             return "", None
-        score = compare.prompt_agreement(self.checks, CHECK_WAIT_SEC) if self.checks else None
-        if score is None:
+        if score is None and not marks:
             return " [heard unchecked]", None
         hid = secrets.token_hex(3)
-        return f" [heard {hid}: {round(score * 100)}% agree]", hid
+        said = "unchecked" if score is None else f"{round(score * 100)}% agree"
+        return f" [heard {hid}: {said}{', check: ' + ', '.join(marks) if marks else ''}]", hid
 
     def race_settled(self):
         """Whether this endpoint's wake still stands once its race is over (WakeRace). Waits out an open window."""
@@ -971,7 +1015,7 @@ class VoiceInput:
                 self.chime("wake" if on else "sleep")  # the wake button: say what it did
             self.wake_on = on
         elif kind == "submit":
-            self.submit()
+            self.submit(by_hand=True)
         elif kind == "cancel":
             self.cancel()
         elif kind == "settings":
@@ -1002,6 +1046,7 @@ class VoiceInput:
         if "wake" in v:
             self.wake_on = bool(v["wake"])
         self.speaker_wake = bool(v.get("speaker_wake", False))
+        self.false_wake_rules = bool(v.get("false_wake_rules", False))  # (on by default: voice_for)
         if self.gate is not None:
             self.gate.enabled = bool(v.get("speaker_check", True))
             self.gate.threshold = float(v.get("speaker_threshold", THRESHOLD))

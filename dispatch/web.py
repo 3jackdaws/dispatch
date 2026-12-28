@@ -124,7 +124,7 @@ def check_voice(voice):
         if mode not in ("agent", "assist"):
             errors.append("home control is the Claude agent or Home Assistant Assist")
         out["home_mode"] = mode
-    for key in ("speaker_check", "speaker_wake"):
+    for key in ("speaker_check", "speaker_wake", "false_wake_rules"):
         if key in voice:
             out[key] = bool(voice[key])
     for key, top, what in (("speaker_threshold", 0.9, "voice match"), ("speaker_wake_threshold", 0.95, "wake word match")):

@@ -71,6 +71,7 @@ const captions = chat.withFrom([
   { role: 'assistant', text: 'Ten.' },
   { role: 'user', text: 'and the date' }, { role: 'context', text: 'Dispatch: from Kitchen · unchecked' },
   { role: 'user', text: '[from Office] lights off [heard 3fa9c2: 64% agree]' },
+  { role: 'user', text: 'is slow' }, { role: 'context', text: 'Dispatch: from Kitchen · heard 4c26f5 · 94% agree · check: wake word mid-sentence' },
   { role: 'user', text: '[from Phone] typed on the phone' },
   { role: 'user', text: 'typed at the Mac' }, { role: 'context', text: 'some other hook' }
 ]).map(m => [m.role, m.text, chat.fromCaption(m.from)])
@@ -236,6 +237,7 @@ class AgentListTest(unittest.TestCase):
             ["assistant", "Ten.", ""],
             ["user", "and the date", "Kitchen · unchecked"],
             ["user", "lights off", "Office · 64% agree"],  # an older prompt: its tags off the bubble
+            ["user", "is slow", "Kitchen · 94% agree · check: wake word mid-sentence"],
             ["user", "typed on the phone", "Phone"],  # typed on an endpoint's page: no agreement
             ["user", "typed at the Mac", ""],  # typed at the keyboard: no caption
         ])

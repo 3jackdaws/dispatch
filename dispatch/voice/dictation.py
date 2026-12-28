@@ -84,6 +84,10 @@ class Commands:
             return None
         return action, m[0].strip(" ,.!?"), text[m.end():]
 
+    def wake_spans(self, text):
+        """(start, end) of every wake phrase in text, in order."""
+        return sorted(m.span() for regex, _ in self.wakes for m in regex.finditer(text))
+
     def near_wake(self, text):
         """The words in text that look like a wake word, whether or not they woke: for the log, to see
         what the speech model heard when a wake was missed or a false one came."""

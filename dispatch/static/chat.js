@@ -14,14 +14,15 @@
   // transcript has after the prompt and agent.messages passes on as a "context" message:
   // "Dispatch: from Office · heard 4c26f5 · 94% agree" ("· unchecked": spoken, but Parakeet didn't check it in time).
   // Older prompts had it typed in: "[from Office] what time is it [heard 4c26f5: 94% agree]".
-  const CONTEXT = /^Dispatch: from (.+?)(?: · (?:heard [0-9a-f]+ · (\d+)% agree|(unchecked)))?$/
+  const CONTEXT = /^Dispatch: from (.+?)(?: · (?:heard [0-9a-f]+ · )?(?:(\d+)% agree|(unchecked))(?: · check: (.+))?)?$/
   const FROM = /^\s*\[from ([^\]]+)\]\s*/
-  const HEARD = /\s*\[heard (?:[0-9a-f]+: (\d+)% agree|unchecked)\]\s*$/
+  const HEARD = /\s*\[heard (?:[0-9a-f]+: (?:(\d+)% agree|unchecked)(?:, check: ([^\]]+))?|unchecked)\]\s*$/
 
-  // A context line -> {endpoint, agree (percent or null), spoken}, or null
+  // A prompt to look at before acting ends with why: "· check: wake word mid-sentence" (rules.py).
+  // A context line -> {endpoint, agree (percent or null), spoken, check (if marked)}, or null
   function promptFrom (line) {
     const m = CONTEXT.exec(String(line || '').trim())
-    return m && { endpoint: m[1], agree: m[2] ? Number(m[2]) : null, spoken: !!(m[2] || m[3]) }
+    return m && { endpoint: m[1], agree: m[2] ? Number(m[2]) : null, spoken: !!(m[2] || m[3]), ...(m[4] ? { check: m[4] } : {}) }
   }
 
   // A prompt's text -> {text: its words, from: promptFrom's or null}, the old inline tags taken off
@@ -32,7 +33,7 @@
     const rest = text.slice(f[0].length), h = HEARD.exec(rest)
     return {
       text: h ? rest.slice(0, h.index) : rest,
-      from: { endpoint: f[1].trim(), agree: h && h[1] ? Number(h[1]) : null, spoken: !!h }
+      from: { endpoint: f[1].trim(), agree: h && h[1] ? Number(h[1]) : null, spoken: !!h, ...(h && h[2] ? { check: h[2] } : {}) }
     }
   }
 
@@ -58,7 +59,7 @@
   // endpoint's page); "" when Dispatch didn't send it (typed at the keyboard)
   function fromCaption (from) {
     if (!from || !from.endpoint) return ''
-    return [from.endpoint, from.agree != null ? `${from.agree}% agree` : from.spoken ? 'unchecked' : null]
+    return [from.endpoint, from.agree != null ? `${from.agree}% agree` : from.spoken ? 'unchecked' : null, from.check && `check: ${from.check}`]
       .filter(Boolean).join(' · ')
   }
 

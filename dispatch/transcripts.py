@@ -17,7 +17,7 @@ DIR = os.environ.get("DISPATCH_TRANSCRIPTS") or os.path.expanduser("~/.config/di
 RETAIN_DAYS = 30
 DAY = 86400
 GROUP_GAP_SEC = 60.0  # a session's phrases are this close together at most (listening ends after 20 s idle)
-ENDS = {"sent", "cancelled", "dropped", "refused", "clear", "new", "command", "ignored", "answered"}  # outcomes that end a session
+ENDS = {"sent", "cancelled", "dropped", "refused", "clear", "new", "command", "ignored", "answered", "rejected"}  # outcomes that end a session
 WEAK = 0.5  # a part of a group that agrees with Parakeet less than this, on its own, is counted as weak
 
 

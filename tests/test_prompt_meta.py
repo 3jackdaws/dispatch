@@ -35,7 +35,11 @@ class Tags(unittest.TestCase):
     def test_the_context_line_and_back(self):
         for text, line in [("[from Office] a [heard 4c26f5: 94% agree]", "Dispatch: from Office · heard 4c26f5 · 94% agree"),
                            ("[from Office] a [heard unchecked]", "Dispatch: from Office · unchecked"),
-                           ("[from Phone] a", "Dispatch: from Phone")]:
+                           ("[from Phone] a", "Dispatch: from Phone"),
+                           ("[from Kitchen] a [heard 4c26f5: 94% agree, check: wake word mid-sentence]",
+                            "Dispatch: from Kitchen · heard 4c26f5 · 94% agree · check: wake word mid-sentence"),
+                           ("[from Kitchen] a [heard 4c26f5: unchecked, check: wake word missing]",
+                            "Dispatch: from Kitchen · heard 4c26f5 · unchecked · check: wake word missing")]:
             meta = prompt_meta.split(text)[1]
             self.assertEqual(prompt_meta.context(meta), line)
             self.assertEqual(prompt_meta.parse(line), meta)

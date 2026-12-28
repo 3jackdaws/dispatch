@@ -151,7 +151,7 @@ look as they did; the phone has [its own glass](#phone-app-notes-viewer).
   sub-agents and workers (below). A text box under the conversation types to it as if said on the Mac's first
   endpoint (Office). Under each prompt Dispatch sent, a
   small caption says where from and how far Parakeet agreed, such as `Office · 96% agree` (`unchecked`: not checked in
-  time; nothing: typed at the keyboard). Tapping a sub-agent or a worker
+  time; nothing: typed at the keyboard; `check: ...`: marked as a possible false wake). Tapping a sub-agent or a worker
   shows its transcript in its place, live while it runs, with a back button; the box is off then for a sub-agent, and
   sends a follow-up to a worker ("To the worker:").
 - **Transcripts**: what each endpoint heard and what became of it. A second model (Parakeet) checks each phrase, and
@@ -258,6 +258,25 @@ dispatch heard ignore 3fa9c2 false wake   # the agent dropped it: marked in the 
   weak:     "Computer unlock the front door." / "thanks for watching" (12% agree)
   sent:     Unlock the front door.
 ```
+
+**False wakes.** A prompt that a wake phrase started on a room's microphone (a `local` endpoint) is looked at before it is
+sent (`dispatch/rules.py`):
+
+- **Marked for a check** when the wake phrase doesn't start a sentence in either model's finished text ("my computer is
+  slow", or it isn't there at all). A few words before it are fine ("okay, computer"). The prompt is sent, and its context
+  ends with why, for the agent to run `dispatch heard <id>` before acting on it:
+  `Dispatch: from Kitchen · heard 3fa9c2 · 94% agree · check: wake word mid-sentence` (or `wake word missing`; an
+  unchecked one says `heard 3fa9c2 · unchecked · check: ...`). In a window opened for Claude Code it is typed, as
+  `[heard 3fa9c2: 94% agree, check: wake word mid-sentence]`. Typing into apps, home control and quick questions
+  have nobody to check, so nothing is marked there.
+- **Dropped** when the two models agree less than 20%, or less than 70% with no wake phrase in the finished text. A drop is
+  silent: no chime, nothing sent, and what was typed into an app is taken back out. The service log says why, and the
+  record's outcome is `rejected`, with the reason.
+
+Phones are exempt, and so is anything started or sent with the dial or a talk button. A prompt with a phrase Parakeet
+didn't check in time is never dropped for its score. The submit chime waits for the agreement: usually it's in already
+(auto-submit waits 2 s or more after the last word); after the submit word it comes about 60 ms later. The setting
+`voice.false_wake_rules` (`true`) turns all of it off.
 
 Parakeet only writes what it hears, so when the two disagree, it's Canary's text to doubt: a false wake, or words
 invented from noise. A prompt an agent decides wasn't really said is dropped quietly, with no reply and nothing spoken;
@@ -545,7 +564,7 @@ only while the service is stopped.
             "submit_word": "submit", "auto_submit": "smart", "home_mode": "agent",
             "on_wake": "speak --stop", "terminal": null,
             "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,
-            "speaker_wake_threshold": 0.60},
+            "speaker_wake_threshold": 0.60, "false_wake_rules": true},
   "hud": {"enabled": true, "height": 50},
   "notes": {"folder": "~/notes", "site": "https://notes.example.com", "token_file": ""},
   "home": {"url": "http://homeassistant.local:8123"}
@@ -570,6 +589,7 @@ only while the service is stopped.
   token, and the phone has to be set up again. The environment variable `NOTES_VIEWER_TOKEN_FILE` goes before the setting,
   only for the process that has it.
 - `speaker_check`, `speaker_threshold`, `speaker_wake`, `speaker_wake_threshold`: see [Voices](#voices-speaker-recognition).
+- `false_wake_rules`: drop or mark prompts that look like false wakes, see [What was heard](#what-was-heard).
 
 ## Troubleshooting
 
