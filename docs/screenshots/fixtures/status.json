@@ -431,6 +431,78 @@
    "height": 50
   },
   "input": "USB PnP Audio Device",
-  "output": "System default"
+  "output": "System default",
+  "hold_key": {
+   "enabled": false,
+   "keys": [
+    "AltRight"
+   ],
+   "endpoint": "",
+   "action": ""
+  }
+ },
+ "hold_key": {
+  "enabled": false,
+  "keys": [
+   "AltRight"
+  ],
+  "label": "Right Option",
+  "endpoint": "",
+  "action": "",
+  "alone": true,
+  "recording": false,
+  "app": {
+   "state": "off",
+   "message": ""
+  },
+  "places": [
+   {
+    "id": "office",
+    "name": "Office",
+    "default": "agent:~/notes",
+    "actions": [
+     {
+      "action": "type",
+      "phrases": [
+       "“Input”"
+      ]
+     },
+     {
+      "action": "agent:~/notes",
+      "phrases": [
+       "“Computer”"
+      ]
+     },
+     {
+      "action": "home",
+      "phrases": []
+     }
+    ]
+   },
+   {
+    "id": "kitchen",
+    "name": "Kitchen",
+    "default": "agent:~/notes",
+    "actions": [
+     {
+      "action": "agent:~/notes",
+      "phrases": [
+       "“Computer”"
+      ]
+     },
+     {
+      "action": "home",
+      "phrases": [
+       "“hey claude”"
+      ]
+     },
+     {
+      "action": "type",
+      "phrases": []
+     }
+    ]
+   }
+  ],
+  "problem": null
  }
 }

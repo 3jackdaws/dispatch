@@ -14,7 +14,7 @@ from unittest import mock
 import numpy as np
 from fastapi.testclient import TestClient
 
-from dispatch import audio, devices, endpoints, home
+from dispatch import audio, devices, endpoints, hold_key, home
 from dispatch.voice.targets import Targets
 from dispatch.config import SPEAKERPHONE, Config
 from dispatch.echo import Spoken
@@ -290,6 +290,7 @@ def api_service():
     svc.pipe_threads, svc.pipe_failures, svc.pipes_lock = {}, {}, threading.Condition()
     svc.voice_state, svc.pending, svc.started = {"state": "loading"}, [], 0.0
     svc.asked = None
+    svc.hold_key = hold_key.HoldKey(svc)
     svc.browsers, svc.web_sinks = {}, {}
     svc.transcripts, svc.agents, svc.subagents, svc.subagent_events = {}, {}, {}, {}
     svc.no_voice = True

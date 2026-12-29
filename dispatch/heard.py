@@ -37,6 +37,13 @@ def voices(found):
     return ", ".join(out)
 
 
+def haiku(found):
+    """Claude Haiku's check of a prompt (judge.py): "first sentence false (0.41 s), whole prompt more (0.38 s)"."""
+    def one(a):
+        return f"{a.get('verdict') or a.get('error') or 'no answer'} ({a.get('s')} s{', too late' if a.get('late') else ''})"
+    return f"first sentence {one(found['sentence'])}, whole prompt {one(found['full'])}"
+
+
 def describe(h):
     """One prompt as lines of text: a heading, both texts, the sentences that agree least, and what was sent."""
     when = time.strftime("%a %H:%M:%S", time.localtime(h["ts"]))
@@ -57,6 +64,9 @@ def describe(h):
         lines.append(f"  {'not sent:' if h.get('dropped') else 'sent:    '} {h['prompt']}")
     if h.get("dropped"):
         lines.append(f"  dropped:  {h['dropped']}")
+    if h.get("haiku"):
+        would = " -> would have dropped it" if h["haiku"].get("would_drop") and not h.get("dropped") else ""
+        lines.append(f"  Haiku:    {haiku(h['haiku'])}{would}")
     if h.get("ignored"):
         lines.append(f"  ignored by the agent{': ' + h['ignored']['reason'] if h['ignored'].get('reason') else ''}")
     return "\n".join(lines)

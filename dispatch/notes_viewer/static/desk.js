@@ -39,6 +39,9 @@
         <div class="drow"><button id="addWake" class="small" title="Another phrase that starts dictation somewhere">+ Wake phrase</button></div>
       </div>
 
+      <h2 class="section">Hold to talk</h2>
+      <div id="holdKey" class="dwell dim"></div>
+
       <h2 class="section">Sending</h2>
       <div class="dwell dim">
         <div class="drow"><label for="vSubmit">Submit word</label>
@@ -240,6 +243,8 @@
         return `<option value="${esc(n)}"${n === chosen ? " selected" : ""}>${esc(label)}</option>`;
       }).join("");
     }
+
+    const holdKey = window.holdKey.build($("holdKey"), { api, el, flash, refresh: () => refresh() }); // hold-key.js
 
     // -- voice input settings: each change is saved and applied at once
 
@@ -721,6 +726,7 @@
       $("dot").className = "dot " + dot;
       $("summary").textContent = summary;
       renderVoice();
+      holdKey.render(s.hold_key);
       $("tReady").textContent = s.tts.ready ? "ready" : (s.tts.load_error ? "failed: " + s.tts.load_error : "loading");
       $("tReady").className = "pill " + (s.tts.ready ? "ok" : s.tts.load_error ? "bad" : "");
       $("tSpeaking").textContent = s.tts.speaking ? "yes" : "no";
@@ -950,13 +956,18 @@
           <span class="pill ${tone}">${esc(label)}</span>${trVoice(r.speaker)}${trIgnored(r)}${trCheckBadge(r.check, r.text)}${secs ? `<span>${secs}</span>` : ""}</div>
         ${trSaid(r.text, r.check)}
         ${r.prompt && TR_PROMPT[r.outcome] ? `<div class="sent">${TR_PROMPT[r.outcome]}: ${esc(r.prompt)}</div>` : ""}
-        ${r.reason ? `<div class="why">${esc(r.reason)}</div>` : ""}
+        ${r.reason ? `<div class="why">${esc(r.reason)}</div>` : ""}${trHaiku(r)}
       </li>`;
     }
     // A prompt its agent dropped as not really said (`dispatch heard ignore`, transcripts.History.ignore)
     function trIgnored(r) {
       if (!r.ignored) return "";
       return `<span class="pill bad" title="${esc(r.ignored.reason || "")}">agent ignored it</span>`;
+    }
+    // Claude Haiku's check of a prompt the false-wake rules flagged (judge.py), as a line
+    function trHaiku(r) {
+      const j = haikuWords(r);
+      return j ? `<div class="why">${esc(j.said)}${j.would ? ` <span class="pill warn">would have dropped it</span>` : ""}</div>` : "";
     }
     // The voices a group's phrases matched, once each with their lowest similarity, and how many phrases in another voice were left out
     function trGroupVoices(g) {
@@ -990,7 +1001,7 @@
           <span class="pill">${esc(g.endpoint_name)}</span><span class="pill">${g.targets.map(a => esc(trTarget(a))).join(", ")}</span>${heard}<span class="pill ${tone}">${esc(label)}</span>${trGroupVoices(g)}${g.parts.map(trIgnored).join("")}${checks}</div>
         ${trGroupSaid(g)}
         ${ended ? `<div class="sent">${TR_PROMPT[ended.outcome]}: ${esc(ended.prompt)}</div>` : ""}
-        ${why ? `<div class="why">${esc(why)}</div>` : ""}
+        ${why ? `<div class="why">${esc(why)}</div>` : ""}${g.parts.map(trHaiku).join("")}
       </li>`;
     }
     function trRender() {
@@ -1130,7 +1141,7 @@
         if (section === "transcripts") loadTranscripts(false);
         if (section === "status") loadStatus();
       },
-      hide() { stopEpLevel(); clearTimeout(voicesTimer); },
+      hide() { holdKey.stop(); stopEpLevel(); clearTimeout(voicesTimer); },
     };
   }
 
@@ -1172,11 +1183,21 @@
     return { title, style: worst < 1 ? ` style="--q:${(TR_FLOOR + (1 - TR_FLOOR) * worst).toFixed(2)}"` : "" };
   }
 
+  // A record's Haiku check (judge.py): both verdicts with their seconds, and whether they would have dropped a prompt that
+  // was sent. null for a record without one.
+  function haikuWords(r) {
+    const j = r.haiku;
+    if (!j) return null;
+    const one = a => `${a.verdict || a.error || "no answer"} (${a.s} s${a.late ? ", too late" : ""})`;
+    return { said: `Haiku: first sentence ${one(j.sentence)}, whole prompt ${one(j.full)}`, would: !!j.would_drop && r.outcome !== "rejected" };
+  }
+
   window.deskView = {
     SECTIONS,
     serviceOf,
     statusHeadline,
     trSignal,
+    haikuWords,
     // Shows section (one of SECTIONS) in app
     mount(section, app) {
       if (!root) page = build();

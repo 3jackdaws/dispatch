@@ -10,7 +10,7 @@ from pathlib import Path
 STATIC = Path(__file__).resolve().parent.parent / "dispatch/notes_viewer/static"
 # (first, then): the second one uses the first as it loads, or its rules go over the first's
 ORDER = [("app.css", "mac-window.css"), ("app.css", "glass.css"), ("glass.js", "screen-log.js"), ("glass.js", "moves.js"),
-         ("moves.js", "viewer.js"), *((name, "app.js") for name in ("agent.js", "desk.js", "glass.js", "dismiss.js", "memory.js", "viewer.js"))]
+         ("moves.js", "viewer.js"), *((name, "app.js") for name in ("agent.js", "desk.js", "glass.js", "dismiss.js", "hold-key.js", "memory.js", "viewer.js"))]
 
 
 class PageFiles(unittest.TestCase):

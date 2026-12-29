@@ -25,7 +25,7 @@ from .audio import AudioEngine
 from .browser import Browser, WebSink
 from .config import Config
 from .log import get
-from . import house, places, quick, schedule, transcripts
+from . import heard, hold_key, house, judge, places, quick, schedule, transcripts
 from .home import ask
 from .tts import TTS, Job
 from .voice.pipeline import WakeRace
@@ -98,10 +98,12 @@ class Service:
         self.voice_state = {"state": "loading", "reason": "starting"}  # what the pages show: one state for all endpoints
         self.agent_targets = AgentRegistry()  # the agent sessions, shared by every endpoint
         self.quick = quick.Asker()  # quick questions (ask wake phrases), shared by every endpoint
+        self.haiku = judge.Judge()  # Claude Haiku's check of the prompts that look like false wakes, shared by the rooms
         self.race = WakeRace()  # the room endpoints' wakes of one phrase, at about the same time: the loudest keeps it
         self.history = transcripts.History()  # what each endpoint heard, and what became of it (the Transcripts tab)
         self.audio = AudioEngine(self.config, self._emit_audio, input_file=os.environ.get("DISPATCH_INPUT_FILE"))
         self.tts = TTS(self.config, self.audio, mute=os.environ.get("KOKORO_MUTE") == "1")
+        self.hold_key = hold_key.HoldKey(self)  # hold to talk from the keyboard
         self.browsers = {}  # web endpoint id -> browser.Browser: its phone page's session, talk button and listening
         self.asked = None  # (endpoint id, time.monotonic()) of the last prompt sent to an agent: its replies go there
         self.web_sinks = {}  # web endpoint id -> browser.WebSink: its speech and chimes, to the page
@@ -403,6 +405,7 @@ class Service:
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
                                    permit=permit, keep=keep, race=None if endpoints.is_web(ep) else self.race)
         pipe.spoken = self.tts.spoken.since  # Dispatch's own voice, on any speaker: this microphone may hear it
+        pipe.haiku, pipe.note_check = self.haiku, self.note_check
         pipe.muted = bool(self.config.get()["muted"])
         if endpoints.is_web(ep):
             # continuous listening is the page's switch (browser.py): off at first, and as it was after an error
@@ -753,6 +756,14 @@ class Service:
         self._emit_voice({"event": "history", "endpoint": eid, "check": None})
         return True
 
+    def note_check(self, hid, found):
+        """Put Haiku's check of a prompt (judge.Trial's result) on the record with this heard id, and have the Transcripts
+        tab reload."""
+        eid = self.history.mark(hid, "haiku", found)
+        log.info("Haiku check of prompt %s: %s%s", hid, heard.haiku(found), ": would drop it" if found["would_drop"] else "")
+        if eid is not None:
+            self._emit_voice({"event": "history", "endpoint": eid, "check": None})
+
     def quick_handoff(self, eid, kind, text):
         """A quick question the quick agent handed back (quick.py): kind "home" goes to the house (ask_home), "agent" to
         the endpoint's agent (its first agent wake phrase, tagged [from <name>], its spoken reply coming back here), if
@@ -1040,6 +1051,7 @@ class Service:
             "endpoints": eps,
             "audio": audio,
             "permissions": permissions(),
+            "hold_key": self.hold_key.info(),
             "config": cfg,
         }
 

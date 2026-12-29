@@ -27,7 +27,7 @@ ROUTES = {
         "/v1/audio/restart", "/v1/service/restart", "/v1/config", "/v1/endpoints", "/v1/endpoints/{eid}",
         "/v1/voice/settings", "/v1/voices/enroll", "/v1/voices/test", "/v1/voices/enroll/cancel", "/v1/voice/command",
         "/v1/transcripts/heard/{hid}/ignore", "/v1/schedule", "/v1/audio/chime", "/v1/choose-folder",
-        "/v1/open-settings", "/v1/audio/play", "/v1/audio/stop", "/v1/audio/speech", "/v1/workers/{wid}/dismiss",
+        "/v1/open-settings", "/v1/hold-key", "/v1/hold-key/record", "/v1/audio/play", "/v1/audio/stop", "/v1/audio/speech", "/v1/workers/{wid}/dismiss",
     ],
     "DELETE": [
         "/v1/endpoints/{eid}", "/v1/schedule/{ref}", "/v1/voices/{name}", "/v1/voices/{name}/enrollments/{eid}",

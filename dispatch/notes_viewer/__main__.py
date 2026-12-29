@@ -3,7 +3,7 @@ import argparse
 import logging
 import os
 
-from . import auth, files, server
+from . import auth, files, push, server
 
 log = logging.getLogger("notes_viewer")
 
@@ -23,6 +23,7 @@ def main():
     log.info("serving %s on %s://%s:%d", files.NOTES_ROOT, scheme, args.host, args.port)
     if not files.NOTES_ROOT.is_dir():
         log.error("%s", files.MISSING)
+    push.Watcher(push.shared).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

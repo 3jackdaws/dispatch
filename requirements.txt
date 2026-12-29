@@ -25,6 +25,9 @@ misaki[en]==0.9.4  # Kokoro's English text processing, which mlx-audio leaves ou
 # misaki would download this on first use, with pip, which a uv venv doesn't have
 en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 
+# The notes viewer
+cryptography==51.0.1  # notifications (Web Push): the key pairs, the signature and the encryption. Without it, only they are off
+
 # The menu bar, the HUD and the window
 rumps==0.4.0
 pyobjc-core==13.1

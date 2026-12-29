@@ -40,6 +40,11 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
 - `POST /v1/voice/command` `{cmd}`: `toggle`, `listen`, `sleep`, `press`, `release`, `submit`, `cancel`,
   `wake-toggle`, and `mute` with `on`. While voice input is off, dictation commands return `{ok: false, ignored}`.
   Settings (auto-submit, sounds, the on-wake command) are changed with `POST /v1/voice/settings`.
+- `GET /v1/hold-key` (also `hold_key` in `/status`): hold to talk from the keyboard: `enabled`, `keys` and their `label`, `endpoint`, `action`, `alone`
+  (modifiers only), `places` (the endpoints it can listen on, each with its `actions` and `default`), `problem`, `recording`, and `app`
+  (`{state, message}`: what the menu bar's process says; `ready`, `off`, `permission` or `taken`).
+  `POST /v1/hold-key` `{enabled?, keys?, endpoint?, action?}` changes it, 400 with `error` for what can't be.
+  `POST /v1/hold-key/record` `{on}`: the page is recording keys, so for 15 s a press starts nothing.
 - `GET /v1/agents` (each agent's directory, screen name and messages), `GET /v1/subagents` (the Agent tool's runs in
   each agent's session), `GET /v1/workers?directory=` (the `dispatch work` workers reporting to that agent, newest
   first: `id`, `title`, `label`, `status`, `doing` (its latest tool call or text), `started`, `ended`, `error`, ...),
@@ -63,7 +68,8 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
   `id` (the one in the prompt's `heard <id>` hook context, or its older `[heard <id>: N% agree]`), `ts`, `endpoint`, `endpoint_name`, `outcome`, `typed`,
   `prompt` (what was sent, or would have been), `dropped` (why Dispatch dropped it, or None), `canary`, `parakeet` (None when nothing was checked), `agreement`, `checked` and `parts`
   (phrases checked, of how many), `silent` (phrases Parakeet heard nothing in), `weak` (sentences under 50%, each
-  `{canary, parakeet, agreement}`), `ignored` (`{ts, reason}` or None) and `voices` (each phrase's speaker match,
+  `{canary, parakeet, agreement}`), `ignored` (`{ts, reason}` or None), `haiku` (Claude Haiku's check of a flagged prompt, or None: `{place, sentence, full, after, would_drop}`, where
+  `sentence` and `full` are `{verdict, s, late?, error?}`, `verdict` is `real`, `false`, `more` or None, and `after` is the seconds from sending) and `voices` (each phrase's speaker match,
   `{voice, score, enrolled, cut?}`, for the phrases judged). With `id`, that prompt on any endpoint;
   404 when there's none. `dispatch heard` prints it.
 - `POST /v1/transcripts/heard/<id>/ignore` `{reason?}`: the agent dropped that prompt as not really said; its record
@@ -92,6 +98,8 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
 
 - `GET /v1/web/<id>/events`, `POST /v1/web/<id>/audio?session=`, `POST /v1/web/<id>/control`: a phone's page
   (`browser.py`). The notes viewer relays them; they are not for other clients.
-- `POST /v1/choose-folder`, `POST /v1/open-settings` `{what: microphone|accessibility}`: for the web UI.
+- `POST /v1/hold-key/press` `{step: down|still|up|cancel, at?, reason?}` (409 when it starts nothing) and `POST /v1/hold-key/app`
+  `{state, message}`: from the menu bar's process.
+- `POST /v1/choose-folder`, `POST /v1/open-settings` `{what: microphone|accessibility|input}`: for the web UI.
 - `GET /`, `GET /ui`, `GET /hud`, `GET /static/<file>`.
 - `POST /v1/debug/event` exists only when `DISPATCH_DEBUG=1`.

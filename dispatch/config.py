@@ -10,7 +10,7 @@ import shlex
 import shutil
 import threading
 
-from . import endpoints
+from . import endpoints, hold_key
 from .log import get as get_log
 
 log = get_log("config")
@@ -49,6 +49,8 @@ DEFAULTS = {
         "speaker_check": True, "speaker_threshold": 0.30, "speaker_wake": False, "speaker_wake_threshold": 0.60,
         # Drop or mark prompts that look like false wakes on the rooms' microphones (rules.py). Phones are exempt.
         "false_wake_rules": True,
+        # Claude Haiku's check of the prompts those rules mark (judge.py): "off", "log" (only recorded) or "drop".
+        "haiku_check": "log",
     },
     # The HUD (the menu bar app's panel at the top right of the screen) while dictating to an agent.
     # height: the tallest it grows, in % of the screen, before the oldest messages go off the top.
@@ -56,6 +58,7 @@ DEFAULTS = {
     # The notes viewer. folder: the notes; empty: NOTES_FOLDER. site: its public https address, which the phone opens (places.py); empty: no phone setup.
     # token_file: where its token is kept; empty: notes-viewer.token in the checkout.
     "notes": {"folder": "", "site": "", "token_file": ""},
+    "hold_key": hold_key.DEFAULT,  # hold to talk from the keyboard (hold_key.py)
     "home": {"url": ""},  # Home Assistant's address; empty: places.HOME_URL
 }
 

@@ -1,5 +1,6 @@
 #!/bin/sh
 # dispatch timer 10m tea | dispatch schedule add|list|cancel | dispatch work "task" ... | dispatch heard <id> | dispatch voices enroll <name>
+# | dispatch notify "text" (a notification on the phone, dispatch/notify.py, through the notes viewer on :8890)
 # | dispatch hook prompt (Claude Code's UserPromptSubmit hook, dispatch/prompt_meta.py): Dispatch's
 # commands from a shell (dispatch/schedule.py, dispatch/work.py for workers, and dispatch/heard.py for what a spoken
 # prompt's two transcriptions were, dispatch/voices.py for the enrolled voices; they talk to the service on :8881). Stdlib only, so the system Python runs it. `make cli` links it into ~/.local/bin.
@@ -19,5 +20,9 @@ fi
 if [ "$1" = heard ]; then
   shift
   exec /usr/bin/python3 -I "$here/../dispatch/heard.py" "$@"
+fi
+if [ "$1" = notify ]; then
+  shift
+  exec /usr/bin/python3 -I "$here/../dispatch/notify.py" "$@"
 fi
 exec /usr/bin/python3 -I "$here/../dispatch/schedule.py" "$@"

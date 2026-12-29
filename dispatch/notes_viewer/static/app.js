@@ -165,7 +165,8 @@
   async function askConv(dir) {
     const at = memory.ask();
     const { etag, data } = memory.conv(dir || '');
-    const res = await api(`/api/agent${dir ? `?dir=${enc(dir)}` : ''}`, { headers: etag ? { 'If-None-Match': etag } : {}, cache: 'no-store' });
+    const res = await api(`/api/agent${dir ? `?dir=${enc(dir)}` : ''}`, {
+      headers: { ...(etag ? { 'If-None-Match': etag } : {}), ...(!dir && parseHash().section === 'agent' ? window.pushes.header() : {}) }, cache: 'no-store' });
     if (res.status === 304 || (data && fromCache(res))) return;
     memory.putConv(dir || '', await res.text(), res.headers.get('ETag'), at);
   }
@@ -1635,7 +1636,7 @@
       if (document.hidden && !force) return;
       let w;
       try {
-        w = await (await api(`/api/voice/workers/${enc(wid)}${dirQuery()}`, { cache: 'no-store' })).json();
+        w = await (await api(`/api/voice/workers/${enc(wid)}${dirQuery()}`, { cache: 'no-store', headers: window.pushes.header() })).json();
       } catch (e) {
         if (id === renderId && !last) throw e;
         return;
@@ -2009,7 +2010,7 @@
   matchMedia('(min-width: 640px)').addEventListener('change', () => { if (sumAsk) sumAsk(); }); // the phone was opened
   document.addEventListener('visibilitychange', () => { if (!document.hidden && sumAsk) sumAsk(); });
 
-  function voiceView(data, busy, note, act, change, live, sum) {
+  function voiceView(data, busy, note, act, change, live, sum, notify) {
     const on = data.service.answering;
     const service = [on && live ? live.el : null, serviceCard(data, busy, act), note ? h('p', { class: 'note small' }, note) : null];
     const endpoints = [
@@ -2020,8 +2021,8 @@
       data.endpoints.length
         ? h('div', { class: 'list eps' }, data.endpoints.map((ep) => endpointRow(ep, on, change)))
         : h('p', { class: 'muted' }, 'No endpoints.')];
-    return glass.on ? h('div', { class: 'column halves' }, sum.el, h('div', { class: 'controls' }, service, lookCard(), endpoints))
-      : h('div', { class: 'column' }, service, endpoints);
+    return glass.on ? h('div', { class: 'column halves' }, sum.el, h('div', { class: 'controls' }, service, notify, lookCard(), endpoints))
+      : h('div', { class: 'column' }, service, notify, endpoints);
   }
 
   async function sendScreen(button) {
@@ -2054,9 +2055,10 @@
     // what is heard has no place on a touch screen's page: it looks like the message box, which isn't here
     const live = glass.on ? null : liveWell();
     const sum = glass.on ? summaryCard(id) : null;
+    const notify = onMac ? null : window.pushes.card(); // Dispatch's own window has none: the Mac speaks
 
     let drawn = false;
-    const put = () => app.replaceChildren(voiceView(last, busy, note, act, change, live, sum));
+    const put = () => app.replaceChildren(voiceView(last, busy, note, act, change, live, sum, notify));
     const draw = () => {
       if (!last) return null;
       if (live) live.names(last.endpoints);
@@ -2297,5 +2299,9 @@
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => { /* needs https or localhost; the app works without it */ });
+    navigator.serviceWorker.addEventListener('message', (ev) => { // a notification was tapped (sw.js)
+      const page = ev.data && ev.data.open;
+      if (typeof page === 'string' && page.startsWith('#/')) location.hash = page;
+    });
   }
 })();

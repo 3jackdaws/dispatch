@@ -47,6 +47,10 @@ Routes:
                          agent on the iPhone endpoint; answers with the agent's reply as text (shortcut.py), or with
                          ?wait=0 as soon as it's sent. The token comes in the header Authorization: Bearer <token>,
                          and only there
+  /api/voice/push            notifications (push.py): the public key a browser needs to turn them on, and the kinds of event
+  POST /api/voice/push/<on|state|events|off|test>   the asking device's own, named by its push address: turned on, read, its
+                         switches, turned off, and a test sent to it
+  POST /api/voice/push/send  {text, title?, open?}: a message to every device (dispatch notify); from the Mac itself only
   /download/dispatch-assistant.apk   the Android assistant app (android/), built by `make android`, to sideload
   /download/dispatch.shortcut        the iPhone Shortcut (iphone/), built by `make shortcut`; it holds the token
   /healthz               liveness, no content
@@ -77,11 +81,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import agent_view, auth, desk, files, passes, screen_log, shortcut, summary, voice_control
+from . import agent_view, auth, desk, files, passes, push, screen_log, shortcut, summary, voice_control
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOG_PATH = os.path.expanduser("~/Library/Logs/dispatch-notes.log")
 CONTROL_HEADER = "X-Notes-Viewer"  # a control POST must send this, with the value 1
+DEVICE_HEADER = "X-Push-Device"  # a page's id as a device with notifications, on what it asks for while it is on screen
 CONTROL_BODY_LIMIT = 4096  # bytes of JSON in a control request
 PROMPT_BODY_LIMIT = 16 * 1024  # bytes of JSON in a typed prompt (voice_control.PROMPT_MAX characters, escaped)
 WEB_AUDIO_LIMIT = 16 * 1024  # bytes of a phone's audio in one POST (browser.py's MAX_POST, 0.5 s)
@@ -281,7 +286,10 @@ def make_handler(token: str):
                     status, result = voice_control.agents(self._local())
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
                 if path == "/api/agent":
-                    return self._agent(head, extra, self._picked_dir(query))
+                    directory = self._picked_dir(query)
+                    if directory is None:
+                        push.shared.seen(self.headers.get(DEVICE_HEADER), "agent")
+                    return self._agent(head, extra, directory)
                 if path == "/api/voice/status":
                     return self._json(200, voice_control.status(), head, extra)
                 if path == "/api/voice/summary":
@@ -295,11 +303,17 @@ def make_handler(token: str):
                 if path == "/api/voice/prompt":
                     status, result = voice_control.prompt_info()
                     return self._json(status, result, head, extra)
+                if path == "/api/voice/push":
+                    status, result = push.shared.info()
+                    return self._json(status, result, head, {**extra, "Cache-Control": "no-store"})
                 if path == "/api/voice/workers":
                     status, result = voice_control.workers(self._picked_dir(query))
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
                 if path.startswith("/api/voice/workers/"):
-                    status, result = voice_control.worker(path[len("/api/voice/workers/"):], self._picked_dir(query))
+                    wid = path[len("/api/voice/workers/"):]
+                    status, result = voice_control.worker(wid, self._picked_dir(query))
+                    if status == 200:
+                        push.shared.seen(self.headers.get(DEVICE_HEADER), wid)
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
             except (files.Forbidden, PermissionError) as e:
                 return self._json(403, {"error": str(e)}, head=head)
@@ -722,6 +736,14 @@ def make_handler(token: str):
                     return self._json(429, {"error": "too many"}, headers=cookies)
                 screens.write(entries)
                 return self._json(200, {"ok": True}, headers=cookies)
+            if rest == "push/send":
+                if not self._local():
+                    return self._json(403, {"error": LOCAL_ONLY}, headers=cookies)
+                status, result = push.shared.send(body)
+                return self._json(status, result, headers=cookies)
+            if rest.startswith("push/"):
+                status, result = push.shared.control(rest[len("push/"):], body, self.headers.get("User-Agent"))
+                return self._json(status, result, headers=cookies)
             if rest.startswith("service/"):
                 action = rest[len("service/"):]
                 if action not in voice_control.ACTIONS:

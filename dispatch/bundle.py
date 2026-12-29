@@ -21,9 +21,10 @@ from urllib.parse import quote
 import objc
 import rumps
 from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSApplicationActivationPolicyRegular,
-                    NSBackingStoreBuffered, NSMakeRect, NSWindow, NSWindowStyleMaskClosable,
-                    NSWindowStyleMaskMiniaturizable, NSWindowStyleMaskResizable, NSWindowStyleMaskTitled)
-from Foundation import NSObject, NSURL, NSURLRequest
+                    NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSBackingStoreBuffered,
+                    NSMakeRect, NSWindow, NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable,
+                    NSWindowStyleMaskResizable, NSWindowStyleMaskTitled)
+from Foundation import NSNotificationCenter, NSObject, NSURL, NSURLRequest
 from PyObjCTools import AppHelper
 from WebKit import WKWebView, WKWebViewConfiguration
 
@@ -100,8 +101,9 @@ class _WebView(WKWebView):
 
 class _WindowDelegate(NSObject, protocols=[objc.protocolNamed("NSWindowDelegate")]):
     """Closing the window takes Dispatch back out of the Dock (LSUIElement: a menu bar app otherwise). In
-    full screen the glass is off."""
+    full screen the glass is off. changed() is called when the window opens or goes away, for the HUD."""
     glass = None
+    changed = None
 
     def windowWillEnterFullScreen_(self, note):
         self.glass.set_full(True)
@@ -114,6 +116,16 @@ class _WindowDelegate(NSObject, protocols=[objc.protocolNamed("NSWindowDelegate"
 
     def windowWillClose_(self, note):
         NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+        AppHelper.callAfter(self.changed)  # it still counts as open here
+
+    def windowDidMiniaturize_(self, note):
+        self.changed()
+
+    def windowDidDeminiaturize_(self, note):
+        self.changed()
+
+    def appHidden_(self, note):  # hidden (Cmd-H) or shown again
+        self.changed()
 
 
 class AppWindow:
@@ -121,11 +133,17 @@ class AppWindow:
 
     def __init__(self, log):
         self.log = log
+        self.changed = lambda: None  # called when is_open() may have changed (the menu's, set in ui_main)
         self.win = None
         self.web = None
         self.nav = None
         self.delegate = None
         self.glass = None
+
+    def is_open(self):
+        """Open and not minimized, nor hidden with the app (Cmd-H). Behind other windows, on another Space or on another
+        display it is still open."""
+        return self.win is not None and bool(self.win.isVisible()) and not self.win.isMiniaturized()
 
     def show(self):
         if self.win is None:
@@ -136,7 +154,10 @@ class AppWindow:
             win.setTitle_("Dispatch")
             win.setReleasedWhenClosed_(False)
             self.delegate = _WindowDelegate.alloc().init()
+            self.delegate.changed = lambda: self.changed()
             win.setDelegate_(self.delegate)
+            for name in (NSApplicationDidHideNotification, NSApplicationDidUnhideNotification):
+                NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(self.delegate, "appHidden:", name, None)
             config = WKWebViewConfiguration.alloc().init()
             web = _WebView.alloc().initWithFrame_configuration_(rect, config)
             url = notes_url()
@@ -152,6 +173,7 @@ class AppWindow:
         NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyRegular)
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         self.win.makeKeyAndOrderFront_(None)
+        self.changed()
 
 
 _window = None  # the AppWindow, made in ui_main()
@@ -167,6 +189,9 @@ class AppMenu(Menu):
 
     def open_ui(self, _):
         _window.show()
+
+    def window_open(self):
+        return _window.is_open()
 
     def quit_menu(self, _):
         # Both jobs are unloaded, or launchd would start them again (KeepAlive). The UI's own job goes last: that stops
@@ -225,7 +250,9 @@ def ui_main():
     _window = AppWindow(log)
     # The running UI's window, on a second launch. Python runs the handler between the run loop's timer ticks.
     signal.signal(signal.SIGUSR1, lambda *_: AppHelper.callAfter(_window.show))
-    AppMenu().run()  # the AppKit run loop: the menu bar item and the window, until Quit
+    menu = AppMenu()
+    _window.changed = menu.window_changed
+    menu.run()  # the AppKit run loop: the menu bar item and the window, until Quit
 
 
 def main():

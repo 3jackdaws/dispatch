@@ -4,7 +4,7 @@
 // a newer copy it has in memory. Never /api/voice/ or /api/desk/.
 // An answer is read to its end before it is handed on or kept, never passed through as it comes: Safari ends a worker that
 // a new version replaces, and a picture it was still passing through stayed broken. One that came short is asked for again.
-const CACHE = 'notes-viewer-v54';
+const CACHE = 'notes-viewer-v57';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -19,9 +19,11 @@ const SHELL = [
   '/static/glass.js',
   '/static/screen-log.js',
   '/static/dismiss.js',
+  '/static/hold-key.js',
   '/static/memory.js',
   '/static/moves.js',
   '/static/viewer.js',
+  '/static/push.js',
   '/static/app.js',
   '/static/mac-window.js',
   '/static/phone.js',
@@ -70,6 +72,52 @@ self.addEventListener('fetch', (event) => {
     // shell files are keyed by path alone, so the app's ?token= start page still finds them
     event.respondWith(networkFirst(event, url.pathname).catch(() => Response.error()));
   }
+});
+
+// ---- notifications (push.py sends them, push.js turns them on)
+
+// Every push has to show something: Safari takes the subscription away for one that doesn't. The message is written as
+// Safari's Declarative Web Push has it. Where Safari hands over a notification it has made of it already, it is left to show
+// that one and to open its page; anywhere else it is shown here.
+self.addEventListener('push', (event) => {
+  if (event.notification) return;
+  let said = null;
+  try { said = event.data.json().notification; } catch (_) { /* not one of ours */ }
+  if (!said || !said.title) said = { title: 'Dispatch', body: 'Open the app to see what is new.' };
+  event.waitUntil(self.registration.showNotification(said.title, {
+    body: said.body || '', tag: said.tag || '', lang: said.lang || 'en', icon: '/static/icons/icon-192.png', data: { navigate: said.navigate },
+  }));
+});
+
+// A tap opens its page: in the app if it is open, else in a new window. Only ever a page of this app (#/...)
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  let page = '';
+  try { page = new URL(event.notification.data.navigate).hash; } catch (_) { /* the app as it opens */ }
+  if (!page.startsWith('#/')) page = '';
+  event.waitUntil((async () => {
+    const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter((c) => c.frameType !== 'nested');
+    const app = open.find((c) => c.focused) || open.find((c) => c.visibilityState === 'visible') || open[0];
+    if (app) {
+      try {
+        const front = await app.focus();
+        if (page) (front || app).postMessage({ open: page });
+        return;
+      } catch (_) { /* it is gone, or may not come forward */ }
+    }
+    await self.clients.openWindow(`/${page}`);
+  })());
+});
+
+// The browser changed this device's subscription by itself: the server gets the new one in place of the old
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil((async () => {
+    const old = event.oldSubscription;
+    const sub = event.newSubscription || (old && await self.registration.pushManager.subscribe(old.options));
+    if (!sub) return; // the app makes a new one when it is opened (push.js)
+    await fetch('/api/voice/push/on', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Notes-Viewer': '1' },
+      body: JSON.stringify({ subscription: sub.toJSON(), ...(old ? { old: old.endpoint } : {}) }) });
+  })());
 });
 
 const LARGEST = 30 * 1024 * 1024; // bytes held here at once: a larger file goes through as it comes, and isn't kept

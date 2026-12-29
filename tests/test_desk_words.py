@@ -1,4 +1,4 @@
-"""A transcript word's confidence and volume on the Mac's Transcripts tab (desk.js trSignal), run in node: its opacity
+"""A transcript word's confidence and volume, and the Haiku check's line, on the Mac's Transcripts tab (desk.js trSignal), run in node: its opacity
 from the worse of the two, floored so it stays readable, and both as percentages for its tooltip. Skipped when node
 isn't installed.
 
@@ -48,6 +48,27 @@ class WordSignal(unittest.TestCase):
 
     def test_a_word_without_signals_is_plain(self):
         self.assertEqual(self.out[6:], [None, None])
+
+
+HAIKU = r"""
+global.window = {}
+require(process.argv[1])
+const words = window.deskView.haikuWords
+const haiku = { sentence: { verdict: "false", s: 0.41 }, full: { verdict: "false", s: 0.38 }, would_drop: true }
+console.log(JSON.stringify([words({ outcome: "sent", haiku }), words({ outcome: "rejected", haiku }), words({ outcome: "sent" }),
+  words({ outcome: "sent", haiku: { sentence: { verdict: "false", s: 1.4, late: true }, full: { verdict: null, s: 0, error: "gone" } } })]))
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class HaikuWords(unittest.TestCase):
+    def test_both_verdicts_with_their_times_and_whether_it_would_have_dropped_the_prompt(self):
+        out = subprocess.run([NODE, "-e", HAIKU, DESK], capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        both = "Haiku: first sentence false (0.41 s), whole prompt false (0.38 s)"
+        self.assertEqual(json.loads(out.stdout), [
+            {"said": both, "would": True}, {"said": both, "would": False}, None,
+            {"said": "Haiku: first sentence false (1.4 s, too late), whole prompt gone (0 s)", "would": False}])
 
 
 if __name__ == "__main__":

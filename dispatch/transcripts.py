@@ -80,7 +80,7 @@ def heard(g):
     the prompt's heard id, pipeline.heard_tail; "" for a prompt without one), when, where, the
     outcome, what was sent (or would have been), dropped: why Dispatch dropped it (DROPPED), else None, what Canary-Qwen heard (the text that was used) and what Parakeet heard, their agreement,
     the sentences that agree less than WEAK, each with both texts, ignored: the agent's note when it dropped the
-    prompt (History.ignore), else None, and voices: each phrase's speaker match ({voice, score, enrolled, cut}), in
+    prompt (History.ignore), else None, haiku: Claude Haiku's check of a prompt the rules flagged (judge.py), else None, and voices: each phrase's speaker match ({voice, score, enrolled, cut}), in
     order, for the phrases that have one. parakeet and agreement are None when no part was checked (a typed prompt, or
     Parakeet busy or not loaded); checked says how many of the parts were."""
     parts = g["parts"]
@@ -90,7 +90,8 @@ def heard(g):
     sent = [p.get("prompt") for p in parts if p["outcome"] in ("sent", "rejected") and p.get("prompt")]
     tagged = [p for p in parts if p.get("heard")]
     return {"id": tagged[-1]["heard"] if tagged else "",
-            "ignored": next((p["ignored"] for p in reversed(tagged) if p.get("ignored")), None), "ts": g["end"], "endpoint": g["endpoint"], "endpoint_name": g["endpoint_name"],
+            "ignored": next((p["ignored"] for p in reversed(tagged) if p.get("ignored")), None),
+            "haiku": next((p["haiku"] for p in reversed(tagged) if p.get("haiku")), None), "ts": g["end"], "endpoint": g["endpoint"], "endpoint_name": g["endpoint_name"],
             "outcome": parts[-1]["outcome"], "dropped": parts[-1].get("reason") if parts[-1]["outcome"] in DROPPED else None, "typed": any(p.get("typed") for p in parts),
             "prompt": sent[-1] if sent else "", "canary": g["text"],
             "parakeet": " ".join(p["check"]["text"] for p in checked) if checked else None,
@@ -196,7 +197,10 @@ class History:
         """Mark the prompt with this id (its "sent" record) as dropped by the agent it went to: it judged the prompt
         wasn't really said (a false wake, or words Canary invented). -> the record's endpoint id, or None if no record
         has that id. The file is rewritten in place, as prune does."""
-        mark = {"ts": round(self.clock(), 2), "reason": str(reason or "")}
+        return self.mark(hid, "ignored", {"ts": round(self.clock(), 2), "reason": str(reason or "")})
+
+    def mark(self, hid, key, value):
+        """Add key: value to the record with this heard id. -> its endpoint id, or None if no record has that id."""
         with self.lock:
             names = sorted(n for n in os.listdir(self.path) if n.endswith(".jsonl")) if os.path.isdir(self.path) else []
             for name in names:
@@ -215,7 +219,7 @@ class History:
                         continue
                     if not isinstance(row, dict) or row.get("heard") != hid:
                         continue
-                    lines[i] = json.dumps({**row, "ignored": mark}, ensure_ascii=False) + "\n"
+                    lines[i] = json.dumps({**row, key: value}, ensure_ascii=False) + "\n"
                     tmp = full + ".tmp"
                     with open(tmp, "w", encoding="utf-8") as f:
                         f.writelines(lines)

@@ -29,6 +29,21 @@
   there (`KINDS`: back, tab, list ...), never a name or an address. Anything else refuses the whole request, so no note name, path, typed
   text or token can be in it. It is written to `~/Library/Logs/dispatch-screen.jsonl` (rotated, 3 MB in all) and no route
   reads it back.
+- **Notifications** (`push.py`, `webpush.py`): `GET /api/voice/push` has the server's public key and the kinds of event. `POST
+  /api/voice/push/on|state|events|off|test` are controls like the others (token and `X-Notes-Viewer: 1`), and each acts only on
+  the device whose push address is in the body; no route lists the devices or their addresses. At most 20 devices.
+  - **Where the server posts to** comes from the browser, so it is checked when it is given and again at each send: https, port 443,
+    no user name, and a host of Apple's, Google's, Mozilla's or Microsoft's push service (`webpush.SERVICES`). The name is looked
+    up once, every address it has must be a public one, and the connection goes to the address that was checked, with TLS for
+    that name. Redirects aren't followed and proxies aren't used. So it can't be made to post to this Mac or the home network.
+  - **Files**: `~/.config/dispatch/push/` (mode 700; `NOTES_VIEWER_PUSH` moves it) has the private key, `vapid.pem`, and
+    `devices.json` (each 600). A key that can't be read is an error, never replaced. The log has a device's id and its push
+    service, never its address, its keys or the words.
+  - **What the push service sees**: the words are encrypted for that one browser (RFC 8291). Apple or Google sees when one is
+    sent, its size, and the site's https address, which is the contact in the signed token (no name or email address).
+  - **`POST /api/voice/push/send`** (`dispatch notify`) is answered to the Mac itself only, so the token alone can't send words to
+    the phones. A tap opens a page of the app only (`#/...`): `sw.js` drops the rest of an address.
+  - A device the push service says is gone (404, 410) is removed. A lost phone: delete `devices.json` and `make notes-restart`.
 - **The schedule**: `GET /api/voice/schedule` lists the active entries with only what the page shows (no finished
   entries or their results). `POST /api/voice/schedule/cancel` with `{"id": ...}` cancels one entry; it is a control
   like the others (token and `X-Notes-Viewer: 1`), takes only an id (hex, so no label, `all` or path), and is logged.

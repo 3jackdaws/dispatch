@@ -9,6 +9,7 @@ failed poll doesn't hide the HUD.
 
 It also shows the HUD while dictating to an agent: the service's /hud page in a click-through panel at the top right
 of the screen with the mouse. The page follows the service's events and tells the panel when to show and how tall it is.
+In the app it stays away while Dispatch's window is open and not minimized (Menu.window_open).
 """
 import json
 import logging
@@ -30,6 +31,8 @@ from AppKit import (NSBackingStoreBuffered, NSBezelStyleRounded, NSButton, NSCol
 from Foundation import NSURL, NSObject, NSURLRequest
 from PyObjCTools import AppHelper
 from WebKit import WKInactiveSchedulingPolicyNone, WKUserContentController, WKWebView, WKWebViewConfiguration
+
+from dispatch.hold_key_mac import HoldMenu
 
 BASE = os.environ.get("DISPATCH_URL", "http://127.0.0.1:8881")
 log = logging.getLogger("dispatch.hud")  # in the app bundle this goes to the service's log
@@ -81,9 +84,12 @@ class HudDone(NSObject):
 
 class Hud:
     """The HUD panel: never focused, over everything (also full-screen apps), on every space, clicks go through it
-    except on its Done button."""
+    except on its Done button. It is kept off the screen while covered() is true (Dispatch's window is open), and
+    otherwise carries on as if it were up: the page keeps it current, and its linger time runs."""
 
-    def __init__(self):
+    def __init__(self, covered=lambda: False):
+        self.covered = covered
+        self.wanted = None  # (height, done) while the page wants the HUD up, whether or not it is covered
         self.loaded, self.tried = False, 0.0
         self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, HUD_WIDTH, 100), NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
@@ -97,6 +103,8 @@ class Hud:
         self.panel.setBackgroundColor_(NSColor.clearColor())
         self.panel.setHasShadow_(True)
         self.panel.setHidesOnDeactivate_(False)
+        # Hiding the app (Cmd-H) leaves the panel. Showing one that can hide would unhide the app, and its window with it.
+        self.panel.setCanHide_(False)
         effect = NSVisualEffectView.alloc().initWithFrame_(NSMakeRect(0, 0, HUD_WIDTH, 100))
         effect.setMaterial_(NSVisualEffectMaterialHUDWindow)
         effect.setState_(NSVisualEffectStateActive)
@@ -141,8 +149,12 @@ class Hud:
         self.panel.setIgnoresMouseEvents_(not over)
 
     def hide(self):
-        self.tracker.stop()
+        self.wanted = None
         self.cancel_linger()
+        self.take_down()
+
+    def take_down(self):
+        self.tracker.stop()
         self.panel.setIgnoresMouseEvents_(True)
         self.panel.orderOut_(None)
 
@@ -183,19 +195,34 @@ class Hud:
 
     def lost(self):
         """The service is down: hide, and load the page again once it's back (it may have changed)."""
-        if self.loaded or self.panel.isVisible():
+        if self.loaded or self.wanted:
             log.info("HUD: service unreachable, hiding")
         self.loaded = False
         self.hide()
 
     def message(self, show, height, linger=None, done=None):
-        if not self.loaded or show != self.panel.isVisible():
+        if not self.loaded or show != (self.wanted is not None):
             log.info("HUD: page says show=%s height=%d", show, height)
         self.loaded = True
         if not show:
             self.hide()
             return
         self.linger(linger)
+        self.wanted = (height, done)
+        self.update()
+
+    def update(self):
+        """Put the panel up or take it down: after a message from the page, and when Dispatch's window opens, closes, is
+        minimized or restored, or the app is hidden or shown."""
+        if self.wanted is None:
+            return
+        if not self.covered():
+            self.put_up(*self.wanted)
+        elif self.panel.isVisible():
+            log.info("HUD: Dispatch's window is open, hiding")
+            self.take_down()
+
+    def put_up(self, height, done):
         if self.panel.isVisible():  # grows downwards from where it is
             frame = self.panel.frame()
             top = frame.origin.y + frame.size.height
@@ -236,6 +263,7 @@ class Menu(rumps.App):
         self.stop_item = rumps.MenuItem("Stop speaking", callback=self.stop_speaking)
         self.mute_item = rumps.MenuItem("Mute mic", callback=self.toggle_mute)
         self.voice_item = rumps.MenuItem("Voice input", callback=self.toggle_voice)
+        self.hold_key = HoldMenu(self)  # hold to talk from the keyboard
         self.in_menu = rumps.MenuItem("Input device")
         self.out_menu = rumps.MenuItem("Output device")
         self.start_item = rumps.MenuItem("Start service", callback=self.start_service)
@@ -244,7 +272,7 @@ class Menu(rumps.App):
         self.log_item = rumps.MenuItem("Open log", callback=self.open_log)
         self.menu = [
             self.state_item, self.in_item, self.out_item, None,
-            self.voice_item, self.stop_item, self.mute_item, self.in_menu, self.out_menu, None,
+            self.voice_item, self.hold_key.item, self.stop_item, self.mute_item, self.in_menu, self.out_menu, None,
             self.start_item, self.restart_item, self.web_item, self.log_item, None,
             rumps.MenuItem("Quit Dispatch", callback=self.quit_menu),
         ]
@@ -257,9 +285,17 @@ class Menu(rumps.App):
 
     def start_hud(self, timer):
         timer.stop()
-        self.hud = Hud()
+        self.hud = Hud(self.window_open)
         log.info("HUD: panel made")
         self.poll(None)
+
+    def window_open(self):
+        """Whether Dispatch's window is open, which keeps the HUD away. Run on its own there is no window (see bundle.py)."""
+        return False
+
+    def window_changed(self):
+        if self.hud:
+            self.hud.update()
 
     # -- service
 
@@ -310,6 +346,7 @@ class Menu(rumps.App):
 
     def render(self):
         s = self.s
+        self.hold_key.update(s)
         if s is None:
             self.title = GLYPH["down"]
             self.state_item.title = "Voice service is not running"

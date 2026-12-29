@@ -31,7 +31,7 @@ class Restart(unittest.TestCase):
     def setUp(self):
         self.svc = svc = api_service()
         svc.agent_targets, svc.race, svc.history = AgentRegistry(), None, SimpleNamespace(add=lambda *a: None)
-        svc.quick = svc.enrollment = None
+        svc.quick = svc.haiku = svc.enrollment = None
         svc.no_voice = False
         svc.audio.chime = lambda *a: None  # no sound and no command: this Mac's own Dispatch may be running
         svc.config.update({"voice": {"on_wake": ""}})

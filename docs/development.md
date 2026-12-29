@@ -9,7 +9,8 @@ viewer runs from `.venv` directly; `make notes-restart` picks up changes.
 phrase targets, shared devices (with fake streams), Home Assistant (against a local fake server), the settings and
 commands, the house agent (its hook, its command line, the fallback to Assist, and the reply spoken on the asking
 endpoint, with Claude mocked), the notes viewer, the sub-agent reader, wake-phrase matching, and the speaker check (`test_speaker.py`, with a fake
-embedder that tells the speaker's blocks from a TV's). No models load and no
+embedder that tells the speaker's blocks from a TV's), and hold to talk from the keyboard (`test_hold_key.py`, with made-up key events: no key is
+watched or pressed). No models load and no
 audio device opens.
 
 By hand, from `.venv/bin/python`:

@@ -32,6 +32,7 @@ Then, in System Settings > Privacy & Security, allow **Dispatch** for:
 - **Microphone**
 - **Accessibility** (typing dictation)
 - **Automation** for System Events and Terminal
+- **Input Monitoring**, only if [hold to talk](#hold-to-talk-from-the-keyboard) asks for it
 
 **Set your paths.** Open Dispatch's window from the menu bar and go to the Status tab, Folders and addresses. Leave a field
 empty for its default.
@@ -123,12 +124,44 @@ works, and the agent's [workers](#worker-agents-long-tasks-in-the-background) th
 prompt. It shows "working…" until Claude's turn ends in the session's transcript, including prompts Claude Code queued
 while it was busy. Its Done button hides it. It takes no other clicks, so a transcript opens only on the Agent page.
 
+The HUD stays away while Dispatch's window is open, also when the window is behind others, on another Space or on another
+display. It shows when the window is minimized, closed or hidden (Cmd-H), in the middle of a prompt too, and goes again
+when the window is back. In the window, what you are saying shows on the Voice page, and on the Agent page when it is said
+to the agent picked there; other pages don't show it.
+
+### Hold to talk from the keyboard
+
+Hold a key in any app and talk, with no wake phrase; let go and it is sent. It is off until you turn it on: Voice input page,
+Hold to talk, or the menu bar item's **Hold ... to talk**.
+
+- **The keys**: **Right Option** at first. By itself it does nothing in macOS or in apps, no shortcut of macOS uses it alone, and
+  it is under the right thumb. **Change** records others: press them together and let go. One or more modifiers alone will do
+  (left and right are told apart; Fn has a button), or a function key, or a combination with Control, or with Command and Option.
+  What types something, an app's Command shortcut, or one that macOS uses itself is refused.
+- **Where it goes**: the first endpoint (Office), as if you had said its first agent wake phrase ("Computer"). Both can be
+  changed to what the endpoint's permissions allow. Muted, or with voice input off, it plays the stop chime and doesn't listen.
+- **It is the phone's talk button on a room's microphone**: the same chimes, 0.3 s more after you let go, no false-wake rules, no
+  voice check while held, and pauses don't send it. It starts after 0.3 s, since a tap does nothing, but what you say from the
+  press on is in the prompt.
+- **Shortcuts and special characters** work as before: with modifiers alone, pressing any other key (or a click in the first
+  second) means it isn't for Dispatch, and what was said is dropped. It is also how to cancel. The Transcripts tab has it.
+- **What the app in front gets**: modifiers alone still reach it, and do nothing there by themselves. A combination doesn't.
+- **It ends by itself**, with nothing sent, when the Mac sleeps or is locked, or after 3 minutes (a stuck key). A release that
+  went unseen is noticed on the keyboard itself, and counts as letting go.
+- **Password fields**: while an app has secure keyboard entry on (a password field, or a terminal's setting), modifiers alone
+  are paused. A combination isn't.
+- **Permission**: modifiers alone need macOS's Input Monitoring. Accessibility, which Dispatch has for typing, normally
+  covers it, so nothing should be asked; if it is missing the page says so, with a button. A combination needs none. Dispatch never reads
+  which other keys you press, only that one was, and keeps or logs none of it.
+- **Fn** depends on the keyboard: many not made by Apple never send it, and macOS has its own use for it (System Settings,
+  Keyboard, Press 🌐 key to: Do Nothing).
+
 ### Menu bar
 
 🎙 listening · 🔊 speaking · 💤 idle · ⏳ loading · 🔇 voice input off or mic muted · ⚠️ a device is missing ·
 ⭕ the service is not running.
 
-The menu switches the first endpoint's devices, mutes the mic, stops speech, opens the app's window and quits. Quit stays quit until the next
+The menu switches the first endpoint's devices, turns hold to talk on and off, mutes the mic, stops speech, opens the app's window and quits. Quit stays quit until the next
 login.
 
 ### The app on the Mac
@@ -286,6 +319,24 @@ Phones are exempt, and so is anything started or sent with the dial or a talk bu
 didn't check in time is never dropped for its score. The submit chime waits for the agreement: usually it's in already
 (auto-submit waits 2 s or more after the last word); after the submit word it comes about 60 ms later. The setting
 `voice.false_wake_rules` (`true`) turns all of it off.
+
+**The Haiku check** (`dispatch/judge.py`): a second look at the prompts those rules flag, the ones whose wake phrase is in the middle of
+a sentence or missing. Claude Haiku reads the transcript (text only, never audio) and says whether it was said to Dispatch: once at the first sentence
+after the wake phrase, and again on the whole prompt with Parakeet's text beside Canary's. Only "false" both times counts
+against a prompt. "More" (too little to tell), an error, or an answer later than 1 s doesn't. A prompt that starts with the wake phrase is
+never judged, nor one from a phone, or started or sent by hand. The setting `voice.haiku_check`:
+
+- `log` (the default): the verdicts, how long they took and whether they would have dropped the prompt go on its record, and
+  nothing else happens: no prompt waits for them, changes or is dropped. `dispatch heard` and the Transcripts tab show
+  them beside what the agent did with the prompt.
+- `drop`: a prompt that is "false" both times is dropped, as the rules drop one. A flagged prompt waits up to 1 s for it.
+- `off`: Haiku isn't asked, and no `claude` is started for it.
+
+```text
+  Haiku:    first sentence false (0.41 s), whole prompt false (0.38 s) -> would have dropped it
+```
+
+To change it: `curl -X POST localhost:8881/v1/voice/settings -H 'Content-Type: application/json' -d '{"voice": {"haiku_check": "drop"}}'`.
 
 Parakeet only writes what it hears, so when the two disagree, it's Canary's text to doubt: a false wake, or words
 invented from noise. A prompt an agent decides wasn't really said is dropped quietly, with no reply and nothing spoken;
@@ -489,6 +540,7 @@ Dispatch.
   notes site, Home Assistant and the speech models, and the service's memory (a warning over 20 GB) and CPU (as in Activity
   Monitor: 100% is one core) and how busy the Mac's GPU is. It is read every 5 s, only while it is on screen; the checks
   every 30 s.
+- **Notifications**: see [below](#notifications-on-the-phone).
 - The **microphone button** says what it needs: a tap to allow the microphone, how to allow it when it is blocked, or that the
   speech models are still loading (only when the service says so).
 
@@ -506,6 +558,39 @@ Open the URL once on the phone; a cookie keeps you signed in. To add it to the h
 `launchd/local.dispatch-notes.plist`, or put it behind a proxy).
 
 Also: `make notes-status`, `notes-restart`, `notes-logs`, `notes-uninstall`.
+
+### Notifications on the phone
+
+The **Voice** page has a card, **Notifications on this device**. **Turn on notifications** asks the phone for permission; then
+the card has a switch for each kind, **Send a test** and **Turn off**. It says what to do when something is in the way.
+
+- **iPhone**: iOS 16.4 or later, and only in the app added to the Home Screen (Safari: Share, Add to Home Screen, then open it
+  from its icon). After a **Don't Allow**, iOS doesn't ask again: Settings, Notifications, Dispatch, Allow Notifications.
+  **Android**: in Chrome or the installed app.
+- It needs the `notes` `site` setting (the https address, see [Config](#config)).
+
+| Kind | When |
+| --- | --- |
+| A worker finishes or fails | a `dispatch work` worker that reports to the notes agent is done (each follow-up too), or failed. A cancelled one is not told |
+| The agent needs an answer from you | the notes agent, or one of those workers, waits for an answer on its screen (a permission, a question) |
+| A reply to a prompt from your phone | the notes agent finished its reply to a prompt from a phone endpoint (typed, said, or from the iPhone Shortcut). Never for the rooms, the keyboard or a worker's report |
+| Messages sent with `dispatch notify` | see below |
+
+Each comes once. A phone that has the Agent page on screen isn't told what it is showing, unless it is put away just then. A
+reply that waits for a background task is held for a minute, sent as it is, and sent again when more is said after the task. A
+notification has a title and a line or two of the reply (the lock screen shows them, unless iOS's Show Previews says otherwise);
+a tap opens its page. Kept for 6 hours for a phone that is off.
+
+From a shell, a script or an agent on the Mac:
+
+```sh
+dispatch notify "The backup is done"
+dispatch notify "The report is ready" -t Backup -o reports/today.md   # a tap opens that note (or agent, voice, schedule, files)
+```
+
+It exits with 1, and says why, when no device got it. All of this is in the notes viewer (`notes_viewer/push.py`), so
+`make notes-restart` is enough after a change, and it needs the `cryptography` package (`requirements.txt`). The devices and the
+server's key are in `~/.config/dispatch/push/`: without its key (`vapid.pem`) every device has to turn notifications on again.
 
 **Screen log**: the app installed on a phone's home screen records its screen at each transition (launch, opened, closed,
 turned, to the background and back, and the layout repairs of `static/glass.js`): sizes, insets and the layout's marks, a few
@@ -573,8 +658,9 @@ only while the service is stopped.
             "submit_word": "submit", "auto_submit": "smart", "home_mode": "agent",
             "on_wake": "speak --stop", "terminal": null,
             "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,
-            "speaker_wake_threshold": 0.60, "false_wake_rules": true},
+            "speaker_wake_threshold": 0.60, "false_wake_rules": true, "haiku_check": "log"},
   "hud": {"enabled": true, "height": 50},
+  "hold_key": {"enabled": false, "keys": ["AltRight"], "endpoint": "", "action": ""},
   "notes": {"folder": "~/notes", "site": "https://notes.example.com", "token_file": ""},
   "home": {"url": "http://homeassistant.local:8123"}
 }
@@ -584,6 +670,9 @@ only while the service is stopped.
   `{"phrase", "action"}` (its own target).
 - `home_mode`: `agent` (the house agent) or `assist` (Home Assistant's Assist).
 - `terminal`: `com.apple.Terminal`, `com.googlecode.iterm2`, or null for the default.
+- `hold_key`: [hold to talk](#hold-to-talk-from-the-keyboard). `keys` are the browser's names for keys (`AltRight`, `ControlLeft`,
+  `Space`, `F13`). `endpoint`: an endpoint's id, or empty for the first. `action`: a wake phrase's action, or empty for the
+  endpoint's first agent wake phrase's.
 - `on_wake`: a command run on each wake phrase. The default is `~/.local/bin/speak --stop`, which stops speech, or nothing when `speak` isn't installed.
 - `home`: `url` is Home Assistant's address, only the address, with nothing after it. Its token is in
   `~/.config/ha/token.txt`. Once set, it also takes the place of the address in the `home-assistant` MCP server of
@@ -599,6 +688,7 @@ only while the service is stopped.
   only for the process that has it.
 - `speaker_check`, `speaker_threshold`, `speaker_wake`, `speaker_wake_threshold`: see [Voices](#voices-speaker-recognition).
 - `false_wake_rules`: drop or mark prompts that look like false wakes, see [What was heard](#what-was-heard).
+- `haiku_check`: `log`, `drop` or `off`: Claude Haiku's check of the prompts those rules flag, see the same section.
 
 ## Troubleshooting
 
@@ -609,13 +699,16 @@ Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (
 - **The mic hears nothing**: allow "Dispatch" under Privacy & Security > Microphone, then `make restart`.
 - **Typed dictation does nothing**: allow Accessibility, and Automation for System Events. The start-up log line says
   `microphone=... accessibility=...`.
+- **Hold to talk does nothing**: the Voice input page says what is in the way (a permission, a password field, a combination that
+  is taken). `dispatch-ui.log` has a `hold to talk` line when the keys can or can't be watched, `dispatch.log` one for a press
+  that was refused.
 - **The app is not running**: check `make status` and the `*.stderr.log` files. `make app` starts it again. If the
   watchdog is installed it restarts a job that is loaded but not answering (see [Watchdog](#watchdog)).
 - **The Mac is short of memory**: the service uses about 10 to 13 GB. `dispatch.log` has a `memory:` line every 10
   minutes, a warning over 20 GB; `make restart` frees it. Activity Monitor and `footprint` count its GPU memory, `ps`
   doesn't.
 - **Bluetooth headset mic keeps dropping**: use System default or the Mac's speakers for output.
-- **The HUD does not show**: the service must be up. Look in `dispatch-ui.log` for `HUD: panel made`.
+- **The HUD does not show**: it stays away while Dispatch's window is open: minimize or close it. The service must be up. Look in `dispatch-ui.log` for `HUD: panel made`.
 
 ## More
 

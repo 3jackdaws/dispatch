@@ -93,7 +93,7 @@
   & .step, & details.step > summary { min-height: 44px; }
   & .search { height: 44px; border-radius: 22px; } & .search input { font-size: 16px; } /* iOS zooms the page into a smaller one */
   & .look details { font-size: 13px; color: var(--ink-2); } & .look summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; } & .look pre { margin: 0; font: 13px/1.6 var(--mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
-  & .look .switch { justify-content: space-between; color: var(--ink); font-size: 15px; } & .look input:checked + .track { background: var(--teal); } & .look p { margin: 0 0 4px; }
+  & .look .switch { justify-content: space-between; color: var(--ink); font-size: 15px; } & .look input:checked + .track { background: var(--teal); } & .look p { margin: 0 0 4px; } & .push .say { margin: 10px 0 0; }
 
   /* the bottom: two rounded slabs that float, in place of two bars and a panel across the whole width */
   & .tabbar { left: var(--side-l); right: var(--side-r); bottom: var(--bot); height: 60px; padding: 4px; border-radius: 30px; align-items: stretch; z-index: 5; }

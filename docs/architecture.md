@@ -26,6 +26,11 @@ prompts name the app rather than `python`:
   from its file, `dispatch/places.py`; the log leaves it out), which shows the Mac's tabs to a request from the Mac itself. A second launch (from Finder, say) shows the
   running window instead (single-instance lock `~/Library/Caches/com.ian.dispatch/ui.lock`, then SIGUSR1). The app
   has no Dock icon (`LSUIElement`).
+- **HUD and window**: the HUD's page says when the HUD should be up (`Hud.message`), and `Hud.update` puts the panel on the
+  screen only while the window isn't open (`AppWindow.is_open`). The window's delegate calls it again when the window
+  opens, closes, is minimized or restored, or the app is hidden or shown. Meanwhile the page and the linger time carry on,
+  so a HUD that comes back is current. The panel can't be hidden with the app (`setCanHide_`): showing one that can would
+  unhide the app, and bring the window back.
 - **Glass** (`dispatch/window_glass.py`): the page fills the window, under a transparent title bar with an empty toolbar,
   which gives the window macOS 26's larger corners and sets the traffic lights in. A native `NSGlassEffectView` (on an
   older macOS, an `NSVisualEffectView` with the sidebar material) sits behind the transparent web view, where the page
@@ -86,6 +91,18 @@ id, and `dispatch heard ignore <id>` marks the record `ignored` when the agent d
 transcript. If Parakeet fails to load, Canary runs alone and the log says so. Its first
 load downloads about 1.2 GB into the Hugging Face cache. Code: `dispatch/check.py` (alignment and agreement),
 `dispatch/voice/parakeet.py` (model and checker).
+
+## The Haiku check
+
+`dispatch/judge.py` has Claude Haiku judge the prompts `rules.wake_place` finds "mid" or "missing", through `claude -p` as quick
+questions are, with no tools at all. `VoiceInput.wake` starts a `Trial` for a wake phrase on a room's microphone: a thread
+of its own with one `claude` process, which takes about a second to start. The pipeline only puts messages in its queue: each finished
+phrase (`record`), and the prompt being sent (`submit`). The process is stopped when the wake phrase turns out to start a sentence,
+when listening ends with nothing sent, after both answers, or after 60 s without a message. At most 4 run at once.
+
+An answer over `LIMIT_SEC` (1 s) is recorded as late and doesn't count; after 5 s its process is killed. `would_drop` needs two
+"false" in time, within 1 s of sending. The prompt's record is kept as ever, and the result is added to it as `haiku`
+when it is in (`Service.note_check`, `History.mark`). Only with `haiku_check: "drop"` does `submit` wait for it (`Trial.wait`).
 
 ## Memory
 
@@ -152,6 +169,26 @@ Agent page (`/v1/agents/commands`); the HUD follows the events.
   when that is already the user's default.
 - Escape before Claude has begun to answer puts the prompt back in Claude Code's message box; `stop` clears it, or the
   next prompt would be joined to it.
+
+## Hold to talk from the keyboard
+
+The menu bar's process watches the keys (`dispatch/hold_key_mac.py`), as it is never held up by the models; the service listens
+(`dispatch/hold_key.py`, `VoiceInput.key_down`). The menu gets the setting with its status poll, once a second, and sends what the keys
+did to `POST /v1/hold-key/press`: `down` once they were held for 0.3 s, with the time of the press, `still` every second, then `up` or
+`cancel`.
+
+- **Modifiers alone**: a listen-only `CGEventTap` on a thread of its own. It can't delay or change a key, so a hung Dispatch
+  can't hold up the keyboard. It takes modifier events, key-downs and mouse buttons. Of a key-down it uses only that there was one. Events
+  that a program sent (a source pid) don't count, or dictation being typed would cancel its own hold.
+- **A combination**: `RegisterEventHotKey`, which tells of the press and the release, keeps the combination from the app in front, and needs
+  no permission. An active event tap could do that too, but every key typed in any app would then wait for Python.
+- **What a press means** is `Hold` and `Alone`, with no macOS in them, for the tests. A thread runs their clock only while the keys are down.
+- **A missed release**: while the keys are held the keyboard's own state is asked every 0.2 s (`CGEventSourceKeyState`). It is
+  believed only once it has said that they are down. macOS switches a slow tap off: it is switched on again. Without a `still` for 5 s
+  the pipeline drops the hold, as the menu bar's process is gone or stuck.
+- **In the pipeline** a hold is the phone's (`hold_down`, `hold_up`). The microphone was open already, so the speech since the
+  press is in the utterance under way or in the preroll: `since_press` cuts off what was heard before. On release it goes on
+  for `RELEASE_TAIL_SEC` and until the queued blocks are read. A wake phrase said in a hold wins its race with other rooms.
 
 ## House agent
 
@@ -302,7 +339,10 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/voices.py` | `dispatch voices`: list, enroll and remove voices |
 | `dispatch/echo.py` | Dispatch's own voice on a microphone: what was being said, and which words of a transcript it is |
 | `dispatch/rules.py` | the false-wake rules: send a prompt, mark it for the agent to check, or drop it |
+| `dispatch/judge.py` | the Haiku check: Claude Haiku's opinion of a prompt those rules flag, only recorded unless `haiku_check` is `drop` |
 | `dispatch/heard.py` | `dispatch heard`: a spoken prompt's two transcriptions side by side, and marking one ignored |
+| `dispatch/hold_key.py`, `hold_key_mac.py` | hold to talk from the keyboard: the setting, its routes and the press in the service; the event tap, the hot key and the menu's item in the menu bar's process |
+| `dispatch/notify.py` | `dispatch notify`: a notification on the phone, through the notes viewer |
 | `dispatch/static/` | the HUD: `hud.html`/`hud.js`/`hud.css`, and `chat.js`/`chat.css` for its conversation (the app's pages are the notes viewer's) |
 | `dispatch/home.py` | Home Assistant's Assist for `home` wake phrases, and the fallback when the house agent fails |
 | `dispatch/house.py`, `house_guard.py` | the house agent (`claude -p`, Home Assistant tools only) and its PreToolUse hook |
@@ -314,8 +354,8 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
 | `dispatch/window_glass.py` | the window's glass: the native view, the page's mark and messages (its page half: `notes_viewer/static/mac-window.{css,js}`) |
 | `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `session_commands.py` ("clear context" and the rest), `launch.py` (`claude:` windows), `keys.py` |
-| `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `static/` (`phone.js` and `phone-worklet.js`: the phone's mic button; `glass.js` and `glass.css`: the touch layout) |
-| `bin/dispatch` | the `dispatch` command: schedule, `work`, `heard`, `voices` and `hook` |
+| `dispatch/notes_viewer/` | the notes viewer: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `push.py` (notifications: the devices, and what is worth one), `webpush.py` (their encryption, signature and sending), `static/` (`push.js`: the card that turns notifications on; `hold-key.js`: the Voice input tab's hold to talk; `phone.js` and `phone-worklet.js`: the phone's mic button; `glass.js` and `glass.css`: the touch layout) |
+| `bin/dispatch` | the `dispatch` command: schedule, `work`, `heard`, `voices`, `notify` and `hook` |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |
 | `launchd/` | the four LaunchAgents (`make app`, `make notes-install` and `make watchdog-install` fill in the home folder and this one with `install.py`, into `~/Library/LaunchAgents`) |

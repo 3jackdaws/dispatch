@@ -512,6 +512,12 @@ details.step[open] > summary > .ico:last-child { transform: rotate(180deg); }
 .switch input:focus-visible + .track { outline: 2px solid var(--teal); outline-offset: 2px; }
 .switch input:disabled + .track { opacity: 0.5; }
 
+/* notifications on this device (push.js) */
+.push .say { margin: 10px 0 0; font-size: 14px; color: var(--ink-2); }
+.push .say.bad { color: var(--bad); }
+.push .switch { margin-top: 8px; color: var(--ink); }
+.push .switch input:checked + .track { background: var(--teal); }
+
 /* schedule: one well, a row each: its kind and due time on top, what and where under it, the time left large on the
    right; one due soon tinted */
 .sitem {

@@ -13,7 +13,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import endpoints, log as logmod, places, schedule, status as status_checks, watchdog as wdog
+from . import endpoints, hold_key, judge, log as logmod, places, schedule, status as status_checks, watchdog as wdog
 from .tts import Job, SR, blend
 from .audio import OutputUnavailable
 from .service import SYSTEM_SOUNDS, VOICE_EVENTS, launch_terminals
@@ -37,7 +37,7 @@ def _sse_line(ev):
 
 ACTIONS_OK = ("type", "claude:", "agent:")
 TELL_MAX = 8000  # characters of a follow-up typed to a worker
-PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility"}
+PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility", "input": "Privacy_ListenEvent"}
 NOTES_TOKEN = places.token_file()  # the notes viewer's token
 NOTES_LOCAL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the notes viewer on this Mac: the app's pages
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
@@ -127,6 +127,11 @@ def check_voice(voice):
     for key in ("speaker_check", "speaker_wake", "false_wake_rules"):
         if key in voice:
             out[key] = bool(voice[key])
+    if "haiku_check" in voice:
+        mode = str(voice["haiku_check"] or "").strip().lower()
+        if mode not in judge.MODES:
+            errors.append("the Haiku check is off, log or drop")
+        out["haiku_check"] = mode
     for key, top, what in (("speaker_threshold", 0.9, "voice match"), ("speaker_wake_threshold", 0.95, "wake word match")):
         if key in voice:
             try:
@@ -635,6 +640,8 @@ def create_app(svc):
             return JSONResponse({"errors": errors}, status_code=400)
         return {"ok": True, "voice": svc.voice_settings(voice)}
 
+    hold_key.add_routes(app, svc)
+
     # -- enrolled voices (voice/speaker.py)
 
     @app.get("/v1/voices")
@@ -913,7 +920,7 @@ def create_app(svc):
     async def open_settings(request: Request):
         pane = PRIVACY.get(str((await request.json()).get("what")))
         if not pane:
-            return JSONResponse({"error": "microphone or accessibility"}, status_code=400)
+            return JSONResponse({"error": "microphone, accessibility or input"}, status_code=400)
         subprocess.Popen(["open", f"x-apple.systempreferences:com.apple.preference.security?{pane}"])
         return {"ok": True}
 

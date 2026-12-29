@@ -11,7 +11,7 @@ import threading
 import time
 
 from .. import check as compare
-from .. import echo, endpoints, rules
+from .. import echo, endpoints, judge, rules
 from ..log import get
 from . import session_commands
 from .dictation import AutoSubmit, Commands, Dictation, TalkButton, first_question, punctuate, wake_phrase
@@ -30,10 +30,13 @@ WAKE_WINDOW_SEC = 3.0  # while idle, the wake phrase is checked in the most rece
 WAKE_OVERLAP_SEC = 0.5  # more than that, so a wake phrase on the edge of the window isn't cut in half
 WAKE_WINDOW_BLOCKS = math.ceil((WAKE_WINDOW_SEC + WAKE_OVERLAP_SEC) / BLOCK_SEC)
 RELEASE_TAIL_SEC = 0.3  # keep hearing this long after the talk button is let go: the last word trails off
+KEY_LOST_SEC = 5.0  # a held key that the menu bar's process says nothing of for this long: that process is gone or stuck
+KEY_BEHIND_SEC = 2.0  # a let-go key's prompt waits at most this long for the last of its audio
 WAKE_RACE_SEC = 1.5  # the same wake phrase heard on two room mics this close together is one race (WakeRace)
 CHECK_WAIT_SEC = 1.0  # a prompt to Claude waits this long at most for Parakeet's checks of its phrases (59 ms typical)
 HEARD_WAKE = "heard the wake phrase"  # what started listening, for the state event and by_voice
 IN_PROMPT = {"dictated", "woke", "empty", "held"}  # outcomes of phrases that are part of the prompt being dictated
+JUDGED = IN_PROMPT | {"other-voice"}  # what the Haiku check reads: other voices too, as a TV that goes on talking says a lot
 FOREIGN_PREROLL_BLOCKS = 6  # between phrases, in a voice that isn't enrolled: kept, as the speaker may have started in it
 RESUME_BLOCKS = 5  # an enrolled voice judged again after a cut: its speech began about this long before (half the window)
 ENROLL_LIMIT_SEC = 60  # an enrollment that hasn't heard enough speech by then gives up
@@ -188,11 +191,16 @@ class VoiceInput:
     talk_action = None  # a web endpoint's hold-to-talk target (endpoints.talk_target); None: the dial's (the app in front)
     hold_active = False  # a hold from the page is under way: released, what is dictated is sent (hold_up)
     hold_started = False  # the hold itself started listening (it wasn't already): a tap of it is dropped (hold_cancel)
+    key = None  # {"seen", "up"}: a hold of the keyboard's talk key (hold_key.py), until what it said is sent
     race = None  # the WakeRace this room endpoint's wakes are settled in (None: not in one, as a phone's)
     claim = None  # the Claim of the wake phrase being listened for (None: none, or the dial's or talk button's)
     checks = ()  # the Parakeet checks (check.Pending) of the phrases in the prompt being dictated, for its agreement
     gate = None  # whose voice it is (speaker.Gate): speech in a voice not enrolled doesn't keep a prompt open
     false_wake_rules = False  # the false-wake rules (rules.py) apply here: a room's microphone, with the setting on
+    haiku = None  # the Haiku check (judge.Judge) of prompts the rules flag, shared by the endpoints; None: there is none
+    haiku_check = "off"  # what it does: "off", "log" (its verdict goes on the record, nothing else) or "drop"
+    trial = None  # the check of the prompt being dictated (judge.Trial), if it has one
+    note_check = None  # note_check(heard id, result) adds the check to the prompt's record, once it is in
     by_voice = False  # a wake phrase started this listening (not the dial or a talk button): the rules apply to it
     spoken = None  # spoken(at) -> the sentences Dispatch has been saying since then, on any speaker (echo.Spoken.since)
     maybe_own = False  # some of the prompt may be Dispatch's own voice: it is sent with a mark
@@ -243,12 +251,14 @@ class VoiceInput:
     def set_state(self, state, reason="", **more):
         self.emit({"event": "voice", "state": state, "reason": reason, **more})
 
-    def wake(self, how, action=None, claim=None):
-        """Start listening, typing where action says (see AppTarget.aim). claim: the wake's Claim in its race, if any."""
+    def wake(self, how, action=None, claim=None, woke=""):
+        """Start listening, typing where action says (see AppTarget.aim). claim: the wake's Claim in its race, if any.
+        woke: the transcript the wake phrase was heard in."""
         if not self.permit(action)[0]:  # every caller checks first (for_prompt, allowed_dial); this is the last check
             return
         self.action, self.claim = action, claim
         self.by_voice, self.wakes, self.maybe_own = how == HEARD_WAKE, [], False
+        self.start_trial(woke)
         if not self.dictation.phrases:
             self.checks = []  # those of a prompt given up on (it timed out) say nothing about this one
         if self.target.aim(action):
@@ -271,8 +281,23 @@ class VoiceInput:
         if self.on_wake:
             run_hook(self.on_wake, self.emit)
 
+    def start_trial(self, woke):
+        """Have Haiku ready to judge the prompt that starts here, if the rules flag it (judge.py): only one that a wake
+        phrase started on a room's microphone."""
+        self.end_trial()
+        if self.by_voice and self.false_wake_rules and self.haiku is not None and self.haiku_check != "off":
+            self.trial = self.haiku.start(woke, self.commands.wake_spans,
+                                          [wake_phrase(w)[0] for w in getattr(self.args, "wake", ())])
+
+    def end_trial(self):
+        """Listening is over: a check with nothing sent to judge stops."""
+        if self.trial is not None:
+            self.trial.end()
+            self.trial = None
+
     def sleep(self, reason, chime=True):
         self.listening = False
+        self.end_trial()
         self.stop_countdown()
         if chime:
             self.chime("sleep")
@@ -281,6 +306,8 @@ class VoiceInput:
     def stop(self, reason):
         """Stop listening, keeping what was being said."""
         self.stop_at = None
+        if self.key is not None:  # muted, or stopped by hand, while the key is held: not to be sent with a later prompt
+            self.key_drop(reason)
         if self.in_speech:
             self.finish_phrase()
         if self.listening:  # (saying "submit" already stopped it)
@@ -395,6 +422,8 @@ class VoiceInput:
                          "level %.4f, vad peak %.2f, transcript %r", "the final" if final else "a partial", said,
                          action, len(text) - len(rest), len(text), secs, level, peak, text[:300])
                 self.has_wake = True  # (set first: a partial that repeats the wake phrase doesn't claim it again)
+                if self.key is not None:
+                    loudest = math.inf  # a key held for this room says which room is meant
                 self.claim = self.race.claim(self, loudest, said) if self.race is not None else None
                 if self.race_lost():  # a louder room heard it first: nothing runs here (no hook, no chime, no session)
                     return None
@@ -402,7 +431,7 @@ class VoiceInput:
             if self.race_lost():
                 return None
             if not self.listening:  # (said again while listening, it's just left out)
-                self.wake(HEARD_WAKE, action, self.claim)
+                self.wake(HEARD_WAKE, action, self.claim, text)
                 self.woke_here = True
             self.maybe_own = self.maybe_own or unsure
             return rest
@@ -452,19 +481,21 @@ class VoiceInput:
             self.refuse("the dial or talk button" if action is None else "the talk button", action, cap)
         return ok
 
-    def hold_down(self):
+    def hold_down(self, action=None):
         """The phone's talk button went down (a web endpoint, browser.py): listen on its talk action, as a wake phrase
-        would. Holding while already listening (continuous listening, say) just carries on with it."""
+        would. Holding while already listening (continuous listening, say) just carries on with it. action: the
+        keyboard's (key_down)."""
+        action = action or self.talk_action
         self.hold_active = True
         if self.listening:
             return
-        if not self.allowed_talk(self.talk_action):
+        if not self.allowed_talk(action):
             self.hold_active = False
             return
         self.hold_started = True
         self.stop_at = None
         self.heard_wake()
-        self.wake("talk button", self.talk_action)
+        self.wake("talk button", action)
 
     def hold_up(self):
         """The phone's talk button was let go after a hold: what was dictated is sent now, and listening stops (wake
@@ -474,7 +505,7 @@ class VoiceInput:
             return
         self.hold_active = self.hold_started = False
         if self.listening or self.in_speech:
-            self.submit(how="released")
+            self.submit(how="released", by_hand=True)
 
     def hold_cancel(self):
         """A tap of the talk button (the page's short press). It starts nothing and sends nothing: a hold that started
@@ -484,6 +515,67 @@ class VoiceInput:
         if started:
             self.new_phrase()
             self.sleep("tap", chime=False)  # the wake chime (or none) says what the tap did
+
+    def key_down(self, action, at):
+        """The keyboard's talk key (hold_key.py) is held on this room's microphone: the same hold as the phone's. It was
+        pressed at `at` (time.time()), a moment ago, as a tap isn't told; what was said since is in the prompt."""
+        if self.key is not None:
+            self.key_sent()  # the one before it, let go just now
+        if self.muted or not self.enabled or self.enrolling is not None:
+            return
+        if not self.listening and self.in_speech and self.permit(action)[0]:
+            self.since_press(at)
+        self.hold_down(action)
+        if self.hold_active:
+            self.key = {"seen": time.monotonic(), "up": None}
+
+    def since_press(self, at):
+        """Leave out of the utterance under way what was heard before the key was pressed, less the preroll. The blocks
+        that are still to be read are the newest."""
+        since = max(0.0, time.time() - at - self.audio.qsize() * BLOCK_SEC)
+        kept, silence = self.phrase[-(math.ceil(since / BLOCK_SEC) + PREROLL_BLOCKS):], self.silence
+        self.new_phrase()
+        if silence >= since:  # somebody spoke before it, and nobody since
+            self.preroll = kept[-PREROLL_BLOCKS:]
+            return
+        self.phrase, self.total = kept, sum(len(b) for b in kept)
+        self.in_speech, self.silence = True, silence
+
+    def key_check(self):
+        """The hold of the talk key, looked at between blocks: let go, its prompt is sent once the last word is in."""
+        now, up = time.monotonic(), self.key["up"]
+        if up is not None:
+            if now >= up and (self.audio.empty() or now >= up + KEY_BEHIND_SEC):
+                self.key_sent()
+        elif now - self.key["seen"] > KEY_LOST_SEC:
+            self.key_drop("the app that watches the key stopped answering")
+
+    def key_sent(self):
+        self.key = None
+        self.hold_up()
+
+    def key_drop(self, reason):
+        """The hold of the talk key ends and nothing is sent. What was said is on the transcript record; listening that a
+        wake phrase started goes on."""
+        self.key = None
+        self.hold_active, started = False, self.hold_started
+        self.hold_started = False
+        if not (started and self.listening):
+            return
+        if self.in_speech:
+            text = self.for_prompt(self.transcribe())
+            self.new_phrase()
+            if text:
+                self.dictation.phrases.append(text)
+        log.info("on %s: the held key's prompt is dropped: %s", self.name, reason)
+        if text := self.dictation.committed():
+            self.record("cancelled", reason=reason, prompt=text)
+        if self.action == "type":
+            self.dictation.forget()  # typed already, and the keyboard is in use: taking it back could take other text
+        else:
+            self.dictation.clear()
+        self.show()
+        self.sleep(reason)
 
     def finish_phrase(self):
         ignored, has_wake, refused, refusal = self.ignored, self.has_wake, self.refused, self.refusal
@@ -643,6 +735,8 @@ class VoiceInput:
         or what was cancelled. Keeping never stops listening: a failure is logged."""
         info = dict(info or {"text": "", "wake": "", "action": self.action, "seconds": None})
         pending = info.pop("pending", None) or (self.check(info) if outcome in IN_PROMPT else None)
+        if self.trial is not None and outcome in JUDGED:
+            self.trial.hear(info.get("text") or "", self.wakes)
         if outcome == "scratched" and self.checks:
             self.checks.pop()  # the phrase dropped from the prompt
         if outcome in ("sent", "cancelled", "command", "rejected"):
@@ -697,12 +791,18 @@ class VoiceInput:
         if info is not None:
             info["pending"] = self.check(info)  # the submit phrase's own words are part of the prompt
         guarded = bool(text) and self.false_wake_rules and self.by_voice and not by_hand
-        score, marks = None, []
+        score, marks, trial = None, [], None
         if guarded:  # before the chime, as a dropped prompt makes no sound: the checks are usually in already
             score, whole = self.agreement()
-            reason, marks = rules.verdict(self.wake_place(), score if whole else None)
+            place = self.wake_place()
+            reason, marks = rules.verdict(place, score if whole else None)
+            if self.trial is not None and place != "start":
+                trial = self.trial
+                trial.send((info or {}).get("text") or "", self.wakes, self.checks)
+                if not reason and self.haiku_check == "drop" and (found := trial.wait()) and found["would_drop"]:
+                    reason = "Haiku says twice that it wasn't said to Dispatch"
             if reason:
-                return self.reject(info, text, reason)
+                return self.reject(info, text, reason, trial)
             if self.maybe_own:
                 marks.append(rules.MAYBE_OWN_VOICE)
         if text and self.target.ready():
@@ -717,9 +817,12 @@ class VoiceInput:
         if text:
             self.emit({"event": "submitted", "text": text})
         if text or info:
+            if trial is not None:
+                hid = hid or secrets.token_hex(3)  # one that doesn't go to Claude has an id only on its record
             if hid:
                 info = {**(info or {"text": "", "wake": "", "action": self.action, "seconds": None}), "heard": hid}
             self.record("sent" if text else "empty", info, reason=how, prompt=text)
+            self.keep_check(trial, hid, info)
         self.show()
         # The submit chime already says it's done, so a sent phrase adds no sleep chime.
         self.sleep("sent", chime=not text)
@@ -737,15 +840,29 @@ class VoiceInput:
         texts = [t for text, pending in self.wakes for t in (text, ((pending and pending.wait(0)) or {}).get("text")) if t]
         return rules.wake_place(texts, self.commands.wake_spans)
 
-    def reject(self, info, text, reason):
+    def keep_check(self, trial, hid, info):
+        """Have the Haiku check of a prompt (trial, or None) put on its record once both are there: nothing waits for it."""
+        if trial is None or self.note_check is None:
+            return
+        def then(_=None):
+            trial.then(lambda found: self.note_check(hid, found))
+        pending = info.get("pending")
+        if pending is not None:
+            pending.then(then)  # after the record itself, which is kept when Parakeet's check is in (record)
+        else:
+            then()
+
+    def reject(self, info, text, reason, trial=None):
         """Drop a prompt that looks like a false wake, without a sound: nothing is sent, what was typed into an app is taken
-        back out, and listening stops. The log and the transcript record (outcome "rejected") say why."""
+        back out, and listening stops. The log and the transcript record (outcome "rejected") say why. trial: its Haiku
+        check, if it has one."""
         hid = secrets.token_hex(3)
         log.info("on %s: dropped (heard %s): %s: %r", self.name, hid, reason, text[:300])
         self.dictation.clear()
         self.dictation.forget()  # (typed text stays where it is when its app isn't in front)
         info = {**(info or {"text": "", "wake": "", "action": self.action, "seconds": None}), "heard": hid}
         self.record("rejected", info, reason=reason, prompt=text)
+        self.keep_check(trial, hid, info)
         self.show()
         self.sleep("false wake", chime=False)
 
@@ -923,7 +1040,7 @@ class VoiceInput:
             other = self.listening and self.gate_on() and self.gate.verdict is False  # (an enrolled voice may be starting)
             self.preroll = (self.preroll + [block])[-(FOREIGN_PREROLL_BLOCKS if other else PREROLL_BLOCKS):]
             self.maybe_auto_submit()
-            if self.listening and time.monotonic() - self.last_activity > self.args.idle_timeout:
+            if self.listening and self.key is None and time.monotonic() - self.last_activity > self.args.idle_timeout:
                 self.sleep("timed out; the text stays in the prompt")
         if self.in_speech and self.total > MAX_PHRASE_SEC * SAMPLE_RATE:
             self.finish_phrase()
@@ -1064,6 +1181,17 @@ class VoiceInput:
             self.hold_up()
         elif kind == "hold-cancel":
             self.hold_cancel()
+        elif kind == "key-down":  # the keyboard's talk key (hold_key.py)
+            self.key_down(cmd.get("action"), float(cmd.get("at") or time.time()))
+        elif kind in ("key-still", "key-up", "key-cancel"):
+            if self.key is None or self.key["up"] is not None:
+                return  # it is over already
+            if kind == "key-still":
+                self.key["seen"] = time.monotonic()
+            elif kind == "key-up":
+                self.key["up"] = time.monotonic() + RELEASE_TAIL_SEC
+            else:
+                self.key_drop(str(cmd.get("reason") or "cancelled"))
         elif kind == "enroll":
             self.start_enroll(cmd)
         elif kind == "enroll-cancel":
@@ -1111,6 +1239,7 @@ class VoiceInput:
             self.wake_on = bool(v["wake"])
         self.speaker_wake = bool(v.get("speaker_wake", False))
         self.false_wake_rules = bool(v.get("false_wake_rules", False))  # (on by default: voice_for)
+        self.haiku_check = v.get("haiku_check") if v.get("haiku_check") in judge.MODES else "off"
         if self.gate is not None:
             self.gate.enabled = bool(v.get("speaker_check", True))
             self.gate.threshold = float(v.get("speaker_threshold", THRESHOLD))
@@ -1146,6 +1275,8 @@ class VoiceInput:
                 if cmd is None:
                     return
                 self.command(cmd)
+            if self.key is not None:
+                self.key_check()
             live = self.enabled and not self.muted
             self.mic.set_want_input(live)
             if not live:
