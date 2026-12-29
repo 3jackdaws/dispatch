@@ -402,6 +402,7 @@ class Service:
                          home=HomeTarget(emit, say, home_ask), origin=origin, quick=quick)
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
                                    permit=permit, keep=keep, race=None if endpoints.is_web(ep) else self.race)
+        pipe.spoken = self.tts.spoken.since  # Dispatch's own voice, on any speaker: this microphone may hear it
         pipe.muted = bool(self.config.get()["muted"])
         if endpoints.is_web(ep):
             # continuous listening is the page's switch (browser.py): off at first, and as it was after an error

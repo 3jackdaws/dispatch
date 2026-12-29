@@ -273,6 +273,13 @@ sent (`dispatch/rules.py`):
   silent: no chime, nothing sent, and what was typed into an app is taken back out. The service log says why, and the
   record's outcome is `rejected`, with the reason.
 
+- **Dispatch's own voice** (`dispatch/echo.py`): what it is saying, on any speaker, is lined up with what a room's microphone
+  heard then, with room for misheard words. A wake phrase it said itself, with at least three words in a row as it spoke
+  them, doesn't wake it (and doesn't stop the reply), and a phrase that is all its own speech is left out of a prompt being
+  dictated. You can still talk over a reply, in the same breath too, or answer with its words: only the wake phrase it said
+  is passed over, not yours, and a prompt that shares four words in a row with the speech around it is sent, marked `check: may be
+  Dispatch's own voice`. A lone "Computer" over a sentence that has the word in it wakes once the phrase ends.
+
 Phones are exempt, and so is anything started or sent with the dial or a talk button. A prompt with a phrase Parakeet
 didn't check in time is never dropped for its score. The submit chime waits for the agreement: usually it's in already
 (auto-submit waits 2 s or more after the last word); after the submit word it comes about 60 ms later. The setting

@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from dispatch import audio, devices, endpoints, home
 from dispatch.voice.targets import Targets
 from dispatch.config import SPEAKERPHONE, Config
+from dispatch.echo import Spoken
 from dispatch.service import Bus, Service
 from dispatch.voice import pipeline
 from dispatch.voice.dictation import Commands, wake_phrase
@@ -256,6 +257,7 @@ class FakeTTS:
         self.load_error = None
         self.voices = {"bm_george"}
         self.live, self.mute, self.jobs = set(), True, []
+        self.spoken = Spoken()
 
     def submit(self, job):
         job.output = job.output or "System default"  # as the real TTS resolves it

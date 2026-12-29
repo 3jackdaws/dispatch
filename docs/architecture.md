@@ -76,7 +76,10 @@ submit phrase's own check starts before sending). If any are in by then, it ends
 `heard` on its `sent` record. For an agent session, `Agent.send` takes that and the `[from X]` tag off before typing the
 words, and keeps them for Claude Code's `UserPromptSubmit` hook (`dispatch/prompt_meta.py`), which gives them to Claude
 as `Dispatch: from X · heard <id> · N% agree`. On a room's microphone the pipeline first asks `rules.verdict` whether the
-prompt looks like a false wake: it may drop it (`VoiceInput.reject`, before the submit chime) or add `· check: <why>`.
+prompt looks like a false wake: it may drop it (`VoiceInput.reject`, before the submit chime) or add `· check: <why>`. Dispatch's own voice is taken out
+earlier: the speech engine keeps each job's sentences and when they play (`echo.Spoken`), and `VoiceInput.find_wake` and
+`own_words` line a transcript up with the ones that could be heard while it was said (`echo.Match`, about 1 ms, only when
+there is a wake phrase or a prompt open and something was being said).
 `dispatch heard <id>` (`dispatch/heard.py`, `GET /v1/transcripts/heard`, `transcripts.heard`) shows both texts by that
 id, and `dispatch heard ignore <id>` marks the record `ignored` when the agent drops the prompt as not really said
 (`History.ignore`, rewriting the file in place). The HUD strips the tail when it matches its prompt in the agent's
@@ -297,6 +300,7 @@ The phone never reaches the service directly: the notes viewer relays its calls 
 | `dispatch/work.py` | worker agents (`dispatch work`): their sessions, reports and follow-ups |
 | `dispatch/prompt_meta.py` | where a prompt was said and its agreement, given to Claude Code by the `UserPromptSubmit` hook |
 | `dispatch/voices.py` | `dispatch voices`: list, enroll and remove voices |
+| `dispatch/echo.py` | Dispatch's own voice on a microphone: what was being said, and which words of a transcript it is |
 | `dispatch/rules.py` | the false-wake rules: send a prompt, mark it for the agent to check, or drop it |
 | `dispatch/heard.py` | `dispatch heard`: a spoken prompt's two transcriptions side by side, and marking one ignored |
 | `dispatch/static/` | the HUD: `hud.html`/`hud.js`/`hud.css`, and `chat.js`/`chat.css` for its conversation (the app's pages are the notes viewer's) |

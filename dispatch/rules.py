@@ -5,6 +5,8 @@ agent to check first, or dropped. Stdlib only, so tests/ can import it. The pipe
   1. The wake phrase must start a sentence in either model's finished text. If not, the prompt is marked.
   2. The wake phrase is missing from the finished text, and the models agree less than MISSING_DROP: dropped.
   3. The models agree less than DROP: dropped.
+
+What the microphone heard of Dispatch's own speech is left out before that (echo.py, pipeline.for_prompt and finish_phrase).
 """
 import re
 
@@ -14,6 +16,8 @@ OPENERS = {"hey", "hi", "hello", "ok", "okay", "yeah", "yes", "yep", "um", "umm"
            "oh", "so", "well", "alright", "no", "wait"}  # said before a wake phrase by someone who means it
 OPENERS_MAX = 3
 SENTENCE_END = re.compile(r"[.?!…][\"')\]”’]*(?:\s+|$)")
+OWN_VOICE = "Dispatch's own voice: it was saying this at the time"
+MAYBE_OWN_VOICE = "may be Dispatch's own voice"  # the mark of a prompt with some of it in it (echo.py)
 MARKS = {"mid": "wake word mid-sentence", "missing": "wake word missing"}
 
 

@@ -11,7 +11,7 @@ import threading
 import time
 
 from .. import check as compare
-from .. import endpoints, rules
+from .. import echo, endpoints, rules
 from ..log import get
 from . import session_commands
 from .dictation import AutoSubmit, Commands, Dictation, TalkButton, first_question, punctuate, wake_phrase
@@ -194,6 +194,8 @@ class VoiceInput:
     gate = None  # whose voice it is (speaker.Gate): speech in a voice not enrolled doesn't keep a prompt open
     false_wake_rules = False  # the false-wake rules (rules.py) apply here: a room's microphone, with the setting on
     by_voice = False  # a wake phrase started this listening (not the dial or a talk button): the rules apply to it
+    spoken = None  # spoken(at) -> the sentences Dispatch has been saying since then, on any speaker (echo.Spoken.since)
+    maybe_own = False  # some of the prompt may be Dispatch's own voice: it is sent with a mark
     wakes = ()  # (Canary's text, its check or None) of the finished phrases with a wake phrase, since listening started
     speaker_wake = False  # a wake phrase must be in an enrolled voice too (the speaker_wake setting)
     enrolling = None  # an enrollment under way (see enroll)
@@ -246,7 +248,7 @@ class VoiceInput:
         if not self.permit(action)[0]:  # every caller checks first (for_prompt, allowed_dial); this is the last check
             return
         self.action, self.claim = action, claim
-        self.by_voice, self.wakes = how == HEARD_WAKE, []
+        self.by_voice, self.wakes, self.maybe_own = how == HEARD_WAKE, [], False
         if not self.dictation.phrases:
             self.checks = []  # those of a prompt given up on (it timed out) say nothing about this one
         if self.target.aim(action):
@@ -293,6 +295,8 @@ class VoiceInput:
         self.has_wake = False  # the phrase contains the wake phrase: drop it and what came before
         self.refused = False  # the phrase held a wake phrase this endpoint may not use (refused once, see for_prompt)
         self.refusal = None  # that wake phrase, as (said, action, capability), for the record (see finish_phrase)
+        self.own = None  # (text, wake phrase, its action, audio) where Dispatch's own voice said a wake phrase in this utterance
+        self.woke_here = False  # this utterance's wake phrase is what started listening
         self.ignored = False  # wake is off: don't transcribe the utterance
         self.vad_peak = 0.0  # the highest VAD probability heard in this utterance (for the wake log)
         self.cuts = []  # [start, end) blocks of the phrase in a voice that isn't enrolled (end None: still going on)
@@ -342,10 +346,37 @@ class VoiceInput:
         """A louder room heard the wake phrase this endpoint is listening for (WakeRace): it stands down for it."""
         return self.claim is not None and self.claim.lost
 
-    def for_prompt(self, text, final=False, stats=None, audio=None):
-        """The part of a transcript that belongs in the prompt, or None; wakes up on the wake phrase. stats, audio: the
-        utterance's (see stats, kept) when they have already been taken, e.g. after the phrase was cleared."""
-        found = self.commands.match(text, anywhere=self.has_wake or not self.listening)
+    def began(self):
+        """When the audio of the utterance starts (time.time())."""
+        return time.time() - len(self.phrase) * BLOCK_SEC
+
+    def own_voice(self, text, since):
+        """text against what Dispatch was saying since then (echo.Match), or None: it was silent, or the rules are off."""
+        said = self.spoken(since) if self.false_wake_rules and self.spoken is not None else None
+        return echo.Match(text, said) if said else None
+
+    def find_wake(self, text, final, since, audio):
+        """(Commands.match for the wake phrase in text, or None; whether it may be Dispatch's own voice). One that Dispatch
+        said itself is passed over (own keeps it, for the record), for one that somebody says over it. Too little heard to
+        tell: a partial waits for more, and a finished phrase counts."""
+        anywhere = self.has_wake or not self.listening
+        found = self.commands.match(text, anywhere)
+        match = self.own_voice(text, since) if found is not None and anywhere else None
+        while found is not None and match is not None:
+            count = len(compare.normalise(found[1]))
+            whose = match.wake(len(match.words) - len(compare.normalise(found[2])) - count, count)
+            if whose == "" or whose == "unsure" and final:
+                return found, whose == "unsure"
+            if whose == "own" and self.own is None:
+                log.info("not a wake on %s: %r is Dispatch's own voice, transcript %r", self.name, found[1], text[:300])
+                self.own = (text, found[1], found[0], audio if audio is not None else self.kept())
+            found = None if whose == "unsure" else self.commands.match(found[2])
+        return found, False
+
+    def for_prompt(self, text, final=False, stats=None, audio=None, since=None):
+        """The part of a transcript that belongs in the prompt, or None; wakes up on the wake phrase. stats, audio, since:
+        the utterance's (see stats, kept, began) when they have already been taken, e.g. after the phrase was cleared."""
+        found, unsure = self.find_wake(text, final, self.began() if since is None else since, audio)
         if found is not None:
             action, said, rest = found
             ok, cap = self.permit(action)
@@ -372,6 +403,8 @@ class VoiceInput:
                 return None
             if not self.listening:  # (said again while listening, it's just left out)
                 self.wake(HEARD_WAKE, action, self.claim)
+                self.woke_here = True
+            self.maybe_own = self.maybe_own or unsure
             return rest
         if self.has_wake:
             return None  # a partial that lost the wake phrase; wait for a better one
@@ -456,6 +489,7 @@ class VoiceInput:
         ignored, has_wake, refused, refusal = self.ignored, self.has_wake, self.refused, self.refusal
         foreign = not ignored and bool(self.phrase) and self.foreign()
         wake_voice, voice = self.wake_voice, self.voice_info()
+        own, woke_here, since = self.own, self.woke_here, self.began()
         t_end = time.monotonic()
         if foreign:  # all of it in a voice that isn't enrolled: transcribed only for the record
             text = self.asr.transcribe(self.np.concatenate(self.phrase))
@@ -476,8 +510,11 @@ class VoiceInput:
                                         "speaker": voice}, reason="not an enrolled voice")
             return
         self.has_wake, self.refused, self.refusal, self.wake_voice = has_wake, refused, refusal, wake_voice
+        self.own, self.woke_here = own if not has_wake else None, woke_here
         heard = text
-        text = self.for_prompt(heard, final=True, stats=stats, audio=audio)
+        text = self.for_prompt(heard, final=True, stats=stats, audio=audio, since=since)
+        own, woke_here = self.own if text is None else None, self.woke_here
+        self.own, self.woke_here = None, False
         # what the record of this phrase says (see record): read before has_wake is cleared
         wake = self.wake_info() if self.has_wake else None
         if wake is not None:  # the phrase's voice, and its wake phrase's own judgement
@@ -494,6 +531,20 @@ class VoiceInput:
         if has_wake and self.race_lost():  # a louder room heard this wake phrase (WakeRace): the phrase is theirs
             self.record("ignored", info, reason="a louder room heard the wake phrase")
             return
+        if own is not None and (not self.listening or woke_here and not self.dictation.phrases):
+            # Dispatch said the wake phrase itself: nothing woke, or a partial did before there was enough to tell
+            said_text, said, action, clip = own
+            self.record("rejected", {**info, "text": said_text, "wake": said, "action": action, "heard": secrets.token_hex(3),
+                                     "clip": clip if self.checker is not None else None}, reason=rules.OWN_VOICE)
+            if self.listening:
+                self.show()
+                self.sleep("Dispatch's own voice", chime=False)
+            return
+        if self.listening and self.by_voice and (text is None and own is not None or text is not None and self.own_words(
+                heard, text, since, bool(info["wake"]))):
+            log.info("on %s: Dispatch's own voice, left out of the prompt: %r", self.name, heard[:300])
+            self.record("own-voice", {**info, "wake": ""}, reason=rules.OWN_VOICE)
+            return self.show()
         if text is None:
             if wake_voice is not None and not wake_voice[0] and self.speaker_wake:
                 _, who, score, by = wake_voice
@@ -539,6 +590,17 @@ class VoiceInput:
         else:
             self.record("woke" if info["wake"] else "empty", info)
             self.show()
+
+    def own_words(self, heard, text, since, woke):
+        """Whether a finished phrase of the prompt is all Dispatch's own voice, so it isn't part of the prompt. One with
+        only some of it, or with a wake phrase that somebody said (woke), stays, and the prompt is marked: people answer
+        with the words of the question. text: heard, from after the wake phrase."""
+        match = self.own_voice(heard, since)
+        whose = match.phrase(len(match.words) - len(compare.normalise(text))) if match is not None else ""
+        if whose == "own" and not woke:
+            return True
+        self.maybe_own = self.maybe_own or bool(whose)
+        return False
 
     def session_command(self, phrases, info=None, submit=True):
         """Do what was said if it is a session command ("clear context", session_commands.py) and dictation goes to an
@@ -640,7 +702,9 @@ class VoiceInput:
             score, whole = self.agreement()
             reason, marks = rules.verdict(self.wake_place(), score if whole else None)
             if reason:
-                return self.reject(info, text, reason, score)
+                return self.reject(info, text, reason)
+            if self.maybe_own:
+                marks.append(rules.MAYBE_OWN_VOICE)
         if text and self.target.ready():
             self.chime("submit")  # before typing or sending: the tone is the user's cue, and the send can take a moment
         if text and not guarded and self.target.prefix():
@@ -673,7 +737,7 @@ class VoiceInput:
         texts = [t for text, pending in self.wakes for t in (text, ((pending and pending.wait(0)) or {}).get("text")) if t]
         return rules.wake_place(texts, self.commands.wake_spans)
 
-    def reject(self, info, text, reason, score):
+    def reject(self, info, text, reason):
         """Drop a prompt that looks like a false wake, without a sound: nothing is sent, what was typed into an app is taken
         back out, and listening stops. The log and the transcript record (outcome "rejected") say why."""
         hid = secrets.token_hex(3)

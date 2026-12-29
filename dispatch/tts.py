@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from .audio import OutputUnavailable
+from .echo import Spoken
 from .endpoints import is_web
 from .log import get
 from .memory import limit_mlx_cache
@@ -54,6 +55,8 @@ class Job:
         self.error = None
         self.samples = 0
         self.t_first = None
+        self.rate, self.began = SR, None  # began: when its first sample went out, kept in step as it's written
+        self.sentences = []  # (text, the sample it starts at), as they're generated (echo.Spoken)
         self.chunks = []  # capture mode only
 
 
@@ -105,6 +108,7 @@ class TTS:
         self._mute_sink = None  # the simulated output, once a mute job needs it
         self.web_sink = None  # device name of a web endpoint -> its WebSink (browser.py), set by the service
         self.voices = set()
+        self.spoken = Spoken()  # what is being said, and was just now: the microphones hear it too
         self.ready = threading.Event()  # the model is loaded
         self.settled = threading.Event()  # loaded or failed
         self.load_error = None
@@ -201,9 +205,11 @@ class TTS:
                 self.audio_q.put(("end", job, None))
 
     def _synth(self, pipe, job, emit):
+        made = 0  # samples
         for sent in split_sentences(job.text):
             if job.cancelled:
                 return
+            job.sentences.append((sent, made))
             for _, _, a in pipe(sent, voice=job.voice, speed=job.speed, split_pattern=None):
                 if job.cancelled:
                     return
@@ -212,6 +218,7 @@ class TTS:
                     if job.cancelled:
                         return
                     emit(arr[i:i + BLOCK])
+                made += arr.size
 
     def _finish(self, job):
         with self.live_lock:
@@ -241,7 +248,8 @@ class TTS:
                 sink = self._sink_for(job)
                 if kind == "audio":
                     if job.t_first is None:
-                        job.t_first = time.time()
+                        job.t_first = job.began = time.time()
+                        self.spoken.add(job)
                         log.info("job %d first audio block, %.1f ms after request", job.id,
                                  1000 * (job.t_first - job.t_req))
                     for i in range(0, arr.size, SUB_BLOCK):
@@ -250,6 +258,7 @@ class TTS:
                         part = arr[i:i + SUB_BLOCK]
                         sink.write(part)
                         job.samples += part.size
+                    job.began = time.time() - job.samples / SR  # (opening the device can take a second)
                     if job.cancelled:
                         sink.cut()
                         log.info("job %d cancelled after %.2f s played", job.id, job.samples / SR)
