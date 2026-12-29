@@ -1,4 +1,4 @@
-"""The app's pages are the notes viewer's: Dispatch.app's window opens it with its token (bundle.notes_url, the log
+"""The app's pages are the companion site's: Dispatch.app's window opens it with its token (bundle.notes_url, the log
 without the token), and the service's "/" sends this Mac's browser there, with the token only for this Mac's own
 browser."""
 import tempfile

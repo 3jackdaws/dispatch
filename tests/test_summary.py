@@ -16,8 +16,8 @@ from dispatch.notes_viewer import summary
 
 def status(**bad):
     """The service's GET /v1/status, all well but for bad: {check: (status, detail)}."""
-    checks = [("Launch agents", "local.dispatch", "running, pid 1"), ("Launch agents", "local.dispatch-notes", "running, pid 2"),
-              ("Launch agents", "local.dispatch-ui", "running, pid 3"), ("Watchdog", "Watchdog", "checks every 15 s"),
+    checks = [("App", "local.dispatch", "running, pid 1"), ("App", "local.dispatch-notes", "running, pid 2"),
+              ("App", "local.dispatch-ui", "running, pid 3"), ("Watchdog", "Watchdog", "checks every 15 s"),
               ("Service", "Version", "version 1.0.0"), ("Service", "Canary-Qwen (speech to text)", "loaded"), ("Service", "Kokoro (speech)", "ready"),
               ("Service", "Endpoint Office", "mic: listening"), ("Notes viewer", "Public (notes.example.com)", "reachable"),
               ("House agent", "claude command", "/opt/homebrew/bin/claude"), ("Home Assistant", "http://ha.local:8123", "reachable"),
@@ -39,7 +39,7 @@ class Rows(unittest.TestCase):
                                   "home": ("ok", "connected"), "models": ("ok", "loaded")})
 
     def test_a_row_is_its_worst_check_in_a_few_words(self):
-        got = rows(**{"Watchdog": ("warn", "last check 9 min ago: it has stopped (make watchdog-install)"),
+        got = rows(**{"Watchdog": ("warn", "last check 9 min ago: it has stopped (make watchdog-restart)"),
                       "Public (notes.example.com)": ("down", "not reachable: timed out"),
                       "http://ha.local:8123": ("warn", "reachable, but the token was refused"),
                       "Kokoro (speech)": ("down", "failed to load: /Users/x/model"),
@@ -48,10 +48,13 @@ class Rows(unittest.TestCase):
                                "notes": ("down", "not reachable from outside"), "home": ("warn", "refuses its token"),
                                "models": ("down", "one failed to load")})
 
+    def test_a_service_stopped_by_hand(self):
+        self.assertEqual(rows(**{"local.dispatch": ("down", "stopped by hand: start it")})["voice"], ("down", "stopped"))
+
     def test_the_log_and_the_hud_only_in_trouble_and_endpoints_never(self):
         got = rows(**{"Service log, last hour": ("warn", "3 errors, 0 warnings in the last hour"),
-                      "local.dispatch-ui": ("down", "not loaded"), "Endpoint Office": ("down", "mic: gone")})
-        self.assertEqual((got["log"], got["hud"]), (("warn", "3 errors in the last hour"), ("down", "needs a look")))
+                      "local.dispatch-ui": ("warn", "not loaded: the app"), "Endpoint Office": ("down", "mic: gone")})
+        self.assertEqual((got["log"], got["hud"]), (("warn", "3 errors in the last hour"), ("warn", "needs a look")))
         self.assertEqual(got["voice"], ("ok", "running"))
 
     def test_no_checks_own_text_leaves(self):

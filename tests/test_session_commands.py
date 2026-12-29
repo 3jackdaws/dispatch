@@ -83,6 +83,7 @@ class FakeClaude:
 
     def __init__(self, dir, up=True):
         self.path, self.name, self.dir = "/x/notes", "dispatch-notes", dir
+        self.asks = os.path.join(dir, "asks")
         self.up, self.sid, self.state = up, 1, "idle"
         self.menu, self.cursor, self.ask, self.box = None, 0, False, ""
         self.model, self.level, self.confirm = "opus-5-5", "high", False  # confirm: it asks before switching the model
@@ -133,7 +134,11 @@ class FakeClaude:
     def start(self):
         self.up, self.sid = True, self.sid + 1
 
-    def type(self, text):
+    def holding(self):
+        return False
+
+    def type(self, text, before_enter=None):
+        self.guarded = before_enter()
         self.typed.append((text, self.state))
         if self.deaf:
             return
@@ -254,7 +259,7 @@ class Doing(SessionCase):
 
     def test_compact_and_nothing_to_compact(self):
         self.assertEqual(self.run_it("compact").title, "Context compacted")
-        self.claude.type = lambda text: self.claude.said("compact", "Error: No messages to compact")
+        self.claude.type = lambda text, before=None: self.claude.said("compact", "Error: No messages to compact")
         self.fails("compact", "nothing to compact yet")
 
     def test_which_model_is_the_later_of_the_last_reply_and_the_last_switch(self):
@@ -323,7 +328,7 @@ class Target(unittest.TestCase):
     def setUp(self):
         self.events, self.spoken, self.sent, self.ended = [], [], [], threading.Event()
         self.go = threading.Event()
-        agent_ = SimpleNamespace(path="/x/notes", name="dispatch-notes", info=lambda: {"sessionId": "s2"},
+        agent_ = SimpleNamespace(path="/x/notes", name="dispatch-notes", asks="/nonexistent", info=lambda: {"sessionId": "s2"},
                                  send=lambda text: self.sent.append(text))
         self.target = AgentTarget(agent_, lambda ev: None)
 
@@ -362,10 +367,10 @@ class Target(unittest.TestCase):
                 self.go.wait(5)
             order.append(cmd.kind)
             return sc.Result("x", "x.")
-        self.target.agent.send = lambda text: (order.append(text), self.ended.set())
+        self.target.agent.send = lambda text, on_held=None, mine=None: (order.append(text), self.ended.set())
         with mock.patch.object(sc, "run", run):
             self.target.command(sc.match("clear context"), emit=lambda ev: None)
-            self.target.jobs.put(("send", "next"))
+            self.target.queue("next")
             self.target.command(sc.match("stop"), emit=lambda ev: self.go.set() if ev.get("state") == "done" else None)
             self.assertTrue(self.ended.wait(5))
         self.assertEqual(order, ["stop", "clear", "next"])
@@ -444,7 +449,7 @@ class ServiceSide(unittest.TestCase):
         def get(path, window, emit):
             return SimpleNamespace(
                 command=lambda cmd, said, emit, say: (self.done.append((path, cmd.kind, said)), say("Session cleared."), "c1")[-1],
-                jobs=SimpleNamespace(put=lambda job: self.done.append(job)))
+                prompt=lambda text: self.done.append(("send", text)), queue=lambda text: self.done.append(("send", text)))
         self.done = []
         svc.agent_targets = SimpleNamespace(get=get)
 
@@ -505,7 +510,7 @@ class Transcript(unittest.TestCase):
 
             def run(cmd, **_):
                 return SimpleNamespace(stdout="\t49.dispatch-x\t(Detached)\n" if "-ls" in cmd else "   60     1\n   50    49\n")
-            a = agent.Agent("/x", run=run, screen="screen", claude="claude", stamps=d, name="dispatch-x")
+            a = agent.Agent("/x", run=run, screen="screen", claude="claude", stamps=d, name="dispatch-x", asks=d)
             self.assertEqual((a.info()["sessionId"], a.status()), ("ours", "busy"))
 
 

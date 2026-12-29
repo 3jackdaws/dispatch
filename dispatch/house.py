@@ -12,7 +12,7 @@ Layers, each enough on its own to stop anything else:
   5. --setting-sources "": no user or project settings, so nothing there can add hooks or allow rules.
 
 The session is kept for SESSION_WINDOW_SEC after the last request (as an agent's is), so follow-up requests have context.
-Its transcript is in ~/.claude/projects/<mangled folder>, which the notes viewer lists as the House sessions.
+Its transcript is in ~/.claude/projects/<mangled folder>, which the companion site lists as the House sessions.
 """
 import json
 import os

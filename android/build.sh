@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the Android assistant app's signed release APK and put it where the notes viewer serves it
+# Build the Android assistant app's signed release APK and put it where the companion site serves it
 # (/download/dispatch-assistant.apk). The first run makes the release key in ~/.config/dispatch/android/ (outside the repo:
 # keep it, an update has to be signed with the same key). Needs JDK 17 and the Android SDK (see android/README.md).
 set -euo pipefail

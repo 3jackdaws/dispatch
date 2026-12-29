@@ -34,6 +34,7 @@ import sounddevice as sd
 
 from . import devices
 from .devices import SYSTEM_DEFAULT
+from .echo_cancel import Canceller, Played, captured, play_time
 from .endpoints import is_web
 from .log import get
 
@@ -79,6 +80,7 @@ class Mic:
         self.want_input = False  # set by the voice pipeline: listening (not muted, voice enabled)
         self.level_until = 0.0  # the mic test keeps the input open until then
         self.level = {"rms": 0.0, "peak": 0.0, "at": 0.0}
+        self.canceller = None  # echo cancellation (echo_cancel.py), while the endpoint has it on
 
     def read(self, timeout=0.1):
         try:
@@ -95,9 +97,30 @@ class Mic:
     def wanted(self, now):
         return self.want_input or now < self.level_until
 
-    def push(self, block):
+    def cancel_echo(self, played):
+        """Take what plays on the endpoint's speaker (its Played) out of the blocks, or, with None, leave them as they are.
+        The engine says so each pass; the audio goes on meanwhile."""
+        c = self.canceller
+        if c is not None and c.done:
+            c = self.canceller = None
+        if played is None:
+            if c is not None:
+                c.stop()
+        elif c is None:
+            self.canceller = Canceller(self.endpoint, played, self.give)
+        else:
+            c.listen_to(played)
+
+    def push(self, block, at=None):
+        """A block as the microphone gave it, recorded from `at` on. Its level is the raw audio's, whatever becomes of it."""
         rms = float(np.sqrt(np.mean(np.square(block)))) if block.size else 0.0
         self.level = {"rms": rms, "peak": float(np.max(np.abs(block))) if block.size else 0.0, "at": time.monotonic()}
+        c = self.canceller
+        if c is None or not c.put(block, at or time.monotonic() - block.size / IN_SR):
+            self.give(block)
+
+    def give(self, block):
+        """A block for the voice pipeline."""
         try:
             self.blocks.put_nowait(block)
         except queue.Full:
@@ -162,8 +185,9 @@ class InputChannel:
             log.warning("input callback status: %s", status)
         block = indata[:, 0].copy()
         self.heard(block, self.last_cb)
+        at = captured(when, frames)
         for mic in self.mics:
-            mic.push(block)
+            mic.push(block, at)
 
     def heard(self, block, now):
         """Track digital silence: when the stream's blocks became all zeros, or that they have sound again."""
@@ -336,6 +360,7 @@ class OutputChannel:
         self.stream = None
         self.dev_name = None
         self.last = 0.0  # when the last block was written
+        self.track = None  # what it plays, for echo cancellation (None: no endpoint on it has that on)
         self.state = {"state": "idle", "message": "", "device": None}
 
     def _set(self, state, message, device=None):
@@ -366,14 +391,21 @@ class OutputChannel:
         with self.e.pa:
             if self.stream is None:
                 self.open()
+            self.track = self.e.note_playing(self.dev_name, self.track, self.stream, arr, 24000)
             try:
                 self.stream.write(arr.reshape(-1, 1))
                 self.last = time.monotonic()
             except (sd.PortAudioError, OSError) as err:
+                self.cut_track()
                 self.close("write failed")
                 self._set("error", f"write failed: {err}", None)
                 self.e.emit("voice", {"event": "error", "message": f"speaker: write failed ({err})"})
                 raise OutputUnavailable(str(err)) from err
+
+    def cut_track(self):
+        """What was written and hasn't played yet never will."""
+        if self.track is not None:
+            self.track.cut()
 
     def close(self, why=None):
         with self.e.pa:
@@ -385,7 +417,7 @@ class OutputChannel:
             except Exception as err:  # noqa: BLE001
                 log.warning("closing output failed: %r", err)
             log.info("output closed on %r (%s)", self.dev_name, why or "idle")
-            self.stream = None
+            self.stream = self.track = None
             self.dev_name = None
 
 
@@ -399,6 +431,7 @@ class AudioEngine:
         self.inputs = {}  # input device name -> InputChannel, while something listens on it
         self.stopped = {}  # input device name -> its InputChannel after nothing listens on it: its recoveries are kept
         self.outputs = {}  # output device name -> OutputChannel
+        self.played = {}  # output device's own name -> Played, for the endpoints with echo cancellation on
         self.web_sink = None  # device name of a web endpoint -> its WebSink (browser.py), set by the service
         self.pa_key = None  # the device list PortAudio was last initialised with
         self.snap = devices.devices()
@@ -421,7 +454,9 @@ class AudioEngine:
         return self.mics[endpoint_id]
 
     def drop_mic(self, endpoint_id):
-        self.mics.pop(endpoint_id, None)
+        mic = self.mics.pop(endpoint_id, None)
+        if mic is not None:
+            mic.cancel_echo(None)
 
     def primary_output(self):
         """The first endpoint's speaker: what speech without an endpoint plays on."""
@@ -454,6 +489,40 @@ class AudioEngine:
         self.restart_requested = True
         log.info("audio engine restart requested")
 
+    # -- echo cancellation (echo_cancel.py)
+
+    def _output_name(self, name):
+        """An output device's own name: the one macOS has as default now, for System default."""
+        return self._device_name(devices.default_ids()[1]) if name == SYSTEM_DEFAULT else name
+
+    def _check_cancellers(self):
+        """Each pass: the microphones whose endpoint has echo cancellation on get what plays on its own speaker, wherever in
+        the settings it is chosen. Another endpoint's speaker isn't in it: rooms rarely hear each other's."""
+        on = {ep["id"]: self._output_name(ep["output"]) for ep in self.config.get()["endpoints"]
+              if ep["echo_cancel"] and ep["enabled"] and not is_web(ep)}
+        self.played = {name: self.played.get(name) or Played() for name in on.values()}
+        for eid, mic in list(self.mics.items()):
+            mic.cancel_echo(self.played[on[eid]] if eid in on else None)
+
+    def note_playing(self, device, track, stream, samples, rate):
+        """samples are about to be written to an output stream: -> its Track, or None when nobody needs it. Trouble here never
+        stops the sound."""
+        played = self.played.get(device)
+        if played is None:
+            return None
+        try:
+            if track is None or track.played is not played:
+                track = played.track(rate)
+            track.write(samples, play_time(stream, rate))
+        except Exception as e:  # noqa: BLE001
+            log.warning("echo cancellation doesn't know what plays on %r: %r", device, e)
+        return track
+
+    def _echo_state(self, ep):
+        """For status(): off, starting, on, or error with what is wrong."""
+        c = self.mics[ep["id"]].canceller if ep["id"] in self.mics else None
+        return dict(c.state) if ep["echo_cancel"] and c is not None and not c.done else {"state": "off", "message": "off"}
+
     # -- status
 
     def _device_name(self, dev_id):
@@ -484,7 +553,8 @@ class AudioEngine:
                 if rec:
                     inp["recovered"] = rec
                 per.append({"id": ep["id"], "input": {"selected": ep["input"], **inp},
-                            "output": {"selected": ep["output"], **out}, "level": self._level(ep["id"], now)})
+                            "output": {"selected": ep["output"], **out}, "echo": self._echo_state(ep),
+                            "level": self._level(ep["id"], now)})
         ins = sorted({d.name for d in self.snap if d.inputs})
         outs = sorted({d.name for d in self.snap if d.outputs})
         d_in, d_out = devices.default_ids()
@@ -551,6 +621,7 @@ class AudioEngine:
                             ch.retry_at = now
                         self.pa_key = None
                 self._check_inputs(now)
+                self._check_cancellers()
                 self._check_outputs(now)
             except Exception:  # noqa: BLE001 -- the watchdog must never die
                 log.exception("audio watchdog error")
@@ -663,6 +734,7 @@ class AudioEngine:
                 log.info("chime %s on %r: %.0f ms from the request to the first write (read %.0f, open %.0f ms)",
                          os.path.basename(path), name, (time.monotonic() - asked) * 1000,
                          (t_read - asked) * 1000, (t_open - t_read) * 1000)
+                self.note_playing(self._output_name(name), None, stream, data, sr)
                 underflow = stream.write(data)
                 stream.stop()  # returns once the buffered audio has played
                 stream.close()
@@ -688,6 +760,7 @@ class OutputSink:
                     self.ch.stream.abort()
                 except Exception as err:  # noqa: BLE001
                     log.warning("cut failed: %r", err)
+                self.ch.cut_track()
                 self.ch.close("stopped")
 
     def drain(self, seconds):

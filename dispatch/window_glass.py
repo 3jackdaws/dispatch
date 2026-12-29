@@ -31,7 +31,7 @@ def reduce_transparency():
 
 
 def mark_script(origin, solid, full):
-    """The JavaScript that marks the page, for pages of origin (the notes viewer's) only."""
+    """The JavaScript that marks the page, for pages of origin (the companion site's) only."""
     return ("(() => { if (location.origin !== %s) return; const d = document.documentElement.dataset; "
             "d.macWindow = %s; if (%s) d.macFull = ''; else delete d.macFull; "
             "window.dispatchEvent(new Event('macwindow')); })()"

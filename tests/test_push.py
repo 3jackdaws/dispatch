@@ -170,7 +170,7 @@ class Devices(Base):
 
     def test_no_site_address_says_so(self):
         self.push.site = lambda: ""
-        self.assertIn("Status tab", self.push.info()[1]["reason"])
+        self.assertIn("Settings, Companion and phone", self.push.info()[1]["reason"])
         self.assertEqual(self.push.control("on", {"subscription": subscription()})[0], 400)
 
     def test_one_the_push_service_says_is_gone_is_removed_and_others_stay(self):
@@ -321,7 +321,8 @@ class Watching(Base):
 
     def test_a_workers_report_isnt_a_prompt_from_the_phone_that_started_it(self):
         self.poll()
-        self.turns = [user('[worker 1228-1000-abcd "Read the log" done] fine (Task: x. Full result: y)', 3, "Phone"), claude("It is done.", 4)]
+        report = {"id": "1228-1000-abcd", "title": "Read the log", "status": "done", "result": "fine"}
+        self.turns = [{**user('[worker 1228-1000-abcd "Read the log" done] fine (Task: x. Full result: y)', 3, "Phone"), "report": report}, claude("It is done.", 4)]
         self.assertEqual(self.poll(), [])
 
     def test_a_reply_that_waits_for_a_background_task(self):

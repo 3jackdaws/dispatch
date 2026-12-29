@@ -94,10 +94,12 @@ class Hook(unittest.TestCase):
 
 class Sending(unittest.TestCase):
     def test_only_the_words_are_typed_and_the_tags_kept_for_the_hook(self):
-        a = agent.Agent("/Users/me/notes", screen="screen", claude="claude", stamps=tempfile.mkdtemp())
+        a = agent.Agent("/Users/me/notes", screen="screen", claude="claude", stamps=tempfile.mkdtemp(),
+                        asks=tempfile.mkdtemp())
         typed, kept = [], []
-        with mock.patch.object(a, "running", return_value=True), mock.patch.object(a, "check_trusted"), \
-                mock.patch.object(a, "type", typed.append), \
+        with mock.patch.object(a, "running", return_value=True), mock.patch.object(a, "holding", return_value=False), \
+                mock.patch.object(a, "screen_pid", return_value=1), \
+                mock.patch.object(a, "type", lambda text, before_enter=None: typed.append(text) or True), \
                 mock.patch.object(prompt_meta, "write", lambda w, m, d: kept.append((w, m["endpoint"], d))):
             a.send("[from Office] what time is it [heard 4c26f5: 94% agree]")
             a.send("typed")

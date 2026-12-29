@@ -163,7 +163,7 @@ window.glass = (() => {
   }
   // Until iOS has given it a height again, a tap finds nothing on the page, but its click still comes, to the root: it is
   // given to what is drawn there, what floats first
-  const TAKES = 'button, a[href], input, textarea, select, summary, label, [role="button"]';
+  const TAKES = 'button, a[href], input, textarea, select, summary, label, [role="button"], [role="option"]';
   const FLOATS = 'dialog[open], .undo, .more-menu, .agent-panel, .tabbar, .micbar, .topbar, .side-head';
   document.addEventListener('click', (ev) => {
     if (!ev.isTrusted || sized() || !isOn() || ![root, body].includes(ev.target)) return;

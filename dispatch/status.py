@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-from . import __version__, home, house, places
+from . import __version__, home, house, places, supervisor
 from .log import LOG_PATH
 from .voice import agent as claude_agent
 from .watchdog import INTERVAL_SEC as WATCHDOG_INTERVAL_SEC, STATE_PATH as WATCHDOG_STATE
@@ -25,11 +25,10 @@ from .watchdog import read_state as read_watchdog_state
 
 OK, WARN, DOWN = "ok", "warn", "down"
 RANK = {OK: 0, WARN: 1, DOWN: 2}
-GROUPS = ["Launch agents", "Watchdog", "Service", "Notes viewer", "House agent", "Home Assistant", "Logs"]
+# "Notes viewer" is the companion site's group: a key that the pages match on, shown as "Companion site" (desk.js)
+GROUPS = ["App", "Watchdog", "Service", "Notes viewer", "House agent", "Home Assistant", "Logs"]
 CACHE_SEC = 5.0  # the result is reused this long (a few tabs or a reload don't run the checks again)
 WAIT_SEC = 6.0  # a check still running after this is reported as not answering
-PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LAUNCHD_DIR = os.path.join(PROJECT, "launchd")
 NOTES_LOCAL = os.environ.get("NOTES_VIEWER_STATUS_URL", "http://127.0.0.1:8890/healthz")
 LOG_WINDOW_SEC = 3600
 LOG_TAIL_BYTES = 2 << 20  # the log is read from its last 2 MB: an hour of lines is far less
@@ -49,43 +48,56 @@ def ago(seconds):
     return f"{int(seconds // 3600)} h"
 
 
-# -- launch agents ---------------------------------------------------------------------------------------------------
+# -- the app and its children -----------------------------------------------------------------------------------------
 
-LAUNCH_LABELS = ("local.dispatch", "local.dispatch-ui", "local.dispatch-notes",
-                 "local.dispatch-watchdog")  # the jobs this project ships
-
-
-def launch_jobs():
-    """The local.* labels this project ships: those in LAUNCH_LABELS, plus any other plist in launchd/ when the project
-    folder is there (the app bundle runs without it)."""
-    labels = set(LAUNCH_LABELS)
-    try:
-        labels |= {f[:-len(".plist")] for f in os.listdir(LAUNCHD_DIR) if f.startswith("local.") and f.endswith(".plist")}
-    except OSError:
-        pass
-    return sorted(labels)
+EXIT_SHOWN_SEC = 3600  # a child that ended by itself is a warning for this long
 
 
-def launchd_check(label, run=subprocess.run):
-    """One launchd job: loaded, its PID, and its last exit status."""
+def launchd_check(label=supervisor.APP, run=subprocess.run):
+    """The app's LaunchAgent, which starts it at login and after a crash: loaded, its PID, and its last exit status."""
     try:
         r = run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True, text=True, timeout=2)
     except (OSError, subprocess.TimeoutExpired) as e:
-        return item("Launch agents", label, DOWN, f"launchctl did not answer ({e})")
+        return item("App", label, DOWN, f"launchctl did not answer ({e})")
     if r.returncode:
-        return item("Launch agents", label, DOWN, "not loaded")
+        return item("App", label, WARN, "not loaded: the app won't start at login, or again after a crash (make app)")
     state = re.search(r"^\s+state = (.+)$", r.stdout, re.M)
     pid = re.search(r"^\s+pid = (\d+)$", r.stdout, re.M)
     exit_code = re.search(r"^\s+last exit code = (.+)$", r.stdout, re.M)
     last = exit_code.group(1).strip() if exit_code else ""
     if not pid:
-        status, detail = WARN, f"loaded, not running ({state.group(1).strip() if state else 'no state'})"
+        status, detail = WARN, (f"loaded, not running ({state.group(1).strip() if state else 'no state'}): an app opened "
+                                "without launchd isn't started again after a crash")
     else:
         status, detail = OK, f"running, pid {pid.group(1)}"
     if last and last not in ("(never exited)", "0"):
         status = WARN if status == OK else status
         detail += f"; last exit code {last}"
-    return item("Launch agents", label, status, detail)
+    return item("App", label, status, detail)
+
+
+def children_checks(now=None, ask=supervisor.ask):
+    """The app's children (supervisor.py): running, stopped by hand, or waiting to be started again."""
+    now = time.time() if now is None else now
+    try:
+        children = ask("status", timeout=2.0)["children"]
+    except (OSError, KeyError) as e:
+        return [item("App", "Services", WARN, f"the app did not answer ({e}): what it runs isn't known")]
+    out = []
+    for c in children:
+        if c["state"] == "running":
+            status, detail = OK, f"running, pid {c['pid']}, up {ago(now - c['started'])}"
+        elif c["state"] == "stopped":
+            status, detail = DOWN, "stopped by hand: start it on the Voice page, or open Dispatch again"
+        else:
+            status = DOWN
+            detail = "not running" + (f": {c['error']}" if c["error"] else "") + (
+                f", starting again in {max(0, c['next_at'] - now):.0f} s" if c["next_at"] else ", starting")
+        if c["last_exit_at"] and now - c["last_exit_at"] < EXIT_SHOWN_SEC:
+            status = WARN if status == OK else status
+            detail += f"; ended by itself {ago(now - c['last_exit_at'])} ago, last exit code {c['last_exit']}"
+        out.append(item("App", c["name"], status, detail))
+    return out
 
 
 # -- the service ---------------------------------------------------------------------------------------------------
@@ -101,15 +113,27 @@ def service_checks(svc, now=None):
             reason = (svc.loader or {}).get("reason") or "starting"
             out.append(item("Service", "Speech models", WARN, f"loading: {reason}"))
     else:
-        m = svc.models
-        out.append(item("Service", "Canary-Qwen (speech to text)", OK if m.asr is not None else DOWN,
-                        "loaded" if m.asr is not None else "not loaded"))
-        out.append(item("Service", "Parakeet (second opinion)", OK if m.checker is not None else WARN,
-                        "loaded" if m.checker is not None else "not loaded: dictation uses Canary-Qwen alone"))
+        out += speech_checks(svc.speech)
         out.append(item("Service", "Silero VAD (voice detection)", OK, "loaded"))
     out.append(tts_check(svc))
     out += endpoint_checks(svc)
     return out
+
+
+def speech_checks(speech):
+    """The main speech model and the backup (voice/speech.py)."""
+    info = speech.info()
+    rows = {m["id"]: m for m in info["models"]}
+    main, backup = rows[info["main"]], rows.get(info["backup"])
+    ready = main["state"] == "ready"
+    out = [item("Service", f"{main['name']} (speech to text)", DOWN if not ready else WARN if info["note"] else OK,
+                info["note"] or ("loaded" if ready else main["state"]))]
+    if backup is None:
+        return out + [item("Service", "Speech backup", OK, "none chosen: no second opinions")]
+    bad = backup["state"] in ("failed", "not downloaded")
+    detail = {"ready": "loaded for a second opinion", "downloaded": "loads when an agent asks for a second opinion"}
+    return out + [item("Service", f"{backup['name']} (speech backup)", WARN if bad else OK,
+                       detail.get(backup["state"], backup["state"]) + (f": {backup['why']}" if backup["why"] else ""))]
 
 
 def tts_check(svc):
@@ -145,7 +169,7 @@ def endpoint_checks(svc):
                 listening = "listening on" if b.continuous else "page connected, not listening"
                 out.append(item("Service", f"Endpoint {name}", OK, f"phone page connected, {listening}"))
             else:
-                out.append(item("Service", f"Endpoint {name}", WARN, "no phone page open (open the notes app on the phone)"))
+                out.append(item("Service", f"Endpoint {name}", WARN, "no phone page open (open the companion site on the phone)"))
             continue
         aud = audio_eps.get(ep["id"], {})
         inp, outp = aud.get("input", {}), aud.get("output", {})
@@ -164,15 +188,20 @@ def endpoint_checks(svc):
                          f"({rec['last_reason']})" + ("; it keeps failing" if rec.get("unstable") else ""))
             if rec.get("unstable") and status == OK:
                 status = WARN
+        echo = aud.get("echo") or {}
+        if echo.get("state", "off") != "off":
+            parts.append(f"echo cancellation: {echo['message']}")
+            if echo["state"] == "error" and status == OK:
+                status = WARN
         out.append(item("Service", f"Endpoint {name}", status, " · ".join(parts)))
     return out
 
 
-# -- the notes viewer and the house agent ---------------------------------------------------------------------------
+# -- the companion site and the house agent ------------------------------------------------------------------------
 
 def probe_http(url, method="GET", timeout=3.0, headers=None, opener=urllib.request.urlopen):
     """(HTTP status or None, error text or None) for one request, with a short timeout. An HTTP error is a status."""
-    # a named user agent: Cloudflare in front of the notes site refuses urllib's default one (403)
+    # a named user agent: Cloudflare in front of the companion site refuses urllib's default one (403)
     req = urllib.request.Request(url, method=method, headers={"User-Agent": "Dispatch-status/1.0", **(headers or {})})
     try:
         with opener(req, timeout=timeout) as res:
@@ -191,7 +220,7 @@ def notes_local_check(probe=probe_http):
 
 
 def notes_public_checks(settings, probe=probe_http):
-    """The notes site from outside (a HEAD, with no token), or nothing when its address isn't set."""
+    """The companion site from outside (a HEAD, with no token), or nothing when its address isn't set."""
     try:
         site = places.site(settings)
     except ValueError as e:
@@ -200,6 +229,10 @@ def notes_public_checks(settings, probe=probe_http):
         return []
     name = f"Public ({site.removeprefix('https://')})"
     code, err = probe(site + "/", method="HEAD", timeout=4.0)
+    if not places.site_on(settings):  # refused, or nothing there: as it should be
+        if code is not None and code < 400 or code == 401:
+            return [item("Notes viewer", name, WARN, f"switched off, but something still answers there (HTTP {code})")]
+        return [item("Notes viewer", name, OK, "switched off: only this Mac can open it")]
     if code is None:
         return [item("Notes viewer", name, DOWN, f"not reachable: {err}")]
     if code == 401:  # the viewer's answer without a token: reachable, as it should be
@@ -270,12 +303,12 @@ def watchdog_check(path=WATCHDOG_STATE, now=None):
     now = time.time() if now is None else now
     st = read_watchdog_state(path)
     if st is None:
-        return item("Watchdog", "Watchdog", WARN, "not reporting: no check written yet (make watchdog-install)")
+        return item("Watchdog", "Watchdog", WARN, "not reporting: no check written yet (make watchdog-restart)")
     age = now - float(st.get("checked", 0))
     if age > 3 * WATCHDOG_INTERVAL_SEC:
-        return item("Watchdog", "Watchdog", WARN, f"last check {ago(age)} ago: it has stopped (make watchdog-install)")
+        return item("Watchdog", "Watchdog", WARN, f"last check {ago(age)} ago: it has stopped (make watchdog-restart)")
     bad = [f"{label} {j.get('summary')}" for label, j in (st.get("jobs") or {}).items()
-           if j.get("summary") not in ("ok", "not loaded")]
+           if j.get("summary") not in ("ok", "stopped")]
     parts = [f"checks every {WATCHDOG_INTERVAL_SEC:.0f} s, last {ago(age)} ago"]
     if st.get("dry_run"):
         parts.append("dry run: restarts nothing")
@@ -339,7 +372,8 @@ def build(svc, now=None):
     """Every check, run in parallel with a short timeout each. A check that raises, or that doesn't finish in WAIT_SEC,
     is reported (as down, or warn for a timeout), so one broken check never hides the others."""
     now = time.time() if now is None else now
-    jobs = {"launch": lambda: [launchd_check(label) for label in launch_jobs()],
+    jobs = {"launch": lambda: [launchd_check()],
+            "children": lambda: children_checks(now),
             "service": lambda: service_checks(svc, now),
             "notes-local": lambda: [notes_local_check()],
             "notes-folder": lambda: folder_checks(svc.config.get()),
@@ -365,7 +399,7 @@ def build(svc, now=None):
 
 
 def _group_of(name):
-    return {"launch": "Launch agents", "service": "Service", "notes-local": "Notes viewer",
+    return {"launch": "App", "children": "App", "service": "Service", "notes-local": "Notes viewer",
             "notes-folder": "Notes viewer", "notes-public": "Notes viewer", "house": "House agent", "home": "Home Assistant", "watchdog": "Watchdog",
             "log": "Logs"}.get(name, "Service")
 

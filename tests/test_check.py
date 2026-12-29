@@ -1,36 +1,16 @@
-"""Parakeet's second opinion on each phrase (dispatch/check.py, voice/parakeet.py): the agreement with Canary-Qwen,
-the word diff, the check's storage, and that sending a phrase doesn't wait for it. Parakeet is a fake here: nothing is
-loaded. Run with `make test`.
+"""A second opinion compared with what the main model wrote (dispatch/check.py, voice/parakeet.py): the agreement, the word
+diff and the check's storage. Nothing is loaded. How one is asked for is in test_speech_models.py. Run with `make test`.
 """
 import os
 import sys
 import tempfile
-import threading
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dispatch import check, transcripts  # noqa: E402
 from dispatch.voice import parakeet  # noqa: E402
-from dispatch.voice.parakeet import Checker  # noqa: E402
-from test_wake_window import Speech, hear, make_vi  # noqa: E402
-
-
-class FakeParakeet:
-    """A model that answers with a fixed text, after the gate opens (if there is one)."""
-    model_name = "fake-parakeet"
-
-    def __init__(self, text, gate=None, words=None):
-        self.text, self.gate, self.words, self.calls = text, gate, words, []
-
-    def transcribe(self, clip):
-        self.calls.append(len(clip))
-        if self.gate is not None:
-            self.gate.wait(5)
-        return {"text": self.text, "mean_confidence": 0.9, "min_confidence": 0.4, "ms": 7.0,
-                **({"words": self.words} if self.words is not None else {})}
 
 
 class Agreement(unittest.TestCase):
@@ -175,73 +155,6 @@ class Summary(unittest.TestCase):
         self.assertIsNone(c["mean_confidence"])
 
 
-class CheckerWorker(unittest.TestCase):
-    def test_a_submitted_clip_is_checked_on_its_own_thread(self):
-        done = threading.Event()
-        got = []
-        checker = Checker(lambda: FakeParakeet("the lights"))
-        self.assertTrue(checker.submit([0.0] * 10, "the lights", lambda c: (got.append(c), done.set())))
-        self.assertTrue(done.wait(5))
-        self.assertEqual(got[0]["agreement"], 1.0)
-        self.assertEqual(got[0]["model"], "fake-parakeet")
-
-    def test_a_queue_that_is_full_refuses_instead_of_waiting(self):
-        gate = threading.Event()
-        fake = FakeParakeet("x", gate)
-        checker = Checker(lambda: fake, depth=1)
-        self.assertTrue(checker.submit([0.0], "x", lambda c: None))
-        while not fake.calls:  # the worker has taken the first clip
-            pass
-        self.assertTrue(checker.submit([0.0], "x", lambda c: None))  # waits in the queue
-        self.assertFalse(checker.submit([0.0], "x", lambda c: None))  # no room: refused at once
-        gate.set()
-
-    def test_a_model_that_fails_reports_an_error_on_the_phrase(self):
-        class Broken:
-            def transcribe(self, clip):
-                raise RuntimeError("out of memory")
-        done = threading.Event()
-        got = []
-        with self.assertLogs("dispatch.parakeet", "ERROR"):
-            Checker(Broken).submit([0.0], "x", lambda c: (got.append(c), done.set()))
-            self.assertTrue(done.wait(5))
-        self.assertEqual(got, [{"error": "out of memory"}])
-
-
-class PhraseCheck(unittest.TestCase):
-    """A finished phrase is sent at once; its record gets Parakeet's check when Parakeet is done with it."""
-
-    def setUp(self):
-        self.kept, self.arrived = [], threading.Event()
-        self.vi = make_vi()
-        self.vi.keep = lambda e: (self.kept.append(e), self.arrived.set())
-        self.vi.permit = lambda action: (True, None)
-        self.vi.name = "test"
-
-    def test_sending_does_not_wait_for_parakeet_and_the_check_follows(self):
-        gate = threading.Event()
-        self.vi.checker = Checker(lambda: FakeParakeet("Computer list the pull requests", gate))
-        hear(self.vi, Speech.blocks("Computer list the pull requests") + Speech.silence())
-        self.assertEqual(self.vi.target.text, "list the pull requests")  # typed while Parakeet is still on the clip
-        self.assertEqual(self.kept, [])
-        gate.set()
-        self.assertTrue(self.arrived.wait(5))
-        self.assertEqual(self.kept[0]["check"]["agreement"], 1.0)
-        self.assertEqual(self.kept[0]["outcome"], "dictated")
-        self.assertNotIn("clip", self.kept[0])  # the audio is never in the record
-
-    def test_a_phrase_parakeet_heard_nothing_of_is_flagged(self):
-        self.vi.checker = Checker(lambda: FakeParakeet(""))
-        hear(self.vi, Speech.blocks("Computer list the pull requests") + Speech.silence())
-        self.assertTrue(self.arrived.wait(5))
-        self.assertTrue(self.kept[0]["check"]["heard_nothing"])
-
-    def test_without_a_checker_the_record_has_no_check(self):
-        hear(self.vi, Speech.blocks("Computer list the pull requests") + Speech.silence())
-        self.assertEqual(len(self.kept), 1)
-        self.assertNotIn("check", self.kept[0])
-
-
 class StoredCheck(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -327,11 +240,7 @@ class WordSignals(unittest.TestCase):
 
     def test_the_words_are_kept_on_the_check(self):
         words = [{"w": "the", "s": 0.0, "e": 0.2, "c": 0.9, "db": -20.0, "v": 1.0}]
-        done, got = threading.Event(), []
-        checker = Checker(lambda: FakeParakeet("the", words=words))
-        checker.submit([0.0] * 10, "the", lambda c: (got.append(c), done.set()))
-        self.assertTrue(done.wait(5))
-        self.assertEqual(got[0]["words"], words)
+        self.assertEqual(check.summary("the", "the", words=words)["words"], words)
         self.assertNotIn("words", check.summary("the", "the"))  # a model that gives none: no words at all
 
     def test_each_column_gets_canary_confidence_parakeet_confidence_and_volume(self):

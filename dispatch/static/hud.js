@@ -16,7 +16,9 @@ let settings = { enabled: true, height: 50 } // the service's "hud" settings
 let endpoints = [] // the service's endpoints (settings), for the name of the one the prompt is said in
 const subagents = {} // agent directory -> its sub-agents (the service's subagents events)
 const workers = {} // agent directory -> the dispatch work workers reporting to it (the service's workers events)
-// (the event stream starts with both lists for every agent, so a HUD opened later has them before they change)
+const asks = {} // agent directory -> what it and its workers ask (the service's asks events)
+const hushed = new Set() // questions the HUD was dismissed over: they don't bring it up again
+// (the event stream starts with these lists for every agent, so a HUD opened later has them before they change)
 
 const panel = msg => { try { window.webkit.messageHandlers.hud.postMessage(msg) } catch (e) {} }
 const el = (tag, className, ...kids) => {
@@ -50,9 +52,38 @@ function update (ev) {
 // Done (the menu bar app calls this) and the linger timeout (the menu bar app's timer, see menubar.py): the HUD goes
 // away, and the next wake may still continue it.
 function dismiss () {
+  for (const a of openAsks()) hushed.add(a.id)
   setHud(null)
   render()
 }
+
+// -- what the sessions ask (asks.js): the cards under the conversation, the one part of the HUD that takes clicks besides Done
+
+const openAsks = () => Object.values(asks).flat().filter(a => !hushed.has(a.id))
+
+function asked (ev) {
+  asks[ev.directory] = ev.asks
+  setHud(window.chat.hudAsks(hud, openAsks(), ev.directory))
+  render()
+}
+
+const askOpts = {
+  icon, type: false, // the panel never has the keyboard, so an answer in the user's own words is for the Agent page
+  send: async (id, given) => {
+    const r = await fetch(`/v1/asks/${id}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(given) })
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`)
+  }
+}
+
+// Where the panel takes clicks: the cards, as far as they are in view ([left, top, width, height] in the page)
+function cardAreas () {
+  const view = $('#body').getBoundingClientRect()
+  return [...$('#asks').children].map(c => c.getBoundingClientRect()).map(r => {
+    const top = Math.max(r.top, view.top), bottom = Math.min(r.bottom, view.bottom)
+    return [r.left, top, r.width, bottom - top].map(Math.round)
+  }).filter(r => r[3] > 0)
+}
+new ResizeObserver(() => { if (hud) render(true) }).observe($('#asks')) // a card was opened, or says something
 
 // The newest always shows: when it's all too tall, the oldest go off the top.
 const toBottom = () => { $('#body').scrollTop = $('#body').scrollHeight }
@@ -92,6 +123,10 @@ async function readLevels () {
 
 const endpointName = id => (endpoints.find(e => e.id === id) || {}).name || ''
 const of = lists => (Object.entries(lists).find(([d]) => window.chat.sameDir(d, hud.dir)) || [])[1] || []
+const withNeeds = list => {
+  const ids = new Set(openAsks().map(a => a.worker && a.worker.id))
+  return list.map(w => ({ ...w, needs: ids.has(w.id) }))
+}
 const STATE = { refused: 'not run' } // a card's state as its pill says it, if not its event
 
 // The well's icon and the status row, from chat.hudBar (again each second: the time it's been working)
@@ -115,10 +150,12 @@ function words () {
     w.replaceChildren(hud.text + (hud.text && hud.partial ? ' ' : ''), el('span', 'partial', hud.partial), el('span', 'caret'))
   } else if (hud.state === 'notice') {
     const e = cards.length === 1 ? cards[0].entry || {} : null
-    w.textContent = e ? e.label || (e.kind === 'action' ? e.prompt : null) || { timer: 'Timer', alarm: 'Alarm' }[e.kind] || 'Schedule'
+    w.textContent = e ? e.label || (e.kind === 'action' ? window.chat.cardPrompt(e.prompt) : null) || { timer: 'Timer', alarm: 'Alarm' }[e.kind] || 'Schedule'
       : `${hud.where} · ${cards.length} notices`
+  } else if (hud.state === 'asks') {
+    w.textContent = `${hud.where} needs you`
   } else {
-    w.textContent = hud.state === 'command' ? hud.command.title : hud.text
+    w.textContent = hud.state === 'command' ? hud.command.title : window.chat.wellText(hud.text)
   }
 }
 
@@ -173,9 +210,12 @@ function toolStep (m) {
 
 const foldStep = run => step('steps', [`${run.length} steps`, ' · ', el('code', '', run[run.length - 1].text)], '✓', 'fold')
 
-// A worker's report to the agent: the worker's tile, its title, how it went and the start of what it said
-const reportStep = r => step('worker', [el('b', '', r.title || r.id), ` ${r.status} · `, r.result.replace(/\s+/g, ' ')],
-  r.failed ? '✕' : '✓', 'report')
+// A worker's report to the agent: the worker's tile, its title and how it went
+const reportStep = r => step('worker', [el('b', '', `Worker report: ${r.title || r.id}`), ` · ${r.status}`],
+  r.failed ? '✕' : '✓', r.failed ? 'report failed' : 'report')
+
+// A scheduled request to the agent: what is asked, in a line
+const scheduledStep = s => step('repeat', [el('b', '', 'Scheduled request'), ` · ${s.request.replace(/\s+/g, ' ')}`], '', 'report')
 
 // A session command among the steps: its tile, and how it went
 const commandStep = ev => step('command', [el('b', '', ev.title), ev.detail ? ` · ${ev.detail}` : ''],
@@ -218,6 +258,8 @@ function render (listsOnly = false) {
     if (x.role === 'tool') { items.push(toolStep(x)); continue }
     const r = x.role === 'user' && chat.workerReport(x.text)
     if (r) { items.push(reportStep(r)); continue }
+    const s = x.role === 'user' && chat.scheduledRequest(x.text)
+    if (s) { items.push(scheduledStep(s)); continue }
     items.push(chat.message(x))
     const caption = x.role === 'user' && chat.fromCaption(x.from)
     if (caption) items.push(el('li', 'from', caption))
@@ -233,12 +275,13 @@ function render (listsOnly = false) {
     items[items.length - 1].querySelector('.s').append(el('span', 'spin'))
   }
   $('#log').replaceChildren(...items)
-  $('#tiles').replaceChildren(...chat.entryItems(chat.hudEntries(hud, of(subagents), of(workers)))) // no clicks on the HUD
+  $('#tiles').replaceChildren(...chat.entryItems(chat.hudEntries(hud, of(subagents), withNeeds(of(workers))))) // no clicks on these
+  window.asks.show($('#asks'), openAsks(), askOpts)
   toBottom()
   if (!listsOnly || !lingered) lingered = { ms: chat.hudLinger(hud), at: Date.now() }
-  const linger = lingered.ms == null ? null : Math.max(1, lingered.ms - (Date.now() - lingered.at))
+  const linger = lingered.ms == null || openAsks().length ? null : Math.max(1, lingered.ms - (Date.now() - lingered.at))
   const done = Math.round($('#well').getBoundingClientRect().top + DONE_Y)
-  panel({ show: true, height: Math.ceil(document.body.getBoundingClientRect().height), linger, done })
+  panel({ show: true, height: Math.ceil(document.body.getBoundingClientRect().height), linger, done, cards: cardAreas() })
 }
 
 setInterval(() => { // the cards' countdowns and the time the agent's been working, where the page's timers run
@@ -253,6 +296,7 @@ es.onmessage = m => {
   if (ev.event === 'settings') { settings = ev.config.hud; endpoints = ev.config.endpoints || []; return render() }
   if (ev.channel === 'schedule') return update(ev)
   if (ev.channel !== 'voice') return
+  if (ev.event === 'asks') return asked(ev)
   if (ev.event === 'subagents' || ev.event === 'workers') {
     (ev.event === 'subagents' ? subagents : workers)[ev.directory] = ev[ev.event]
     if (hud && window.chat.sameDir(ev.directory, hud.dir)) render(true)

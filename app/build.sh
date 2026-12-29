@@ -30,7 +30,7 @@ rm -rf "$STAGE/Contents/lib/python3.12/site-packages"
 cp -cR "$ROOT/.venv/lib/python3.12/site-packages" "$STAGE/Contents/lib/python3.12/site-packages"
 
 # 3. the app's code: the service, the menu bar item, the HUD (static/) and the entry script (the window shows the
-#    notes viewer, which runs from the repo)
+#    companion site, which runs from the repo)
 rsync -a --exclude __pycache__ --exclude notes_viewer "$ROOT/dispatch" "$STAGE/Contents/Resources/dispatch/"
 cp "$ROOT/menubar.py" "$ROOT/app/entry.py" "$STAGE/Contents/Resources/dispatch/"
 printf '%s\n' "$ROOT" > "$STAGE/Contents/Resources/dispatch/checkout.txt"  # where this copy came from (dispatch/places.py)

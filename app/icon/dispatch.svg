@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
   <!-- Dispatch's icon, full-bleed: the HUD's glass slab as the whole icon, its well with the voice level and the
        steps as tiles under it. The PNGs are made from it by app/make_icon.py (the Mac app, in the macOS shape) and
-       dispatch/notes_viewer/make_icons.py (the notes site and the Android launcher). -->
+       dispatch/notes_viewer/make_icons.py (the companion site and the Android launcher). -->
   <defs>
     <!-- the desktop behind the HUD; the whole icon is the slab frosting it -->
     <g id="ground">

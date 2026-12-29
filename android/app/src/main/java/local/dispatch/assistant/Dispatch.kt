@@ -8,7 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-/** The phone endpoint's routes on the notes site (docs/notes-viewer-security.md), as the notes app's page uses them
+/** The phone endpoint's routes on the companion site (docs/notes-viewer-security.md), as the companion site's page uses them
  *  (notes_viewer/static/phone.js): one event stream is the session; the microphone and the talk button are POSTs. The
  *  token goes as the site's cookie, and each POST carries the header the site asks of its controls. */
 class Dispatch(private val site: Site, endpoint: String = "phone") {
@@ -62,7 +62,7 @@ class Dispatch(private val site: Site, endpoint: String = "phone") {
         return try { read(conn) } finally { conn.disconnect() }
     }
 
-    /** The notes agent's current session, as the notes app's Agent page reads it (GET /api/agent: that session only):
+    /** The notes agent's current session, as the companion site's Agent page reads it (GET /api/agent: that session only):
      *  -> (HTTP status, its ETag, the JSON; null when unchanged since etag, a 304). */
     fun agent(etag: String?): Triple<Int, String?, JSONObject?> {
         val conn = open("${site.base}/api/agent")

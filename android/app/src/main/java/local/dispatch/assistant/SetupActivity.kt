@@ -20,7 +20,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.io.IOException
 
-/** The app's own screen: the notes site's link (its address and token), the microphone permission, the way to make this
+/** The app's own screen: the companion site's link (its address and token), the microphone permission, the way to make this
  *  the digital assistant, and a try. */
 class SetupActivity : Activity() {
     private lateinit var siteView: TextView
@@ -50,7 +50,7 @@ class SetupActivity : Activity() {
             "the screen's talk button (or a volume key) while you talk and let go; hands-free, a pause sends it. The " +
             "reply is spoken and shown here.")
 
-        text("1. The notes site", 18f)
+        text("1. The companion site", 18f)
         siteView = text("")
         linkBox = EditText(this).apply {
             hint = "https://…/?token=…"
@@ -58,7 +58,7 @@ class SetupActivity : Activity() {
             isSingleLine = true
         }
         col.addView(linkBox)
-        text("Scan the Phone setup code (Dispatch's web page on the Mac, Status tab), or paste the notes site's link " +
+        text("Scan the Phone setup code (Dispatch's web page on the Mac, Settings, Companion and phone), or paste the companion site's link " +
             "(the one with ?token=).")
         button("Scan the setup code") { scan() }
         button("Paste and save") {
@@ -120,7 +120,7 @@ class SetupActivity : Activity() {
     private fun save(link: String = linkBox.text.toString()) {
         val site = Site.parse(link)
         if (site == null) {
-            siteView.text = "That isn't the notes site's link (https://…/?token=…)."
+            siteView.text = "That isn't the companion site's link (https://…/?token=…)."
             return
         }
         val current = Site.load(this)
@@ -132,7 +132,7 @@ class SetupActivity : Activity() {
         if (isFinishing) return
         AlertDialog.Builder(this)
             .setTitle("Use this site?")
-            .setMessage("${site.base}\n\nWhat you say to Dispatch on this phone will be sent there. Continue only if this is your own notes site.")
+            .setMessage("${site.base}\n\nWhat you say to Dispatch on this phone will be sent there. Continue only if this is your own companion site.")
             .setPositiveButton("Use it") { _, _ -> store(site) }
             .setNegativeButton("Cancel", null)
             .show()

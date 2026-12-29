@@ -1,15 +1,17 @@
-"""A second opinion on each phrase: what the non-LLM model (Parakeet, voice/parakeet.py) heard, compared with what
-Canary-Qwen heard. Stdlib only, so tests/ can import it.
+"""A second opinion on a prompt: what the backup model heard in the same audio, compared with what the main model wrote. Stdlib
+only, so tests/ can import it.
 
-Parakeet only writes what it hears, so where the two disagree, Canary is the one to doubt (it can invent fluent text
+The names here are from when the two were always Canary-Qwen (the main model) and Parakeet (the second): "canary" is the main
+model's side and "parakeet" the second's, whichever they are now (speech_models.names says). They stay, as stored records and
+the API have them.
+
+Parakeet only writes what it hears, so where those two disagree, Canary is the one to doubt (it can invent fluent text
 from noise). The agreement is a word error rate between the two texts, both normalised (lowercase, no punctuation),
 that gives part credit for a near-miss: a word spelled or sounding nearly the same ("Lee" and "Lane", "requests" and
 "request", "okay" and "ok") costs less than a whole word. It's over the longer of the two, so 1.0 is the same words
-and 0.0 is nothing in common.
+and 0.0 is nothing in common. It was studied with that pair only.
 """
 import re
-import threading
-import time
 
 
 def normalise(text):
@@ -188,42 +190,3 @@ def summary(canary, parakeet_text, mean_confidence=None, min_confidence=None, ms
     if words is not None:
         out["words"] = list(words)
     return out
-
-
-class Pending:
-    """A phrase's check that may still be coming (Parakeet runs on its own thread): set(check) when it's in, wait() for
-    it, and then(fn) to have fn(check) called once it's in (at once, if it already is). canary: what Canary-Qwen heard."""
-
-    def __init__(self, canary):
-        self.canary, self.check = str(canary or ""), None
-        self.done = threading.Event()
-        self.lock = threading.Lock()
-        self.fns = []
-
-    def set(self, check):
-        with self.lock:
-            self.check, fns, self.fns = check, self.fns, None
-        self.done.set()
-        for fn in fns:
-            fn(check)
-
-    def then(self, fn):
-        with self.lock:
-            if self.fns is not None:
-                self.fns.append(fn)
-                return
-        fn(self.check)
-
-    def wait(self, timeout):
-        return self.check if self.done.wait(timeout) else None
-
-
-def prompt_agreement(pending, timeout=1.0):
-    """The agreement over the phrases of one prompt (Pending checks), waiting up to timeout in all for the ones still
-    coming. None when none of them has Parakeet's text in time (Parakeet busy, failed or slow)."""
-    deadline = time.monotonic() + timeout
-    checked = [(p.canary, c["text"]) for p in pending
-               if isinstance(c := p.wait(max(0.0, deadline - time.monotonic())), dict) and "text" in c]
-    if not checked:
-        return None
-    return round(agreement(" ".join(a for a, _ in checked), " ".join(b for _, b in checked)), 3)

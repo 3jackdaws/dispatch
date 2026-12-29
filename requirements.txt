@@ -8,8 +8,10 @@ numpy==2.5.5
 sounddevice==0.5.6
 soundfile==0.14.0
 huggingface-hub==2.8.0
+livekit==1.4.0  # echo cancellation: WebRTC's canceller, the only part used. Without it, only that is off
 
-# Speech to text: Canary-Qwen and the speaker check (NeMo), Parakeet, the voice detector
+# Speech to text: Canary-Qwen and the speaker check (NeMo), Parakeet, the voice detector. Cohere Transcribe 2 Nano needs
+# nothing more: it is part of transformers from 5.27.0
 # NeMo from git, at this commit: Canary-Qwen's code (speechlm2) as it was tested
 nemo-toolkit[asr] @ git+https://github.com/NVIDIA/NeMo.git@ccd7dcc6de47e87d36725aec311e8397f1740e76
 peft==0.22.0  # Canary-Qwen's LoRA. NeMo's own extra for it (speechlm2) can't be installed: it asks for a pre-release
@@ -25,7 +27,7 @@ misaki[en]==0.9.4  # Kokoro's English text processing, which mlx-audio leaves ou
 # misaki would download this on first use, with pip, which a uv venv doesn't have
 en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 
-# The notes viewer
+# The companion site
 cryptography==51.0.1  # notifications (Web Push): the key pairs, the signature and the encryption. Without it, only they are off
 
 # The menu bar, the HUD and the window

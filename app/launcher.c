@@ -4,8 +4,8 @@
  * so macOS (Activity Monitor, Login Items, TCC prompts) sees the app, not "python".
  *
  * The same executable runs both processes of the app, with different arguments:
- *   "Dispatch"            the UI (menu bar, HUD, web UI window), started by local.dispatch-ui
- *   "Dispatch" --service  the service (speech, TTS, HTTP on 127.0.0.1:8881), started by local.dispatch
+ *   "Dispatch"            the UI (menu bar, HUD, web UI window), started by launchd (local.dispatch-ui)
+ *   "Dispatch" --service  the service (speech, TTS, HTTP on 127.0.0.1:8881), started by the UI (supervisor.py)
  * Every argument after the executable is passed to the entry script as sys.argv[1:].
  */
 #include <dlfcn.h>

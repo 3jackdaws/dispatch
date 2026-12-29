@@ -1,4 +1,4 @@
-"""Notes viewer: path confinement, listing, transcript reading, token and read-only rules. No audio, no real notes.
+"""Companion site: path confinement, listing, transcript reading, token and read-only rules. No audio, no real notes.
 
 Run: .venv/bin/python -m unittest discover -s tests -v
 """
@@ -749,7 +749,7 @@ WORKERS = {w["id"]: w for w in (
 
 
 class _Relay(unittest.TestCase):
-    """The notes viewer in front of a fake Dispatch (FakeService), with a request helper."""
+    """The companion site in front of a fake Dispatch (FakeService), with a request helper."""
 
     @classmethod
     def setUpClass(cls):
@@ -910,25 +910,30 @@ class VoiceControl(_Relay):
                 status, _ = self.call(f"/api/voice/service/{action}", headers=self.ok_headers(), body={})
                 self.assertEqual(status, 404)
 
-    def test_service_actions_map_to_launchctl(self):
-        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
-        loaded = subprocess.CompletedProcess([], 0, "\tstate = running\n\tpid = 42\n", "")
-        with mock.patch.object(voice_control.subprocess, "run", run):
-            run.return_value = loaded
-            self.assertEqual(voice_control.loaded(), (True, "running", 42))
-            run.return_value = subprocess.CompletedProcess([], 0, "", "")
-            run.reset_mock()
-            voice_control.service_action("restart")
-            self.assertEqual(run.call_args[0][0][1:], ["kickstart", "-k", f"gui/{os.getuid()}/local.dispatch"])
-            run.reset_mock()
-            voice_control.service_action("stop")
-            self.assertEqual(run.call_args[0][0][1], "bootout")
-            run.reset_mock()
-            run.return_value = subprocess.CompletedProcess([], 113, "", "not loaded")
-            self.assertEqual(voice_control.service_action("stop")["output"], "already stopped")
-            run.reset_mock()
-            voice_control.service_action("start")
-            self.assertEqual(run.call_args[0][0][1], "bootstrap")
+    def test_service_actions_are_asked_of_the_app(self):
+        asked = []
+
+        def ask(do, name=None, timeout=None):
+            asked.append((do, name))
+            return {"ok": True, "children": [{"name": "local.dispatch", "wanted": True, "state": "running", "pid": 42}]}
+        self.assertEqual(voice_control.loaded(ask), (True, "running", 42))
+        for action in ("restart", "stop", "start"):
+            self.assertTrue(voice_control.service_action(action, ask)["ok"])
+        self.assertEqual(asked[1:], [(a, "local.dispatch") for a in ("restart", "stop", "start")])
+
+        def gone(*a, **k):
+            raise ConnectionRefusedError
+        self.assertEqual(voice_control.loaded(gone), (False, None, None))
+        self.assertFalse(voice_control.service_action("start", gone)["ok"])
+
+    def test_the_phone_can_only_switch_the_notes_site_off(self):
+        with mock.patch.object(voice_control, "_call", return_value=(200, {"ok": True})) as call:
+            for body in ({"on": True}, {}, {"on": False, "folder": "/"}, [1]):
+                self.assertEqual(self.call("/api/voice/site", headers=self.ok_headers(), body=body)[0], 400)
+            call.assert_not_called()
+            self.assertEqual(self.call("/api/voice/site", body={"on": False})[0], 401)
+            self.assertEqual(self.call("/api/voice/site", headers=self.ok_headers(), body={"on": False})[0], 200)
+            call.assert_called_once_with("POST", "/v1/config", {"notes": {"site_on": False}})
 
     def test_the_transcription_stream_relays_only_what_the_dictation_bubble_needs(self):
         status, _, body = self.raw("/api/voice/events", headers={"Cookie": f"nv_auth={self.token}"})
@@ -965,8 +970,7 @@ class VoiceControl(_Relay):
             return e.code, dict(e.headers), e.read()
 
     def test_the_service_action_route_is_token_gated_and_reports_failure(self):
-        fail = subprocess.CompletedProcess([], 5, "", "boom")
-        with mock.patch.object(voice_control.subprocess, "run", return_value=fail):
+        with mock.patch.object(voice_control, "service_action", return_value={"ok": False, "action": "restart", "output": "x"}):
             status, body = self.call("/api/voice/service/restart", headers=self.ok_headers(), body={})
         self.assertEqual(status, 500)
         self.assertFalse(json.loads(body)["ok"])

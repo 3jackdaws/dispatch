@@ -1,6 +1,6 @@
 /* The assistant screen's conversation. ListenActivity calls ui.* (evaluateJavascript) as things happen: each exchange
  * is the user's bubble (the live transcript), a line of status, and the agent's reply, rendered from Markdown with the
- * notes app's marked and DOMPurify (vendored from dispatch/notes_viewer/static/vendor at build time). The page has no
+ * companion site's marked and DOMPurify (vendored from dispatch/notes_viewer/static/vendor at build time). The page has no
  * network access and no bridge back to the app: a link is opened by the app, which sees the navigation. */
 (() => {
   'use strict';

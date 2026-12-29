@@ -1,10 +1,10 @@
-// Service worker for the notes viewer. Bump CACHE when the shell changes.
+// Service worker for the companion site. Bump CACHE when the shell changes.
 // App shell: network first (so a change shows on the next open), the cached copy when offline.
 // Content (/api/*): network first, cached copy when offline, marked X-From-Cache: 1 so the page doesn't put it in place of
-// a newer copy it has in memory. Never /api/voice/ or /api/desk/.
+// a newer copy it has in memory. Never /api/voice/, /api/desk/ or /api/agent-files.
 // An answer is read to its end before it is handed on or kept, never passed through as it comes: Safari ends a worker that
 // a new version replaces, and a picture it was still passing through stayed broken. One that came short is asked for again.
-const CACHE = 'notes-viewer-v57';
+const CACHE = 'notes-viewer-v61';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -13,16 +13,23 @@ const SHELL = [
   '/static/mac-window.css',
   '/static/glass.css',
   '/static/moves.css',
+  '/static/slash-menu.css',
   '/static/viewer.css',
+  '/static/agent-files.css',
+  '/static/asks.css',
+  '/static/asks.js',
   '/static/agent.js',
   '/static/desk.js',
   '/static/glass.js',
   '/static/screen-log.js',
   '/static/dismiss.js',
   '/static/hold-key.js',
+  '/static/speech-models.js',
+  '/static/slash-menu.js',
   '/static/memory.js',
   '/static/moves.js',
   '/static/viewer.js',
+  '/static/agent-files.js',
   '/static/push.js',
   '/static/app.js',
   '/static/mac-window.js',
@@ -63,8 +70,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith('/api/voice/') || url.pathname.startsWith('/api/desk/') || url.searchParams.has('download')) {
-    return; // the voice controls, the Mac's, the live streams and downloads: always the network, never cached
+  if (url.pathname.startsWith('/api/voice/') || url.pathname.startsWith('/api/desk/') || url.pathname.startsWith('/api/agent-files')
+    || url.searchParams.has('download') || req.headers.has('range')) {
+    return; // the voice controls, the Mac's, files from outside the notes folder, the live streams, audio and downloads: always
+    // the network, never cached
   } else if (url.pathname.startsWith('/api/')) {
     url.searchParams.delete('again'); // a picture asked for again (app.js) is the same picture
     event.respondWith(networkFirst(event, url.href));

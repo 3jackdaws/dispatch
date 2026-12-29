@@ -14,6 +14,10 @@
     const [, section = '', rest = ''] = /^#?\/?([^/]*)\/?(.*)$/.exec(hash || '');
     let path = rest;
     try { path = decodeURIComponent(rest); } catch (_) { /* as it is */ }
+    path = path.replace(/\?line=\d+$/, '');
+    if (section === 'agent-files') { // a list among the folders, and its files, whatever folders they are in
+      return { tab: 'files', section: path ? 'view' : 'files', path: path ? `agent-files/${path.replace(/\//g, '\\')}` : 'agent-files' };
+    }
     const tab = ['', 'files', 'view', 'search'].includes(section) ? 'files' : ['house', 'workers'].includes(section) ? 'agent' : section;
     return { tab, section: section || 'files', path: path.replace(/^\/+|\/+$/g, '') };
   }
@@ -25,6 +29,7 @@
     if (!from || from === to) return null;
     const a = place(from), b = place(to);
     if (a.tab !== b.tab) return 'tab';
+    if (a.tab === 'settings') return beside || !a.path === !b.path ? null : b.path ? 'in' : 'out'; // a group, and their list
     if (a.tab !== 'files' || b.section === 'search') return null; // a worker, or a search being typed
     if (a.section === 'search') return b.section === 'view' ? (beside ? 'note' : 'in') : null;
     const inside = (p, dir) => p !== dir && (!dir || p.startsWith(`${dir}/`));

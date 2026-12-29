@@ -22,13 +22,13 @@ import threading
 import time
 from pathlib import Path
 
-from .. import places, work
+from .. import asks, places, work
 from ..voice import agent as voice_runs
 from . import agent_view, files, voice_control
 
 try:
     from . import webpush
-except ImportError:  # the package cryptography isn't there: the rest of the notes viewer works without it
+except ImportError:  # the package cryptography isn't there: the rest of the companion site works without it
     webpush = None
 
 log = logging.getLogger("notes_viewer.push")
@@ -134,7 +134,7 @@ class Push:
         except ValueError:
             site = ""
         if not site:
-            raise Refused("The notes site's address isn't set: set it on the Mac, on the Status tab.")
+            raise Refused("The companion site's address isn't set: set it on the Mac, in Settings, Companion and phone.")
         return site
 
     # -- the page's calls: (HTTP status, answer)
@@ -325,7 +325,7 @@ def phone_reply(turns, phones):
     """The last prompt from a phone and Claude's answer to it, up to the next prompt: ((when, words), (when, text)); None when
     there is none, or no answer yet. A worker's report is a prompt from where its task was given, but not one of the user's."""
     last = next((i for i in range(len(turns) - 1, -1, -1) if turns[i]["role"] == "user" and turns[i].get("endpoint") in phones
-                 and not agent_view.worker_report(turns[i]["text"])), None)
+                 and not turns[i].get("report")), None)
     answer = next((t for t in turns[last + 1:] if t["role"] == "assistant"), None) if last is not None else None
     return ((turns[last]["time"], turns[last]["text"]), (answer["time"], answer["text"])) if answer else None
 
@@ -351,9 +351,9 @@ class Watcher:
     """Looks for what is worth a notification. The collaborators are given for tests."""
 
     def __init__(self, push, workers=notes_workers, session=notes_session, info=voice_runs.session_info, read=transcript,
-                 phones=phone_names, clock=time.time):
+                 phones=phone_names, clock=time.time, asked=asks.opened):
         self.push, self.workers, self.session, self.info, self.read = push, workers, session, info, read
-        self.phones, self.clock = phones, clock
+        self.phones, self.clock, self.open_asks = phones, clock, asked
         self.tasks = Tasks(clock)
         self.jobs = None  # worker id -> (its reports, whether it failed) as last seen; None: not looked yet
         self.asked = {}  # session -> since when it has been waiting for an answer, already told
@@ -403,10 +403,11 @@ class Watcher:
             if m.get("status") == work.RUNNING and m.get("session"):
                 waiting[m["session"]] = ("Worker needs an answer", m.get("title") or "", f"#/agent/worker/{m['id']}")
         if sid:
-            waiting[sid] = ("Dispatch needs an answer", "The agent is waiting for one on the Mac's screen.", "#/agent")
+            waiting[sid] = ("Dispatch needs an answer", "Open the conversation to answer.", "#/agent")
         infos = {s: self.info(s) or {} for s in waiting}
+        opened = {a.get("session"): a["at"] for a in reversed(self.open_asks())}  # a background sub-agent's leaves the session busy
         for s, words in waiting.items():
-            since = self.since(infos[s], "waiting")
+            since = self.since(infos[s], "waiting") or opened.get(s)
             if since is None:
                 self.asked.pop(s, None)
             elif s not in self.asked and self.clock() - since >= SETTLE_SEC:

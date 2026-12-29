@@ -43,7 +43,7 @@ android {
         }
     }
 
-    // The conversation screen renders replies with the notes app's own Markdown renderer and sanitizer (chat.html)
+    // The conversation screen renders replies with the companion site's own Markdown renderer and sanitizer (chat.html)
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/vendorAssets"))
 
     compileOptions {
@@ -58,7 +58,7 @@ kotlin {
     }
 }
 
-// marked and DOMPurify as the notes app has them (dispatch/notes_viewer/static/vendor), so a reply reads the same here
+// marked and DOMPurify as the companion site has them (dispatch/notes_viewer/static/vendor), so a reply reads the same here
 val vendorAssets = tasks.register<Copy>("vendorAssets") {
     from(rootProject.file("../dispatch/notes_viewer/static/vendor")) { include("marked.min.js", "purify.min.js") }
     into(layout.buildDirectory.dir("generated/vendorAssets/vendor"))

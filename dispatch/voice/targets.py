@@ -79,7 +79,8 @@ class AgentTarget:
 
     def __init__(self, agent, emit):
         self.agent, self.emit, self.text = agent, emit, ""
-        self.jobs = queue.Queue()
+        self.held = False  # a prompt waits for a question of the session's to be answered (agent.Agent.send)
+        self.jobs, self.lock = queue.Queue(), threading.Lock()
         threading.Thread(target=self.work, daemon=True).start()
 
     def ready(self):
@@ -92,8 +93,43 @@ class AgentTarget:
         self.text = self.text[:len(self.text) - n]
 
     def enter(self):
-        self.jobs.put(("send", self.text))
+        self.prompt(self.text)
         self.text = ""
+
+    def prompt(self, text):
+        """Send what the user said or typed. If it only names a choice of the question the session has open, it is that
+        question's answer (asks.named: never a permission's); if it can't be answered so after all, it is a prompt."""
+        from .. import asks, prompt_meta
+        words, meta = prompt_meta.split(text)
+        try:
+            found = None if (meta or {}).get("check") else asks.named(self.agent.name, words, self.agent.asks)
+        except Exception:  # noqa: BLE001 -- then it's a prompt
+            found = None
+        if not found:
+            return self.queue(text)
+
+        def choose():
+            try:
+                asks.answer(*found, root=self.agent.asks)
+            except (LookupError, ValueError, OSError):
+                return self.queue(text)
+            self.emit({"event": "agent", "did": "answer", "session": self.agent.name, "text": words})
+        threading.Thread(target=choose, daemon=True).start()
+
+    def queue(self, text):
+        """Queue a prompt. It takes its place among all of the session's prompts now (asks.ticket), not when those before it have
+        gone: so it is in the list of held ones, in its order, and is still there after Dispatch was restarted."""
+        from .. import asks
+        with self.lock:
+            try:
+                mine = asks.ticket(self.agent.name, text, self.agent.path, self.agent.asks)
+            except OSError:  # then it takes it when it is its turn here
+                mine = None
+            self.jobs.put(("send", text, mine))
+
+    def flush(self):
+        """Send the prompts that a process which is gone left waiting (asks.py)."""
+        self.jobs.put(("flush", None, None))
 
     def command(self, cmd, said="", emit=None, say=None):
         """Do a session command (session_commands.Command), said as `said`, after what's queued for the session (at once
@@ -128,25 +164,39 @@ class AgentTarget:
             report("done", done.title, done.spoken, done.detail, session())
             if cmd.kind in ("clear", "new"):
                 emit({"event": "agent", "did": cmd.kind, "session": self.agent.name, "text": None})
+        now = cmd.kind in session_commands.NOW
+        if not now and (self.held or session_commands.asked(self.agent)):
+            if cmd.kind != "new":  # (a new session ends the question)
+                return report("failed", spec.failed, f"{spec.failed}. {session_commands.ASKED}", session_commands.ASKED, session()) or cid
+            now = True
         report("running")
-        if cmd.kind in session_commands.NOW:
+        if now:
             threading.Thread(target=do, daemon=True).start()
         else:
-            self.jobs.put(("command", do))
+            self.jobs.put(("command", do, None))
         return cid
 
     def work(self):
         while True:
-            kind, text = self.jobs.get()
+            kind, text, mine = self.jobs.get()
             if kind == "command":
                 text()  # it reports its own outcome
                 continue
             try:
-                self.agent.send(text)
+                if kind == "flush":
+                    self.agent.flush()
+                    continue
+                self.agent.send(text, on_held=self.on_held, mine=mine)
             except Exception as e:  # noqa: BLE001 -- report it and keep the thread for the next prompt
                 self.emit({"event": "error", "message": f"Claude Code agent: {e}"})
                 continue
+            finally:
+                self.held = False
             self.emit({"event": "agent", "did": kind, "session": self.agent.name, "text": text})
+
+    def on_held(self):
+        self.held = True
+        self.emit({"event": "agent", "did": "hold", "session": self.agent.name, "text": None})
 
 
 class AgentRegistry:

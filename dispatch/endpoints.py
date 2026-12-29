@@ -3,7 +3,7 @@
 An endpoint listens for wake phrases on its own microphone and answers on its own speaker. What it may do is a set of
 capabilities, one per kind of action a wake phrase can start. check() is what the voice pipeline asks before anything
 runs, so the rule holds in the service, not only in the web UI. Two kinds exist. "local" is a device on this Mac, chosen
-by name. "web" is a phone: the notes app's page in the phone's browser is its microphone and speaker (browser.py), so it
+by name. "web" is a phone: the companion site's page in the phone's browser is its microphone and speaker (browser.py), so it
 has no device here, and its input and output are web_device(id). Stdlib only, so tests/ can import it.
 
 The global wake phrases (voice.wake_phrases) are the phrases there are, each with its default action. An endpoint picks
@@ -172,11 +172,20 @@ def new(name, input, output, preset="private", id=None, enabled=True, kind="loca
                       "input": input, "output": output, "permissions": PRESETS[preset], "wake_phrases": None})
 
 
+def hold_setting(value):
+    """A local endpoint's hold to talk from the keyboard (hold_key.py has its rules): {enabled, keys, action}, off at first."""
+    v = value if isinstance(value, dict) else {}
+    keys = v.get("keys")
+    return {"enabled": v.get("enabled") is True, "keys": [str(k) for k in keys] if isinstance(keys, list) else [],
+            "action": str(v.get("action") or "").strip()}
+
+
 def normalise(ep):
     """A stored endpoint with every field. A file that leaves some out gets them off (least privilege), except that
     the endpoint is enabled unless it says otherwise. Its wake phrases come out in the one stored form (wake_list). An
     unknown kind is a local endpoint. A web endpoint's input and output are always its page's (web_device), and only
-    it has a talk_action (see talk_target)."""
+    it has a talk_action (see talk_target). Only a local one has a hold_key: None on a web one. echo_cancel (echo_cancel.py) is off unless it says so, and
+    always on a web one, whose page has the browser's own."""
     perms = ep.get("permissions") or {}
     eid = str(ep.get("id") or slug(ep.get("name", "")))
     kind = ep.get("kind") if ep.get("kind") in KINDS else "local"
@@ -189,7 +198,9 @@ def normalise(ep):
         talk = None
     return {"id": eid, "name": str(ep.get("name") or "Endpoint"), "kind": kind, "enabled": bool(ep.get("enabled", True)),
             "input": device_in, "output": device_out, "permissions": {k: perms.get(k) is True for k in CAPABILITIES},
-            "talk_action": talk, "wake_phrases": wake_list(ep.get("wake_phrases"))}
+            "talk_action": talk, "hold_key": None if kind == "web" else hold_setting(ep.get("hold_key")),
+            "echo_cancel": kind != "web" and ep.get("echo_cancel") is True,
+            "wake_phrases": wake_list(ep.get("wake_phrases"))}
 
 
 def clean(changes):
@@ -212,6 +223,8 @@ def clean(changes):
                 errors.append(f"{key}: choose a device or System default")
     if "enabled" in changes:
         out["enabled"] = bool(changes["enabled"])
+    if "echo_cancel" in changes:
+        out["echo_cancel"] = bool(changes["echo_cancel"])
     if "kind" in changes:
         if changes["kind"] in KINDS:
             out["kind"] = changes["kind"]

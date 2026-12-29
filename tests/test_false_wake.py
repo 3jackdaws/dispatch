@@ -1,7 +1,6 @@
-"""The false-wake rules (dispatch/rules.py) as the pipeline applies them (voice/pipeline.py, submit): a prompt whose wake
-phrase doesn't start a sentence is sent with a mark, one the two models hardly agree on is dropped without a sound, and
-phones, manual starts and unchecked prompts are left alone. The pipeline is test_wake_window's and Parakeet is
-test_check's fake; every sentence is made up. Run with `make test`.
+"""The false-wake rule (dispatch/rules.py): a prompt that a wake phrase started on a room's microphone and whose wake phrase
+doesn't start a sentence is sent with a mark, by the main model's text alone. Nothing is dropped, and phones and manual starts
+are left alone. The pipeline is test_wake_window's. Run with `make test`.
 """
 import os
 import sys
@@ -17,7 +16,7 @@ from dispatch.config import DEFAULTS  # noqa: E402
 from dispatch.service import Service  # noqa: E402
 from dispatch.voice import pipeline  # noqa: E402
 from dispatch.voice.dictation import AutoSubmit, Commands, Dictation, wake_phrase  # noqa: E402
-from test_wake_window import FakeTarget, Speech, TaggedTarget, hear, make_vi, states  # noqa: E402
+from test_wake_window import FakeTarget, Speech, TaggedTarget, hear, make_vi  # noqa: E402
 
 SPANS = Commands([wake_phrase("Computer"), wake_phrase("hey claude=home")]).wake_spans
 
@@ -43,31 +42,9 @@ class Place(unittest.TestCase):
         self.assertEqual(place("the kettle is on computer lights off", "the kettle is on, computer lights off"), "mid")
 
 
-class Verdict(unittest.TestCase):
-    def test_the_cutoffs(self):
-        self.assertTrue(rules.verdict("start", 0.19)[0])
-        self.assertEqual(rules.verdict("start", 0.20), (None, []))
-        self.assertIn("no wake word", rules.verdict("missing", 0.69)[0])
-        self.assertEqual(rules.verdict("missing", 0.70), (None, ["wake word missing"]))
-        self.assertEqual(rules.verdict("mid", 0.30), (None, ["wake word mid-sentence"]))
-
-    def test_without_a_score_nothing_is_dropped(self):
-        self.assertEqual(rules.verdict("missing", None), (None, ["wake word missing"]))
-        self.assertEqual(rules.verdict("start", None), (None, []))
-
-
-class Checker:
-    """Parakeet, answering at once with the next of its texts (the last one from then on); None: too busy."""
-
-    def __init__(self, *texts):
-        self.texts = list(texts)
-
-    def submit(self, clip, text, done):
-        said = self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
-        if said is None:
-            return False
-        done({"text": said})
-        return True
+class Marks(unittest.TestCase):
+    def test_what_the_agent_is_told(self):
+        self.assertEqual([rules.marks(p) for p in ("start", "mid", "missing")], [[], ["wake word mid-sentence"], ["wake word missing"]])
 
 
 class Prompts(unittest.TestCase):
@@ -84,120 +61,61 @@ class Prompts(unittest.TestCase):
         vi.dictation = Dictation(target)
         return vi
 
-    def say(self, text, *parakeet):
+    def say(self, text):
         """Say one phrase, which the finished text of may end with "submit"."""
-        self.vi.checker = Checker(*(parakeet or (text,)))
         hear(self.vi, Speech.blocks(text) + Speech.silence())
-
-    def dropped(self):
-        self.assertEqual(self.entered, [])
-        self.assertEqual(self.vi.target.text, "")  # what was typed is taken back out
-        self.assertEqual(self.chimes, ["wake"])  # and no sound
-        self.assertFalse(self.vi.listening)
-        self.assertEqual(states(self.vi)[-1], "idle")
-        self.assertEqual([e for e in self.vi.events if e["event"] == "submitted"], [])
-        self.assertEqual([r for r in self.kept if r["outcome"] == "sent"], [])
-        self.assertEqual(self.vi.dictation.phrases, [])
-        r = self.kept[-1]
-        self.assertEqual(r["outcome"], "rejected")
-        self.assertTrue(r["heard"])
-        return r
 
     def test_a_normal_prompt_is_sent_as_ever(self):
         self.say("Computer turn off the lights submit")
-        self.assertRegex(self.entered[0], r"^\[from Kitchen\] turn off the lights \[heard [0-9a-f]{6}: 100% agree\]$")
+        self.assertRegex(self.entered[0], r"^\[from Kitchen\] turn off the lights \[heard [0-9a-f]{6}: unchecked\]$")
         self.assertEqual(self.chimes, ["wake", "submit"])
 
     def test_a_wake_phrase_inside_a_sentence_is_sent_with_a_mark(self):
         self.say("my old computer needs a new fan submit")
         words, meta = prompt_meta.split(self.entered[0])
-        self.assertEqual((words, meta["agree"], meta["check"]), ("needs a new fan", 100, "wake word mid-sentence"))
+        self.assertEqual((words, meta["agree"], meta["check"]), ("needs a new fan", None, "wake word mid-sentence"))
         self.assertEqual(self.kept[-1]["heard"], meta["heard"])
         self.assertEqual(self.chimes, ["wake", "submit"])
 
-    def test_hardly_any_agreement_is_dropped_in_silence(self):
-        with self.assertLogs("dispatch.pipeline", "INFO") as logs:
-            self.say("Computer turn off the lights submit", "mm")
-        r = self.dropped()
-        self.assertEqual(r["prompt"], "turn off the lights")
-        self.assertIn("agree only 0% (under 20%)", r["reason"])
-        self.assertEqual(r["check"]["text"], "mm")
-        self.assertTrue(any("dropped" in x and "under 20%" in x and r["heard"] in x for x in logs.output))
-
-    def lost_wake(self, parakeet):
+    def test_a_missing_wake_phrase_is_marked(self):
         """Woken by a partial, whose finished text has no wake phrase; then a phrase of its own."""
         self.vi.wake(pipeline.HEARD_WAKE, None)
-        self.chimes[:] = ["wake"]
-        self.say("some birds are singing outside today submit", parakeet)
+        self.say("some birds are singing outside today submit")
+        self.assertIn("unchecked, check: wake word missing]", self.entered[0])
+        self.assertEqual(self.kept[-1]["outcome"], "sent")
 
-    def test_a_missing_wake_phrase_with_poor_agreement_is_dropped(self):
-        self.lost_wake("some birds were swimming inside")
-        self.assertIn("no wake word in the finished text", self.dropped()["reason"])
-
-    def test_a_missing_wake_phrase_with_good_agreement_is_marked(self):
-        self.lost_wake("some birds are singing outside today submit")
-        self.assertIn("agree, check: wake word missing]", self.entered[0])
-
-    def test_dropped_by_the_auto_submit_too(self):
+    def test_by_the_auto_submit_too(self):
         self.vi.auto = AutoSubmit("2")
-        self.say("Computer turn off the lights", "mm")
+        self.say("my old computer needs a new fan")
         self.vi.last_speech -= 10
         hear(self.vi, Speech.silence(1))
-        self.dropped()
+        self.assertIn("check: wake word mid-sentence]", self.entered[0])
+        self.vi.target.text = ""
         self.say("Computer turn off the lights submit")  # the next one is judged on its own
-        self.assertIn("100% agree]", self.entered[0])
+        self.assertNotIn("check:", self.entered[1])
 
-    def test_unchecked_is_never_dropped_and_a_mark_has_an_id_to_check(self):
-        self.say("Computer turn off the lights submit", None)
-        self.assertEqual(self.entered[0], "[from Kitchen] turn off the lights [heard unchecked]")
-        self.make(TaggedTarget())
-        self.say("my old computer needs a new fan submit", None)
-        meta = prompt_meta.split(self.entered[0])[1]
-        self.assertEqual((meta["agree"], meta["check"], meta["heard"]), (None, "wake word mid-sentence", self.kept[-1]["heard"]))
-
-    def test_partly_checked_is_not_dropped_for_its_score(self):
-        self.say("Computer turn off the", "mm")
-        self.say("lights in here submit", None)
-        self.assertIn(": 0% agree]", self.entered[0])
-
-    def test_typing_into_an_app_is_taken_back_and_gets_no_mark(self):
-        self.make(FakeTarget())
-        self.say("Computer some words", "mm")
-        self.assertEqual(self.vi.target.text, "some words")
-        self.say("submit", "mm")
-        self.dropped()
+    def test_typing_into_an_app_gets_no_mark(self):
         self.make(FakeTarget())
         self.say("my old computer needs a new fan submit")
         self.assertEqual(self.entered, ["needs a new fan"])
 
-    def test_phones_are_exempt(self):
-        self.vi.false_wake_rules = False
-        self.say("my old computer needs a new fan submit", "mm")
-        self.assertRegex(self.entered[0], r": \d% agree\]$")
-
-    def test_the_dial_and_the_talk_button_are_exempt(self):
+    def test_phones_the_dial_and_the_talk_button_are_exempt(self):
+        self.vi.false_wake_rules = False  # as a phone's
+        self.say("my old computer needs a new fan submit")
+        self.assertNotIn("check:", self.entered[0])
         for cmd in ("listen", "press", "hold-down"):
             with self.subTest(cmd):
                 self.make(TaggedTarget())
                 self.vi.command({"cmd": cmd})
                 self.vi.talk.pressed_at = None
                 self.vi.hold_active = False
-                self.say("some words submit", "mm")
-                self.assertRegex(self.entered[0], r": 0% agree\]$")
+                self.say("some words submit")
+                self.assertNotIn("check:", self.entered[0])
 
     def test_sent_with_the_dial_is_meant(self):
-        self.say("Computer turn off the lights", "mm")
+        self.say("my old computer needs a new fan")
         self.vi.command({"cmd": "submit"})
-        self.assertRegex(self.entered[0], r": 0% agree\]$")
-
-    def test_a_late_check_holds_the_send_no_longer_than_before(self):
-        class Slow:
-            def submit(self, clip, text, done):
-                threading.Timer(0.05, done, [{"text": text}]).start()
-                return True
-        self.vi.checker = Slow()
-        hear(self.vi, Speech.blocks("Computer turn off the lights submit") + Speech.silence())
-        self.assertIn("100% agree]", self.entered[0])
+        self.assertNotIn("check:", self.entered[0])
 
 
 class Settings(unittest.TestCase):

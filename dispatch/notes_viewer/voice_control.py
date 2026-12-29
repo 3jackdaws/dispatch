@@ -1,8 +1,8 @@
-"""Dispatch as the notes viewer sees it: its status, start/stop/restart (launchctl), each endpoint's mute and
+"""Dispatch as the companion site sees it: its status, start/stop/restart (by the app, supervisor.py), each endpoint's mute and
 devices, its schedule (listed, and an entry cancelled by id), which session the notes agent is in, a prompt typed on
 the phone (to the phone endpoint's agent, which must be the notes folder's) or recorded by the iPhone Shortcut (to the
 iPhone endpoint's, likewise), and the workers reporting to the notes agent (listed, read, and told a follow-up). The
-service on 127.0.0.1:8881 has no login of its own, so this module is the only way the notes viewer reaches it, and
+service on 127.0.0.1:8881 has no login of its own, so this module is the only way the companion site reaches it, and
 only through the calls below: no path is passed through from a request.
 
 When the service is not answering, the endpoints are read from its settings file so the page can still show them (all
@@ -11,26 +11,19 @@ disabled).
 import json
 import os
 import re
-import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
-from .. import config
+from .. import config, supervisor
 from . import files
 
 VOICE_URL = os.environ.get("NOTES_VIEWER_VOICE_URL", "http://127.0.0.1:8881")
-LABEL = "local.dispatch"
-PLIST = Path(os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist"))
+LABEL = supervisor.SERVICE
 ACTIONS = ("start", "stop", "restart")
 FIELDS = ("enabled", "input", "output")  # what an endpoint may change from the phone: the mute and the two devices
 ENDPOINT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")  # what endpoints.slug() makes
 TIMEOUT = 3.0
-
-
-def _domain():
-    return f"gui/{os.getuid()}"
 
 
 def _call(method, path, body=None, timeout=TIMEOUT, raw=None):
@@ -53,18 +46,13 @@ def _call(method, path, body=None, timeout=TIMEOUT, raw=None):
             return e.code, {"error": f"HTTP {e.code}"}
 
 
-def _launchctl(*args):
-    return subprocess.run(["launchctl", *args], capture_output=True, text=True, timeout=15)
-
-
-def loaded():
-    """(is the LaunchAgent loaded, its state, its pid or None)."""
-    r = _launchctl("print", f"{_domain()}/{LABEL}")
-    if r.returncode:
-        return False, None, None
-    state = re.search(r"^\s+state = (.+)$", r.stdout, re.M)
-    pid = re.search(r"^\s+pid = (\d+)$", r.stdout, re.M)
-    return True, state.group(1).strip() if state else None, int(pid.group(1)) if pid else None
+def loaded(ask=supervisor.ask):
+    """(should the service be running, its state, its pid or None), as the app says."""
+    try:
+        c = supervisor.child(LABEL, ask)
+    except OSError:
+        c = None
+    return (c["wanted"], c["state"], c["pid"]) if c else (False, None, None)
 
 
 def _answering():
@@ -87,7 +75,7 @@ def _endpoints_from_file():
 
 
 def status():
-    """Everything the Voice tab shows: the LaunchAgent, whether the service answers, its voice and endpoints."""
+    """Everything the Voice tab shows: the service's process, whether the service answers, its voice and endpoints."""
     is_loaded, state, pid = loaded()
     health = _answering()
     out = {"service": {"label": LABEL, "loaded": is_loaded, "state": state, "pid": pid,
@@ -127,26 +115,28 @@ def levels():
     return 200, {"levels": out}
 
 
-def service_action(action):
-    """start, stop or restart the LaunchAgent. Returns {ok, action, output}. Stop unloads it (it stays down until start
-    or the next login); start loads it again, or restarts it if it is loaded but not running."""
+def service_action(action, ask=supervisor.ask):
+    """start, stop or restart the service. Returns {ok, action, output}. Stopped, it stays so until it is started, or the
+    app is."""
     if action not in ACTIONS:
         raise ValueError(f"no action {action!r}")
-    is_loaded, _, _ = loaded()
-    if action == "stop" and not is_loaded:
-        return {"ok": True, "action": action, "output": "already stopped"}
     try:
-        if action == "stop":
-            r = _launchctl("bootout", f"{_domain()}/{LABEL}")
-        elif not is_loaded:  # start or restart of a job that was unloaded (stopped, or never loaded since the login)
-            r = _launchctl("bootstrap", _domain(), str(PLIST))
-        elif action == "restart":
-            r = _launchctl("kickstart", "-k", f"{_domain()}/{LABEL}")
-        else:  # start of a loaded job that isn't running: kick it
-            r = _launchctl("kickstart", f"{_domain()}/{LABEL}")
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "action": action, "output": "launchctl did not answer"}
-    return {"ok": r.returncode == 0, "action": action, "output": (r.stderr or r.stdout).strip()[:300]}
+        r = ask(action, LABEL)
+    except OSError:
+        return {"ok": False, "action": action, "output": "the app did not answer"}
+    return {"ok": bool(r.get("ok")), "action": action, "output": r.get("error") or ""}
+
+
+def site_off(body):
+    """(HTTP status, body): the phone switches the companion site off (places.site_on). Only off: once it is off, a phone
+    can't reach this."""
+    if body != {"on": False}:
+        return 400, {"error": "the companion site can only be switched off here"}
+    try:
+        status, answer = _call("POST", "/v1/config", {"notes": {"site_on": False}})
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering: start it to switch the companion site off"}
+    return (200, {"ok": True}) if status == 200 else (status, {"error": "; ".join(answer.get("errors") or ["not saved"])})
 
 
 def endpoint_change(eid, body):
@@ -248,6 +238,7 @@ def web_control(eid, body):
 
 PHONE_ENDPOINT = os.environ.get("NOTES_VIEWER_PHONE_ENDPOINT", "phone")  # the endpoint the phone's page is (phone.js)
 PROMPT_MAX = 2000  # characters of a typed prompt (Dispatch's own limit, service.TYPED_MAX)
+PROMPT_TIMEOUT = 35.0  # s: a prompt is taken at once, starting a worker (/work) has 30 s
 
 
 def _real(d):
@@ -316,6 +307,33 @@ def agents(local):
     return 200, {"agents": list(found.values()), "local": True}
 
 
+SLASH_FIELDS = ("name", "about", "hint", "aliases", "choices", "group")
+
+
+def slash(directory=None):
+    """(HTTP status, {commands, note}): the slash commands the text box offers. The phone's (directory None): those its
+    endpoint may type to the notes agent, asked as prompt_info is, so a phone that can't type gets none. From the Mac
+    (directory): that agent's, with /work and /timer."""
+    if directory:
+        path = f"/v1/agents/slash?directory={urllib.parse.quote(directory)}"
+    else:
+        path = f"/v1/web/{PHONE_ENDPOINT}/slash?expect={urllib.parse.quote(str(files.NOTES_ROOT))}"
+    try:
+        status, body = _call("GET", path, timeout=15.0)  # Claude Code is asked for its list
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status != 200:
+        return status, {"error": body.get("error") or f"HTTP {status}"}
+    return 200, {"commands": [{k: c.get(k) for k in SLASH_FIELDS} for c in body.get("commands") or [] if isinstance(c, dict)],
+                 "note": body.get("note")}
+
+
+def _sent(reply):
+    """What the page gets of a typed text that was taken: the session, and what became of a command (command: its id, open:
+    the view it asked for, send: the skill or custom command as it was typed into the session)."""
+    return {"sent": True, "session": reply.get("session"), **{k: reply[k] for k in ("command", "open", "send") if reply.get(k)}}
+
+
 def desk_prompt(body):
     """Text typed on the Mac to the agent in a directory: {directory, text} -> (HTTP status, {sent, session} or
     {error}), as Dispatch's own page sent it (POST /v1/agents/prompt): from the Mac's own endpoint, never spoken on the
@@ -329,12 +347,12 @@ def desk_prompt(body):
     if len(text) > PROMPT_MAX:
         return 400, {"error": f"at most {PROMPT_MAX} characters"}
     try:
-        status, reply = _call("POST", "/v1/agents/prompt", {"directory": body["directory"], "text": text}, timeout=10.0)
+        status, reply = _call("POST", "/v1/agents/prompt", {"directory": body["directory"], "text": text}, timeout=PROMPT_TIMEOUT)
     except (OSError, ValueError):
         return 503, {"error": "Dispatch is not answering"}
     if status != 200:
         return status, {"error": reply.get("error") or f"HTTP {status}"}
-    return 200, {"sent": True, "session": reply.get("session"), **({"command": reply["command"]} if reply.get("command") else {})}
+    return 200, _sent(reply)
 
 
 def _prompt_path():
@@ -369,12 +387,12 @@ def prompt_send(body):
         return 400, {"error": f"at most {PROMPT_MAX} characters"}
     path, expect = _prompt_path()
     try:
-        status, reply = _call("POST", path, {"text": text, "expect": expect}, timeout=10.0)
+        status, reply = _call("POST", path, {"text": text, "expect": expect}, timeout=PROMPT_TIMEOUT)
     except (OSError, ValueError):
         return 503, {"error": "Dispatch is not answering"}
     if status != 200:
         return status, {"error": reply.get("error") or f"HTTP {status}"}
-    return 200, {"sent": True, "session": reply.get("session"), **({"command": reply["command"]} if reply.get("command") else {})}
+    return 200, _sent(reply)
 
 
 SHORTCUT_ENDPOINT = os.environ.get("NOTES_VIEWER_SHORTCUT_ENDPOINT", "iphone")  # the iPhone Shortcut's (shortcut.py)
@@ -447,6 +465,42 @@ def transcripts():
 # conversation, and a follow-up typed to one. Only workers whose report goes to the notes folder, and only the fields
 # the page shows: no task text, folder, screen or session ids.
 WORKER_ID = re.compile(r"^\d{4}-\d{4}-[0-9a-f]{4,8}$")  # work.new_id(): MMDD-HHMM-<hex>
+ASK_ID = re.compile(r"^[0-9a-f]{16}$")  # what asks.py makes ("Answer on the Mac" ones, mac-..., take no answer)
+
+
+def asks(directory=None):
+    """{asks, held}: what the notes agent (or the one in directory) and the workers reporting to it ask now, and the prompts
+    held for that agent until it is answered (GET /v1/asks); both empty when Dispatch doesn't answer."""
+    want = _real(directory) if directory else str(files.NOTES_ROOT)
+    try:
+        status, body = _call("GET", f"/v1/asks?directory={urllib.parse.quote(want)}")
+    except (OSError, ValueError):
+        status, body = 0, {}
+    body = body if status == 200 and isinstance(body, dict) else {}
+    return {"asks": body.get("asks") or [], "held": body.get("held") or []}
+
+
+def ask_answer(aid, body, local=False, directory=None):
+    """The user's answer to an open question: {allow} or {answers} -> (HTTP status, {answered} or {error}). Only one that the
+    notes agent (or, on the Mac, the agent in directory) or a worker of its asks: the page shows no others. From a phone, only
+    while it may type to the notes agent, as for a prompt (prompt_info); Dispatch checks the endpoint again."""
+    if not ASK_ID.match(aid or ""):
+        return 404, {"error": "That question is no longer open."}
+    if not isinstance(body, dict) or set(body) not in ({"allow"}, {"answers"}):
+        return 400, {"error": "expected {allow} or {answers}"}
+    given = {**body, "directory": _real(directory) if directory else str(files.NOTES_ROOT)}
+    if not local:
+        code, info = prompt_info()
+        if code != 200 or not info.get("allowed"):
+            return 409 if code == 200 else code, {"error": info.get("reason") or "the phone can't type to the agent"}
+        given["endpoint"] = PHONE_ENDPOINT
+    try:
+        status, reply = _call("POST", f"/v1/asks/{aid}/answer", given, timeout=10.0)
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    return (200, {"answered": True}) if status == 200 else (status, {"error": reply.get("error") or f"HTTP {status}"})
+
+
 WORKER_FIELDS = ("id", "title", "label", "status", "doing", "started", "ended", "error", "tells", "delivered")
 WORKER_ROLES = ("user", "assistant", "tool")  # a transcript's messages shown (not slash commands)
 WORKER_OUTPUT = ("command", "output", "error")  # what a Bash call shows when it is opened
@@ -476,7 +530,9 @@ def workers(directory=None):
         return 503, {"error": "Dispatch is not answering", "workers": []}
     if status != 200:
         return status, {"error": body.get("error") or f"HTTP {status}", "workers": []}
-    return 200, {"workers": [_worker_row(w) for w in body.get("workers", []) if _notes_worker(w, directory)]}
+    needs = {(a.get("worker") or {}).get("id") for a in asks(directory)["asks"]}
+    return 200, {"workers": [{**_worker_row(w), **({"needs": True} if w.get("id") in needs else {})}
+                             for w in body.get("workers", []) if _notes_worker(w, directory)]}
 
 
 def _worker(wid, directory=None):
@@ -506,7 +562,8 @@ def worker(wid, directory=None):
             for m in body.get("messages") or [] if isinstance(m, dict) and m.get("role") in WORKER_ROLES]
     out = {**_worker_row(body), "busy": bool(body.get("busy")), "messages": msgs}
     out["can_tell"], out["reason"] = _can_tell(out["status"], directory)
-    return 200, out
+    mine = [a for a in asks(directory)["asks"] if (a.get("worker") or {}).get("id") == wid]
+    return 200, {**out, **({"asks": mine, "needs": True} if mine else {})}
 
 
 def _can_tell(status, directory=None):

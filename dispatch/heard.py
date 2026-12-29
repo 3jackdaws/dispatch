@@ -1,10 +1,12 @@
-"""What was heard: Canary-Qwen's and Parakeet's texts of a spoken prompt, side by side, for the agent it went to.
+"""What was heard: the main speech model's text of a spoken prompt, and on request the backup model's of the same audio, side by
+side, for the agent it went to.
 
-A spoken prompt to Claude comes with "heard <id> · N% agree" in its hook context (pipeline.heard_tail, prompt_meta):
-Parakeet's agreement with what Canary-Qwen heard. When it's low, the agent looks closer with this command, and drops the prompt if it wasn't really said
-(a false wake, or words Canary invented from noise).
+A spoken prompt to Claude comes with "heard <id> · unchecked" in its hook context (pipeline.heard_tail, prompt_meta): one model
+wrote it, and it can invent words from noise. When the prompt is marked or odd, or acting on it is risky, the agent asks for a
+second opinion, and drops the prompt if it wasn't really said.
 
-  dispatch heard <id>                    that prompt
+  dispatch heard <id>                    that prompt, and whether a second opinion can be had
+  dispatch heard <id> --second           have the backup model hear its audio too, and show both
   dispatch heard [-e endpoint] [-n 5]    the latest prompts, sent or dropped by Dispatch (--all: every voice session)
   dispatch heard ignore <id> [reason]    mark it dropped by the agent (the Transcripts tab shows it)
 
@@ -22,6 +24,8 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from dispatch.schedule import _error, call  # noqa: E402
+
+SECOND_SEC = 200  # longer than the service waits for the backup model (voice/speech.py, REQUEST_SEC)
 
 
 def pct(agreement):
@@ -41,21 +45,35 @@ def haiku(found):
     """Claude Haiku's check of a prompt (judge.py): "first sentence false (0.41 s), whole prompt more (0.38 s)"."""
     def one(a):
         return f"{a.get('verdict') or a.get('error') or 'no answer'} ({a.get('s')} s{', too late' if a.get('late') else ''})"
-    return f"first sentence {one(found['sentence'])}, whole prompt {one(found['full'])}"
+    old = "" if found.get("heard_by") == "main" else " (with a second model's text)"
+    return f"first sentence {one(found['sentence'])}, whole prompt {one(found['full'])}{old}"
+
+
+def second(h):
+    """The line about a second opinion on a prompt that has none: how to ask for one, or why it can't be had."""
+    s = h.get("second") or {}
+    if s.get("available"):
+        return f"  second opinion: none yet. {s['model']} can hear the audio too: dispatch heard {h['id']} --second"
+    return f"  second opinion: can't be had: {s['why']}" if s.get("why") else None
 
 
 def describe(h):
     """One prompt as lines of text: a heading, both texts, the sentences that agree least, and what was sent."""
+    names = h.get("models") or {}
+    main, other = names.get("main") or "Canary", names.get("second") or "Parakeet"
+    wide = max(len(main), len(other) if h.get("parakeet") is not None else 0, 8) + 2
     when = time.strftime("%a %H:%M:%S", time.localtime(h["ts"]))
-    checked = "typed, no check" if h.get("typed") else \
+    checked = "typed, no check" if h.get("typed") else "one model heard it" if not h["checked"] else \
         f"{h['checked']} of {h['parts']} phrase{'s' if h['parts'] != 1 else ''} checked"
     outcome = "dropped by Dispatch" if h.get("dropped") else h["outcome"]
     head = f"{h.get('id') or '-'}  {h['endpoint_name']}  {when}  {outcome}  {pct(h.get('agreement'))}  ({checked})"
-    lines = [head, f"  Canary:   {h['canary'] or '(nothing)'}"]
+    lines = [head, f"  {main + ':':{wide}}{h['canary'] or '(nothing)'}"]
     if h.get("parakeet") is not None:
-        lines.append(f"  Parakeet: {h['parakeet'] or '(nothing)'}")
+        lines.append(f"  {other + ':':{wide}}{h['parakeet'] or '(nothing)'}")
+    elif line := second(h):
+        lines.append(line)
     if h.get("silent"):
-        lines.append(f"  Parakeet heard nothing in {h['silent']} phrase{'s' if h['silent'] != 1 else ''} Canary wrote")
+        lines.append(f"  {other} heard nothing in {h['silent']} phrase{'s' if h['silent'] != 1 else ''} {main} wrote")
     for w in h.get("weak") or []:
         lines.append(f"  weak:     \"{w['canary']}\" / \"{w['parakeet']}\" ({pct(w['agreement'])})")
     if h.get("voices"):
@@ -86,14 +104,27 @@ def cli(argv=None):
             sys.exit(f"dispatch: {_error(body)}")
         print(f"ignored {a.id}")
         return 0
-    p = argparse.ArgumentParser(prog="dispatch heard", description="What Canary-Qwen and Parakeet each heard in a "
-                                "spoken prompt: by its id (the heard <id> in its context), or the latest.")
+    p = argparse.ArgumentParser(prog="dispatch heard", description="What was heard in a spoken prompt: by its id (the "
+                                "heard <id> in its context), or the latest. --second has another speech model hear it too.")
     p.add_argument("id", nargs="?", help="the prompt's id")
+    p.add_argument("--second", action="store_true", help="have the backup speech model transcribe the same audio, and show both "
+                   "texts (needs the id; a few seconds, up to a minute when the model has to load)")
     p.add_argument("--endpoint", "-e", help="the endpoint (room) by name or id (default: all)")
     p.add_argument("-n", "--limit", type=int, default=1, help="how many of the latest (default 1)")
     p.add_argument("--all", action="store_true", help="every voice session, not just the prompts sent or dropped")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
+    if a.second:
+        if not a.id:
+            p.error("--second needs the prompt's id")
+        status, body = call("POST", f"/v1/transcripts/heard/{urllib.parse.quote(a.id, safe='')}/second", {}, timeout=SECOND_SEC)
+        if status == 404 and body.get("detail") == "Not Found":
+            sys.exit("dispatch: the running service can't do this yet: rebuild it (make app in Dispatch's folder)")
+        if not 200 <= status < 300:
+            sys.exit(f"dispatch: no second opinion: {_error(body)}")
+        print(json.dumps(body, indent=2, ensure_ascii=False) if a.json else describe(body["heard"]) + (
+            f"\n  note:     {body['note']}" if body.get("note") else ""))
+        return 0
     q = {"limit": a.limit, "all": int(a.all)}
     if a.id:
         q["id"] = a.id

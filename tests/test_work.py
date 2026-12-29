@@ -50,6 +50,9 @@ class FakeSession:
     def interrupt(self):
         self.interrupted += 1
 
+    def holding(self):
+        return False
+
 
 class FakeAgent:
     """The notes session: records what was sent to it."""
@@ -59,7 +62,7 @@ class FakeAgent:
     def __init__(self, path, fail=None):
         self.path, self.fail = path, fail
 
-    def send(self, text):
+    def send(self, text, on_held=None):
         if self.fail:
             raise OSError(self.fail)
         FakeAgent.sent.append((self.path, text))

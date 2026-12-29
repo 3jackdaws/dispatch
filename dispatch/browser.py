@@ -1,4 +1,4 @@
-"""A phone as an audio endpoint: the notes app's page in the phone's browser is the endpoint's microphone and speaker.
+"""A phone as an audio endpoint: the companion site's page in the phone's browser is the endpoint's microphone and speaker.
 
 The page (notes_viewer/static/phone.js) opens a session with the service while it is open and in front. Through it:
 
@@ -9,7 +9,7 @@ The page (notes_viewer/static/phone.js) opens a session with the service while i
 
 A web endpoint has one session at a time: a page that opens one takes over from the page that had it. The session ends
 when its event stream closes (the page was backgrounded, or the connection dropped). Then continuous listening and any
-hold end with it, so a phone that is put away is not still listening. The routes are in web.py. The notes viewer reaches
+hold end with it, so a phone that is put away is not still listening. The routes are in web.py. The companion site reaches
 them through its token-checked relay (notes_viewer/voice_control.py), and nothing else can.
 
 A web endpoint with no page can take a finished recording instead (recording: an iPhone Shortcut's): it is fed to the

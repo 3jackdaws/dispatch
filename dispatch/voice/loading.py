@@ -10,14 +10,13 @@ import time
 
 CACHE = os.path.expanduser("~/Library/Caches/com.ian.dispatch/voice-load.json")
 
-# (key, label, seconds it usually takes): measured on an M3 Ultra
+# (key, label, seconds it usually takes): measured on an M3 Ultra, with Canary-Qwen as the main model
 STAGES = [
     ("libraries", "loading PyTorch", 1),
     ("detector", "loading the voice detector", 0.5),
     ("nemo", "loading NeMo", 4),
     ("model", "loading Canary-Qwen 2.5B", 27),
     ("gpu", "moving the model to the GPU", 1.5),
-    ("parakeet", "loading Parakeet (the second opinion)", 3),
     ("speaker", "loading the speaker model", 2),
     ("warmup", "warming up", 0.5),
 ]
@@ -26,10 +25,22 @@ DOWNLOAD = "download"  # instead of "model" the first time: no telling how long 
 LABELS[DOWNLOAD] = "downloading Canary-Qwen 2.5B (5 GB, first time only)"
 
 
+def stages(main):
+    """(the stages, the labels) with another main model (speech_models.Model): what only Canary-Qwen needs is left out, NeMo
+    loads with the speaker model, and the model's own time is remembered apart."""
+    if main is None or main.id == "canary":
+        return STAGES, LABELS
+    times = {"model": 3, "speaker": 6}
+    out = [(k, f"loading {main.name}" if k == "model" else label, times.get(k, secs)) for k, label, secs in STAGES if k not in ("nemo", "gpu")]
+    return out, {**{k: label for k, label, _ in out}, DOWNLOAD: f"downloading {main.name} ({main.download_gb:g} GB, first time only)"}
+
+
 class LoadProgress:
-    def __init__(self, emit, path=CACHE, clock=time.monotonic):
-        self.emit, self.path, self.clock = emit, path, clock
-        self.expected = {key: secs for key, _, secs in STAGES}
+    def __init__(self, emit, path=CACHE, clock=time.monotonic, main=None):
+        self.emit, self.clock = emit, clock
+        self.stages, self.labels = stages(main)
+        self.path = path if self.stages is STAGES else f"{os.path.splitext(path)[0]}-{main.id}.json"
+        self.expected = {key: secs for key, _, secs in self.stages}
         try:
             with open(path) as f:
                 self.expected.update({k: float(v) for k, v in json.load(f).items() if k in self.expected})
@@ -39,14 +50,17 @@ class LoadProgress:
         self.current = self.started = None
 
     def stage(self, key):
-        """Start a stage (a key of STAGES, or DOWNLOAD)."""
+        """Start a stage (a key of STAGES, or DOWNLOAD). One that this main model doesn't have is passed over: another
+        model is loading in its place."""
+        if key != DOWNLOAD and key not in self.expected:
+            return
         self.finish_stage()
         self.current, self.started = key, self.clock()
-        keys = [k for k, _, _ in STAGES]
+        keys = [k for k, _, _ in self.stages]
         i = keys.index("model" if key == DOWNLOAD else key)
         total = sum(self.expected.values()) or 1
         before = sum(self.expected[k] for k in keys[:i])
-        event = {"event": "voice", "state": "loading", "reason": LABELS[key]}
+        event = {"event": "voice", "state": "loading", "reason": self.labels[key]}
         if key == DOWNLOAD:
             event["progress"] = None  # indeterminate
         else:

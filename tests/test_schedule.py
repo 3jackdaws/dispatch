@@ -252,7 +252,8 @@ class FakeAgents:
         self.sent = []
 
     def get(self, path, window, emit):
-        return SimpleNamespace(jobs=SimpleNamespace(put=lambda job: self.sent.append((path, job))))
+        return SimpleNamespace(prompt=lambda text: self.sent.append((path, ("send", text))),
+                               queue=lambda text: self.sent.append((path, ("send", text))))
 
 
 def fake_service():

@@ -45,14 +45,14 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Press and hold the side button, talk, and Dispatch hears it on the phone endpoint, as if the notes app's talk button
+/** Press and hold the side button, talk, and Dispatch hears it on the phone endpoint, as if the companion site's talk button
  *  were held: the session's stream opens, the talk button goes down, the microphone is sent, and when the talking ends
  *  the button comes up and Dispatch sends what was said.
  *
  *  The side button's release can't be seen (Android keeps the power key from apps), so the talking ends on the screen:
  *  hold the big button (or a volume key) while talking and let go to send at once; talking hands-free, a long pause
  *  ends it as a backstop, and a tap sends. The reply is spoken on this endpoint, so it comes back on the same stream and
- *  plays here; its text comes from the notes agent's conversation (GET /api/agent) and shows as the notes app shows it.
+ *  plays here; its text comes from the notes agent's conversation (GET /api/agent) and shows as the companion site shows it.
  *  The screen stays while there is a reply to read, until a minute passes untouched, or it's closed (Close, back, or a
  *  tap outside). Closing the screen ends the session, as backgrounding the page does; a reply that comes later is kept
  *  by Dispatch for the next session (in this app or the page). */

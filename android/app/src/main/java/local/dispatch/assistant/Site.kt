@@ -6,7 +6,7 @@ import java.net.URISyntaxException
 import java.net.URLDecoder
 import java.util.Locale
 
-/** Where Dispatch is: the notes site's address and its token, kept in the app's private storage. */
+/** Where Dispatch is: the companion site's address and its token, kept in the app's private storage. */
 data class Site(val base: String, val token: String) {
     companion object {
         private const val PREFS = "site"
@@ -27,7 +27,7 @@ data class Site(val base: String, val token: String) {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         }
 
-        /** The notes site's link as it is shared (https://notes.example.com/?token=...), pasted or scanned -> the site,
+        /** The companion site's link as it is shared (https://notes.example.com/?token=...), pasted or scanned -> the site,
          *  or null if it isn't one. Only https: the token must not cross a network in the clear. Any host will do here:
          *  SetupActivity shows it and asks before it is saved or sent anything. */
         fun parse(link: String): Site? {

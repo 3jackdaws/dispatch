@@ -15,11 +15,15 @@ from .. import places
 
 NOTES_ROOT = Path(places.folder()).resolve()
 
-MISSING = f"There is no notes folder at {NOTES_ROOT}. Create it, or set another one on the Mac's Status tab."
+MISSING = f"There is no notes folder at {NOTES_ROOT}. Create it, or set another one on the Mac, in Settings, Companion and phone."
 MARKDOWN_EXT = {".md", ".markdown", ".mdx"}
 HTML_EXT = {".html", ".htm"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".avif", ".bmp"}
 PDF_EXT = {".pdf"}
+AUDIO_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".wav": "audio/wav", ".flac": "audio/flac",
+               ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".aif": "audio/aiff", ".aiff": "audio/aiff",
+               ".caf": "audio/x-caf"}
+MEDIA = ("image", "audio", "pdf")  # the kinds that are shown as they are, not read as text
 TEXT_EXT = {
     ".txt", ".log", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
     ".py", ".sh", ".zsh", ".bash", ".js", ".ts", ".jsx", ".tsx", ".css", ".xml", ".sql", ".rb", ".go", ".rs",
@@ -59,7 +63,12 @@ def rel_of(path: Path, root: Path = None) -> str:
 
 
 def kind_of(path: Path) -> str:
-    """markdown, html, image, pdf, text or binary. Unknown extensions are text when they decode as UTF-8."""
+    """markdown, html, image, audio, pdf, text or binary. Unknown extensions are text when they decode as UTF-8."""
+    return kind_by_name(path) or ("text" if looks_like_text(path) else "binary")
+
+
+def kind_by_name(path: Path):
+    """kind_of by the name alone, or None when only the file can tell."""
     ext = path.suffix.lower()
     if ext in MARKDOWN_EXT:
         return "markdown"
@@ -69,9 +78,11 @@ def kind_of(path: Path) -> str:
         return "image"
     if ext in PDF_EXT:
         return "pdf"
+    if ext in AUDIO_TYPES:
+        return "audio"
     if ext in TEXT_EXT or path.name in ("Makefile", "Dockerfile", "LICENSE", "README"):
         return "text"
-    return "text" if looks_like_text(path) else "binary"
+    return None
 
 
 def looks_like_text(path: Path) -> bool:
@@ -91,6 +102,8 @@ def content_type(path: Path, kind: str) -> str:
         return "text/plain; charset=utf-8"
     if kind == "html":
         return "text/html; charset=utf-8"
+    if kind == "audio":
+        return AUDIO_TYPES[path.suffix.lower()]
     guessed = mimetypes.guess_type(path.name)[0]
     return guessed or "application/octet-stream"
 

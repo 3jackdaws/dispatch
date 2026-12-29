@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
 """Where a prompt to a Claude Code session came from, told to Claude as hook context instead of typed into the prompt.
 
-Dispatch builds a prompt as `[from Office] what time is it [heard 3fa9c2: 64% agree]` (targets.origin_tag,
-pipeline.heard_tail; `[heard unchecked]` for a spoken prompt no phrase of which was checked in time). Just before it
+Dispatch builds a prompt as `[from Office] what time is it [heard 3fa9c2: unchecked, second opinion on request]`
+(targets.origin_tag, pipeline.heard_tail). Just before it
 types one into a session (agent.Agent.send), split() takes the tags off and write() keeps them in PENDING, with the
 prompt's own words and the session's directory. Only the words are typed, so the user's message is what they said.
 
@@ -10,8 +10,12 @@ Claude Code then runs the UserPromptSubmit hook (`dispatch hook prompt`, in ~/.c
 as JSON on stdin. hook() finds the record for that prompt (the same words, whitespace aside, in the same directory,
 written in the last MAX_AGE_SEC; each is used once) and prints its context, which reaches Claude next to the prompt:
 
-  Dispatch: from Office · heard 4c26f5 · 94% agree      (Dispatch: from Office · unchecked; Dispatch: from Phone)
-  Dispatch: from Office · heard 4c26f5 · 94% agree · check: wake word mid-sentence      (look before acting: rules.py)
+  Dispatch: from Office · heard 4c26f5 · unchecked · second opinion: dispatch heard 4c26f5 --second
+  Dispatch: from Office · heard 4c26f5 · unchecked · check: wake word mid-sentence · second opinion: ...  (look first: rules.py)
+  Dispatch: from Phone      (typed there)
+
+"unchecked": one model heard it, and nothing compared its text with another's. The second opinion part is there when the
+prompt's audio is kept and a backup model is chosen. Prompts from before that was on request have "94% agree" in its place.
 
 and which Claude Code keeps in the transcript as an attachment (hook_additional_context). Nothing matches a prompt
 typed at the keyboard: it prints nothing. It never blocks or fails a prompt: any error, and it prints nothing.
@@ -30,15 +34,17 @@ MAX_AGE_SEC = 600  # a prompt typed while Claude is busy is queued, and only sub
 KEEP = 50  # records kept at most
 
 FROM = re.compile(r"^\s*\[from ([^\]]+)\]\s*")
-HEARD = re.compile(r"\s*\[heard (?:([0-9a-f]+): (?:(\d+)% agree|unchecked)(?:, check: ([^\]]+))?|unchecked)\]\s*$")
+CAN_ASK = ", second opinion on request"  # in the tag, when an agent can have one
+HEARD = re.compile(r"\s*\[heard (?:([0-9a-f]+): (?:(\d+)% agree|unchecked)(?:, check: ([^\]]+?))?(" + CAN_ASK + r")?|unchecked)\]\s*$")
 # the context hook() prints, read back from a transcript (agent.messages, agent_view)
-CONTEXT = re.compile(r"^Dispatch: from (.+?)(?: · (?:heard ([0-9a-f]+) · )?(?:(\d+)% agree|(unchecked))(?: · check: (.+))?)?$")
+CONTEXT = re.compile(r"^Dispatch: from (.+?)(?: · (?:heard ([0-9a-f]+) · )?(?:(\d+)% agree|(unchecked))(?: · check: (.+?))?"
+                     r"( · second opinion: .+)?)?$")
 
 
 def split(text):
     """A prompt as Dispatch builds it -> (its words, meta or None). meta: {"endpoint", "heard" (the id, or None),
     "agree" (percent, or None), "spoken" (it had a heard tag, checked or not), and "check", what the agent should check before
-    acting (rules.py), when it is marked}."""
+    acting (rules.py), when it is marked, and "ask" when a second opinion can be asked for}."""
     text = str(text or "")
     f = FROM.match(text)
     if not f:
@@ -48,11 +54,11 @@ def split(text):
     words = rest[:h.start()] if h else rest
     return words.strip(), {"endpoint": f[1].strip(), "heard": h[1] if h else None,
                            "agree": int(h[2]) if h and h[2] else None, "spoken": bool(h),
-                           **({"check": h[3]} if h and h[3] else {})}
+                           **({"check": h[3]} if h and h[3] else {}), **({"ask": True} if h and h[4] else {})}
 
 
 def context(meta):
-    """meta -> the line Claude gets, e.g. "Dispatch: from Office · heard 4c26f5 · 94% agree"."""
+    """meta -> the line Claude gets, e.g. "Dispatch: from Office · heard 4c26f5 · unchecked"."""
     parts = [f"from {meta['endpoint']}"]
     if meta.get("heard"):
         parts.append(f"heard {meta['heard']}")
@@ -62,6 +68,8 @@ def context(meta):
         parts.append("unchecked")
     if meta.get("check"):
         parts.append(f"check: {meta['check']}")
+    if meta.get("ask") and meta.get("heard"):
+        parts.append(f"second opinion: dispatch heard {meta['heard']} --second")
     return "Dispatch: " + " · ".join(parts)
 
 
@@ -71,7 +79,7 @@ def parse(line):
     if not m:
         return None
     return {"endpoint": m[1], "heard": m[2], "agree": int(m[3]) if m[3] else None, "spoken": bool(m[3] or m[4]),
-            **({"check": m[5]} if m[5] else {})}
+            **({"check": m[5]} if m[5] else {}), **({"ask": True} if m[6] else {})}
 
 
 def _norm(text):

@@ -2,39 +2,50 @@
 PY := "$(CURDIR)/.venv/bin/python"
 AGENTS := "$(HOME)/Library/LaunchAgents"
 APP := "$(HOME)/Applications/Dispatch.app"
-# fills in the plists in launchd/ and writes them to ~/Library/LaunchAgents
+# fills in the plist in launchd/ and writes it to ~/Library/LaunchAgents
 INSTALL_PLISTS := $(PY) launchd/install.py
 UID := $(shell id -u)
-SERVICE := local.dispatch
 UI := local.dispatch-ui
-WATCHDOG := local.dispatch-watchdog
+# the LaunchAgents there were before the app ran everything itself
+RETIRED := local.dispatch-watchdog local.dispatch-notes local.dispatch
+# asks the running app (dispatch/supervisor.py)
+APP_CTL := $(PY) -m dispatch.supervisor
 
-.PHONY: app install uninstall restart status logs test cli notes-install notes-uninstall notes-restart notes-status notes-url notes-icons notes-logs watchdog-install watchdog-uninstall watchdog-logs android shortcut screen-log
+.PHONY: app install uninstall quit restart restart-app status logs test cli notes-start notes-stop notes-restart notes-status notes-url notes-icons notes-logs watchdog-restart watchdog-logs android shortcut screen-log
 
-# Build "Dispatch.app" (app/build.sh), install it to ~/Applications and load its two LaunchAgents: the service
-# (local.dispatch, the app's executable with --service: speech, TTS, HTTP on :8881) and the UI (local.dispatch-ui:
-# menu bar, HUD, web UI window). Both start at login and restart after a crash. Rebuild (make app) after any change to
-# dispatch/ or menubar.py: the code is copied into the bundle.
+# Build "Dispatch.app" (app/build.sh), install it to ~/Applications and load its LaunchAgent, local.dispatch-ui: the app starts
+# at login and restarts after a crash, and runs the rest as its children (the voice service on :8881, the companion site on
+# :8890, the watchdog). Rebuild (make app) after any change to dispatch/ or menubar.py: the code is copied into the bundle.
+# It takes over from the four LaunchAgents of before: they are unloaded, and their plists put away.
 app install:
 	app/build.sh
-	$(INSTALL_PLISTS) $(SERVICE) $(UI)
-	@for l in $(SERVICE) $(UI); do launchctl bootout gui/$(UID)/$$l 2>/dev/null || true; done
+	$(INSTALL_PLISTS) $(UI)
+	@$(APP_CTL) quit
+	@for l in $(UI) $(RETIRED); do launchctl bootout gui/$(UID)/$$l 2>/dev/null || true; done
 	@# bootout returns before the job is gone, and bootstrap fails (error 5) while it is still there
-	@for l in $(SERVICE) $(UI); do for i in $$(seq 1 50); do launchctl print gui/$(UID)/$$l >/dev/null 2>&1 || break; sleep 0.2; done; done
+	@for l in $(UI) $(RETIRED); do for i in $$(seq 1 125); do launchctl print gui/$(UID)/$$l >/dev/null 2>&1 || break; sleep 0.2; done; done
+	@$(INSTALL_PLISTS) --retire
 	rm -rf $(APP)
 	mkdir -p "$(HOME)/Applications"
 	mv app/build/Dispatch.app $(APP)
-	launchctl bootstrap gui/$(UID) $(AGENTS)/$(SERVICE).plist
-	launchctl bootstrap gui/$(UID) $(AGENTS)/$(UI).plist && echo "installed ~/Applications/Dispatch.app and loaded $(SERVICE) and $(UI)"
+	launchctl bootstrap gui/$(UID) $(AGENTS)/$(UI).plist && echo "installed ~/Applications/Dispatch.app and loaded $(UI)"
 
-uninstall:
-	@for l in $(UI) $(SERVICE); do launchctl bootout gui/$(UID)/$$l 2>/dev/null && echo "unloaded $$l" || true; done
+# Quit the app, with everything it runs. It starts again at login (its plist stays), or when it is opened.
+uninstall quit:
+	@$(APP_CTL) quit
+	@launchctl bootout gui/$(UID)/$(UI) 2>/dev/null && echo "unloaded $(UI)" || true
 
+# The voice service only
 restart:
-	@launchctl kickstart -k gui/$(UID)/$(SERVICE) && echo "restarted $(SERVICE)"
+	@$(APP_CTL) restart service
+
+# The app and everything it runs
+restart-app:
+	@launchctl kickstart -k gui/$(UID)/$(UI) && echo "restarted $(UI)"
 
 status:
-	@for l in $(SERVICE) $(UI) $(WATCHDOG); do echo "$$l:"; launchctl print gui/$(UID)/$$l 2>/dev/null | grep -E '^\s+(state|pid) =' || echo '  not loaded'; done
+	@echo "LaunchAgent $(UI):"; launchctl print gui/$(UID)/$(UI) 2>/dev/null | grep -E '^\s+(state|pid) =' || echo '  not loaded'
+	@$(APP_CTL) status || true
 	@curl -s -m 3 localhost:8881/health && echo || echo "service not answering on :8881"
 	@$(PY) -m dispatch.watchdog --summary || echo "watchdog: not available"
 
@@ -52,25 +63,15 @@ cli:
 screen-log:
 	@$(PY) -m dispatch.notes_viewer.screen_log $(ARGS)
 
-# The notes viewer is a separate process (port 8890), so these never touch the voice service.
-NOTES := local.dispatch-notes
+# The companion site is a process of its own (port 8890), so these never touch the voice service. It runs from this folder.
 NOTES_PORT := 8890
 
-notes-install:
-	@$(INSTALL_PLISTS) $(NOTES)
-	@launchctl bootout gui/$(UID)/$(NOTES) 2>/dev/null; \
-		for i in $$(seq 1 50); do launchctl print gui/$(UID)/$(NOTES) >/dev/null 2>&1 || break; sleep 0.2; done; \
-		launchctl bootstrap gui/$(UID) $(AGENTS)/$(NOTES).plist && echo "loaded $(NOTES)"
-
-notes-uninstall:
-	@launchctl bootout gui/$(UID)/$(NOTES) 2>/dev/null && echo "unloaded $(NOTES)" || true
-
-notes-restart:
-	@launchctl kickstart -k gui/$(UID)/$(NOTES) && echo "restarted $(NOTES)"
+notes-start notes-stop notes-restart:
+	@$(APP_CTL) $(@:notes-%=%) notes
 
 notes-status:
-	@launchctl print gui/$(UID)/$(NOTES) 2>/dev/null | grep -E '^\s+state =' | head -1 || echo 'not loaded'
-	@curl -s -m 3 localhost:$(NOTES_PORT)/healthz && echo || echo "notes viewer not answering on :$(NOTES_PORT)"
+	@$(APP_CTL) status | grep dispatch-notes || true
+	@curl -s -m 3 localhost:$(NOTES_PORT)/healthz && echo || echo "companion site not answering on :$(NOTES_PORT)"
 
 # The URL to open on the phone (includes the token, from the file that dispatch/places.py names).
 notes-url:
@@ -84,7 +85,7 @@ notes-icons:
 notes-logs:
 	@tail -f "$(HOME)/Library/Logs/dispatch-notes.log"
 
-# The Android assistant app (android/): a signed APK, served by the notes viewer at /download/dispatch-assistant.apk
+# The Android assistant app (android/): a signed APK, served by the companion site at /download/dispatch-assistant.apk
 android:
 	android/build.sh
 
@@ -93,16 +94,10 @@ android:
 shortcut:
 	$(PY) iphone/build_shortcut.py
 
-# The watchdog is its own LaunchAgent (a separate process, so it works while the service is hung): it keeps the three jobs
-# above running and answering (dispatch/watchdog.py). Installed separately, like the notes viewer. Its log is dispatch-watchdog.log.
-watchdog-install:
-	@$(INSTALL_PLISTS) $(WATCHDOG)
-	@launchctl bootout gui/$(UID)/$(WATCHDOG) 2>/dev/null; \
-		for i in $$(seq 1 50); do launchctl print gui/$(UID)/$(WATCHDOG) >/dev/null 2>&1 || break; sleep 0.2; done; \
-		launchctl bootstrap gui/$(UID) $(AGENTS)/$(WATCHDOG).plist && echo "loaded $(WATCHDOG)"
-
-watchdog-uninstall:
-	@launchctl bootout gui/$(UID)/$(WATCHDOG) 2>/dev/null && echo "unloaded $(WATCHDOG)" || true
+# The watchdog is a process of its own, so it works while the service is hung: it has the app restart the service or the companion
+# site when it stops answering (dispatch/watchdog.py). It runs from this folder. Its log is dispatch-watchdog.log.
+watchdog-restart:
+	@$(APP_CTL) restart watchdog
 
 watchdog-logs:
 	@tail -f "$(HOME)/Library/Logs/dispatch-watchdog.log"

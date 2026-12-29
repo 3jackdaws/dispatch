@@ -1,4 +1,4 @@
-"""A prompt typed on a web endpoint's page (the phone app's text box): sent to the endpoint's hold-to-talk agent as a
+"""A prompt typed on a web endpoint's page (the companion site's text box): sent to the endpoint's hold-to-talk agent as a
 spoken one would be, only where the endpoint may send, and recorded as typed. No agent runs (they are fakes); run with
 `make test`.
 """

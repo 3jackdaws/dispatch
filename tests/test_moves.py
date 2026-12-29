@@ -1,4 +1,4 @@
-"""How a page of the notes site moves in (dispatch/notes_viewer/static/moves.js): which animation a step gets, and when there
+"""How a page of the companion site moves in (dispatch/notes_viewer/static/moves.js): which animation a step gets, and when there
 is none. Runs in node (skipped without it).
 
 Run with `make test`.
@@ -72,7 +72,7 @@ class Kinds(unittest.TestCase):
                 self.assertEqual(kind, want)
 
     def test_sections_fade(self):
-        self.check([("#/files/", "#/agent", "tab"), ("#/view/a.md", "#/voice", "tab"), ("#/schedule", "#/endpoints", "tab"),
+        self.check([("#/files/", "#/agent", "tab"), ("#/view/a.md", "#/voice", "tab"), ("#/schedule", "#/settings", "tab"),
                     ("#/voice", "#/files/a%2Fb", "tab"), ("#/view/a.md", "#/agent", "tab", {"beside": True})])
 
     def test_no_move_for_the_first_page_the_same_one_a_worker_or_a_search(self):
@@ -84,6 +84,13 @@ class Kinds(unittest.TestCase):
                     ("#/files/a", "#/files/ab", None), ("#/files/a", "#/view/a%2Fn.md", "in"), ("#/view/a%2Fn.md", "#/files/a", "out"),
                     ("#/view/n.md", "#/view/m.md", "in"), ("#/view/m.md", "#/view/n.md", "out", {"back": True}),
                     ("#/search/x", "#/view/n.md", "in")])
+
+    def test_a_group_of_the_settings_slides_in_from_their_list_unless_it_is_beside_it(self):
+        cases = [("#/settings", "#/settings/voices", "in"), ("#/settings/voices", "#/settings", "out"),
+                 ("#/settings/voices", "#/settings/notes", None)]
+        self.check(cases)
+        self.check([(a, b, None) for a, b, _ in cases], beside=True)
+        self.check([("#/status", "#/settings/notes", "tab"), ("#/settings/listening", "#/status", "tab")])
 
     def test_beside_its_list_only_the_note_fades(self):
         cases = [("#/files/a", "#/view/a%2Fn.md", "note"), ("#/view/a%2Fn.md", "#/files/a", "note"),

@@ -15,7 +15,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import prompt_meta
+from .. import pasted, prompt_meta
 from . import files
 from ..voice import agent as voice_runs  # the sub-agent reader (stdlib only)
 
@@ -42,7 +42,7 @@ def _iso_to_epoch(ts):
 def _human_text(content):
     """The text of a user message if it was typed by the user, else None."""
     if isinstance(content, str):
-        text = content
+        text = voice_runs.skill_text(content) or content  # a skill or custom command, as it was typed
     elif isinstance(content, list):
         parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
         text = "\n\n".join(parts)
@@ -52,25 +52,6 @@ def _human_text(content):
     if not text or text.startswith(_SKIP_PREFIXES):
         return None
     return text
-
-
-# a worker's report as the supervisor pastes it into the session (work.report_text):
-# [from X] [worker <id> "<title>" done|failed[ (follow-up)]] <result> (Task: … Full result: dispatch work show <id>)
-_REPORT = re.compile(r'^(?:\[from [^\]]*\]\s*)?\[worker ([\w-]+?)(?: "(.*)")? (done|failed)( \(follow-up\))?\]\s*(.*)$',
-                     re.S)
-
-
-def worker_report(text):
-    """A user turn's text as a worker's report: {id, title, status ("done", "failed" or "follow-up"), result}; None for
-    any other prompt. The card opens the worker's own view (/api/voice/workers/<id>), not its session."""
-    m = _REPORT.match(text or "")
-    if not m:
-        return None
-    wid, title, status, follow_up, rest = m.groups()
-    tail = rest.rfind(" (Task: ")
-    return {"id": wid, "title": title or "",
-            "status": "failed" if status == "failed" else "follow-up" if follow_up else "done",
-            "result": (rest[:tail] if tail >= 0 else rest).strip()}
 
 
 def _parse(path):
@@ -105,9 +86,10 @@ def _parse(path):
                 if isinstance(content, list):
                     voice_runs.messages(d, calls)  # a tool's result, paired with its call
                 text = _human_text(content)
-                if text:
-                    _, meta = prompt_meta.split(text)  # an older prompt, with the tags typed in
-                    turns.append({"role": "user", "text": text, "time": when, "tools": 0,
+                # one turn, or more: a worker's report or a scheduled request, drawn as a collapsed card, and words sent with it
+                for part in pasted.split(text) if text else []:
+                    _, meta = prompt_meta.split(part["text"])  # an older prompt, with the tags typed in
+                    turns.append({"role": "user", "time": when, "tools": 0, **part,
                                   **({"endpoint": meta["endpoint"]} if meta else {})})
                     count += 1
             else:
@@ -134,8 +116,7 @@ def _parse(path):
             t["text"] = text
         out.append(t)
     if not title:
-        first = next((t["text"] for t in out if t["role"] == "user"), "Session")
-        title = first.splitlines()[0][:80]
+        title = next((pasted.brief(t) for t in out if t["role"] == "user"), "Session")[:80]
     return {"title": title, "turns": out, "active": active}
 
 
@@ -179,18 +160,29 @@ def current(sid, directory=None):
     turns = [
         {"role": t["role"], "text": t["text"], "tools": t["tools"], "time": _iso(t["time"]),
          **({"endpoint": t["endpoint"]} if t.get("endpoint") else {}),  # endpoint: where Dispatch sent it from
+         # a worker's report ({id, title, status, result}; its card opens the worker's own view, /api/voice/workers/<id>,
+         # not its session) or a scheduled request ({by, request})
+         **{k: t[k] for k in ("report", "scheduled") if t.get(k)},
          # its tool calls: {text, time, and a Bash one's command, output and error}
          **({"calls": [{k: v for k, v in c.items() if k not in ("role", "id")} for c in t["calls"]]}
             if t.get("calls") else {})}
         for t in data["turns"]
     ]
-    for t in turns:  # a worker's report: drawn as its collapsed card
-        report = t["role"] == "user" and worker_report(t["text"])
-        if report:
-            t["report"] = report
     body = {"session": sid, "title": data["title"], "updated": _iso(st.st_mtime), "active": data["active"], "turns": turns,
             "subagents": _subagents(path, etag)}
     return etag, body
+
+
+_context = {}  # transcript path -> its reader (agent.ContextUse)
+
+
+def context(sid, directory=None):
+    """How much of the context the agent's session uses ({"tokens", "model"}, agent.ContextUse), or None: not known."""
+    path = str(projects_dir(directory) / f"{sid}.jsonl")
+    with _lock:
+        for other in [p for p in _context if p != path][:-3]:
+            del _context[other]
+        return _context.setdefault(path, voice_runs.ContextUse()).poll(path)
 
 
 _subs = {}  # transcript path -> (etag, its sub-agents), so a poll that finds no change reads nothing

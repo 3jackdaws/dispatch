@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Build the iPhone Shortcut "Dispatch" (make shortcut) and sign it, for the notes viewer to serve at
+"""Build the iPhone Shortcut "Dispatch" (make shortcut) and sign it, for the companion site to serve at
 /download/dispatch.shortcut (token-gated, as the APK is).
 
 The Shortcut, for the Action button:
 
 1. Record Audio: starts at once and finishes on a tap, as AAC (m4a);
-2. Get Contents of URL: POSTs the recording, as the request body, to the notes site's /api/voice/shortcut?wait=0, with
+2. Get Contents of URL: POSTs the recording, as the request body, to the companion site's /api/voice/shortcut?wait=0, with
    the token in the header Authorization: Bearer (never in the URL). It answers once the prompt is sent;
 3. Show Notification: what was sent (or why not);
-4. URL and Open URLs: the notes site's Agent page (#/agent) in Safari, where the reply comes in. Safari signs in with
-   its own cookie, so the notes site link has to have been opened in Safari once (a home-screen web app keeps its own
+4. URL and Open URLs: the companion site's Agent page (#/agent) in Safari, where the reply comes in. Safari signs in with
+   its own cookie, so the companion site link has to have been opened in Safari once (a home-screen web app keeps its own
    cookies, and iOS can't open one by URL).
 
 With --show-result it waits for the reply instead and shows it as text (Show Result), opening nothing.
@@ -107,7 +107,7 @@ def build(site, token, out, show_result=False):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--site", help="the notes site (default: the address in Dispatch's settings)")
+    p.add_argument("--site", help="the companion site (default: the address in Dispatch's settings)")
     p.add_argument("--out", type=Path, default=OUT, help=f"the signed Shortcut (default {OUT})")
     p.add_argument("--show-result", action="store_true",
                    help="wait for the reply and show it as text, instead of opening the Agent page")
@@ -119,7 +119,7 @@ def main():
     if not site:
         sys.exit(places.UNSET + ", or give it with --site")
     if not auth.TOKEN_PATH.is_file():
-        sys.exit(f"no token at {auth.TOKEN_PATH}: start the notes viewer once (make notes-install)")
+        sys.exit(f"no token at {auth.TOKEN_PATH}: start the companion site once (make app)")
     build(site, auth.TOKEN_PATH.read_text().strip(), args.out, args.show_result)
     print(f"built {args.out} ({args.out.stat().st_size // 1024} KB), for {site}{ROUTE}")
 

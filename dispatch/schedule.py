@@ -520,12 +520,12 @@ def _base():
     return os.environ.get("DISPATCH_URL") or f"http://127.0.0.1:{os.environ.get('DISPATCH_PORT', '8881')}"
 
 
-def call(method, path, body=None):
+def call(method, path, body=None, timeout=10):
     """The service's API: (status, JSON body). Status 0 if it isn't answering."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(_base() + path, data=data, method=method, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.load(r)
     except urllib.error.HTTPError as e:
         try:

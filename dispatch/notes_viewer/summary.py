@@ -22,17 +22,17 @@ LOAD_SEC = 5.0  # memory, CPU and GPU: also the time the CPU's percentage is ove
 FIRST_SEC = 1.0  # the first time it is over this, so the page has a number soon
 IDLE_SEC = 25.0  # no page asked for this long: the thread ends
 RANK = {"ok": 0, "off": 0, "warn": 1, "down": 2}
-NAMES = {"voice": "Voice service", "watchdog": "Watchdog", "notes": "Notes site", "home": "Home Assistant",
+NAMES = {"voice": "Voice service", "watchdog": "Watchdog", "notes": "Companion site", "home": "Home Assistant",
          "models": "Speech models", "log": "Service log", "hud": "HUD"}
 ONLY_IN_TROUBLE = ("log", "hud")
-SPEECH = re.compile(r"speech|voice|VAD|Kokoro|Parakeet|Canary", re.I)
+SPEECH = re.compile(r"speech|voice|VAD|Kokoro", re.I)
 
 
 def row_of(group, name):
     """Which row a check belongs to, or None: an endpoint's state is in the tab's own list."""
     if name.startswith("Endpoint "):
         return None
-    if group == "Launch agents":
+    if group == "App":
         return {"local.dispatch": "voice", "local.dispatch-notes": "notes", "local.dispatch-watchdog": "watchdog",
                 "local.dispatch-ui": "hud"}.get(name)
     if group == "Service":
@@ -43,8 +43,8 @@ def row_of(group, name):
 
 # row -> [(what its check says, the words for it)], the first that matches; the last word is for anything else
 TROUBLE = {
-    "voice": [("not loaded", "stopped"), ("not running", "not running"), ("last exit code", "ended badly last time")],
-    "watchdog": [("not reporting|has stopped|not loaded|not running", "not checking"), ("", "a service is failing")],
+    "voice": [("stopped by hand", "stopped"), ("not running", "not running"), ("last exit code", "ended badly last time")],
+    "watchdog": [("not reporting|has stopped|stopped by hand|not running", "not checking"), ("", "a service is failing")],
     "notes": [("not reachable|HTTP", "not reachable from outside")],
     "home": [("not reachable", "not reachable"), ("refused", "refuses its token"), ("no token", "has no token"),
              ("failed", "the last request failed"), ("not found", "Claude Code isn't found")],

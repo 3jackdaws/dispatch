@@ -1,4 +1,4 @@
-"""The Status tab's phone setup QR code: GET /v1/phone-setup gives the notes site's link with its token, to this Mac's
+"""The phone setup QR code in Settings: GET /v1/phone-setup gives the companion site's link with its token, to this Mac's
 own browser only."""
 import os
 import tempfile
@@ -21,6 +21,10 @@ class PhoneSetup(unittest.TestCase):
         patch = mock.patch.object(web, "NOTES_TOKEN", self.token)
         patch.start()
         self.addCleanup(patch.stop)
+        # a new notes folder restarts the companion site: without this, the one of the Dispatch that runs on this Mac
+        restart = mock.patch.object(web, "restart_notes")
+        restart.start()
+        self.addCleanup(restart.stop)
         self.svc = fake_service()
         self.svc.config.update({"notes": {"site": "https://notes.example.com"}})
         self.app = create_app(self.svc)

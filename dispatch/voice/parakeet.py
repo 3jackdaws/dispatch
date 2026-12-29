@@ -1,20 +1,15 @@
-"""Parakeet TDT 0.6B, a second speech-to-text model beside Canary-Qwen, through parakeet-mlx on Apple silicon.
+"""Parakeet TDT 0.6B, a speech-to-text model, through parakeet-mlx on Apple silicon.
 
-Parakeet is not an LLM: it writes what it hears, and every token has a confidence. It runs on each finished phrase,
-on a thread of its own (Checker): the phrase is sent when Canary has heard it, and Parakeet's view is stored on the
-phrase's record when it's ready (check.py compares the two). If Parakeet doesn't load, dictation is Canary alone.
+Parakeet is not an LLM: it writes what it hears, and every token has a confidence. voice/speech.py loads it as the main
+model or the backup, and check.py compares two models' texts. All calls must come from the thread that loaded it: MLX's
+streams belong to the thread that made them, and elsewhere every call fails with "There is no Stream(gpu, N) in current thread".
 """
-import queue
 import threading
 import time
 
 import numpy as np
 
-from .. import check
-from ..log import get
 from ..memory import limit_mlx_cache
-
-log = get("parakeet")
 
 MODEL_NAME = "mlx-community/parakeet-tdt-0.6b-v2"  # English; v3 (multilingual) is the same architecture
 SAMPLE_RATE = 16000
@@ -89,51 +84,3 @@ class ParakeetTranscriber:
                 "mean_confidence": float(np.mean(confs)) if confs else None,
                 "min_confidence": float(np.min(confs)) if confs else None,
                 "ms": ms, "words": levels(audio, words(tokens))}
-
-
-class Checker:
-    """Parakeet's check of each phrase, on a thread of its own. submit(clip, canary, done) queues one; done(check)
-    gets the check (see check.summary) when it's ready. Nothing waits for it: a queue that's full (Parakeet is behind)
-    is refused, and the caller records the phrase without a check.
-
-    load (e.g. ParakeetTranscriber) makes the model on that thread, and the constructor waits for it, raising what
-    it raised: MLX's streams belong to the thread that made them, so a model loaded elsewhere fails every call with
-    "There is no Stream(gpu, N) in current thread"."""
-
-    def __init__(self, load, depth=20):
-        self.model, self.error = None, None
-        self.jobs = queue.Queue(maxsize=depth)
-        loaded = threading.Event()
-        threading.Thread(target=self.work, args=(load, loaded), name="parakeet-check", daemon=True).start()
-        loaded.wait()
-        if self.error:
-            raise self.error
-
-    def submit(self, clip, canary, done):
-        try:
-            self.jobs.put_nowait((clip, canary, done))
-            return True
-        except queue.Full:
-            return False
-
-    def work(self, load, loaded):
-        try:
-            self.model = load()
-        except Exception as e:  # noqa: BLE001 -- handed to the constructor, which raises it
-            self.error = e
-            return
-        finally:
-            loaded.set()
-        while True:
-            clip, canary, done = self.jobs.get()
-            try:
-                r = self.model.transcribe(clip)
-                result = check.summary(canary, r["text"], r["mean_confidence"], r["min_confidence"], r["ms"],
-                                       getattr(self.model, "model_name", MODEL_NAME), r.get("words"))
-            except Exception as e:  # noqa: BLE001 -- a failed check is reported on the phrase, never raised
-                log.exception("Parakeet could not check a phrase")
-                result = {"error": str(e)}
-            try:
-                done(result)
-            except Exception:  # noqa: BLE001 -- the phrase is already sent; keeping its check is best effort
-                log.exception("keeping a Parakeet check")

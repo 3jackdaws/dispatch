@@ -1,15 +1,18 @@
-/* Notes viewer: a hash-routed client for /api. No build step; marked, DOMPurify and highlight.js are vendored. The
+/* Companion site: a hash-routed client for /api. No build step; marked, DOMPurify and highlight.js are vendored. The
  * sections are in a menu that slides over from the left; the app opens on the last one used (Agent the first time).
  *   #/files/<enc folder>   folder listing (newest first)
  *   #/view/<enc file>      one file: markdown, html (full screen, in a sandboxed frame), image, pdf, text
+ *   #/agent-files[/<enc file>]  the files the agents work on, outside the notes folder too (agent-files.js)
+ *                          a file's address can end in ?line=<n>: it opens at that line
  *   #/agent                an agent's current Claude Code session only (agent.js draws it), refreshed while open, with a
  *                          text box to type to the agent and the Sub-agents panel: its sub-agents, and the dispatch work
  *                          workers. The notes agent's; on the Mac itself (body.on-mac, server.py) a picker has the rest
  *   #/agent/worker/<id>    one worker's transcript in place of the conversation, with a box for a follow-up
  *   #/voice                Dispatch: its service (start, stop, restart) and each endpoint's mute
  *   #/schedule             the timers, alarms and scheduled requests, counting down, each with a cancel button
- *   #/voice-input #/endpoints #/transcripts #/activity #/status
- *                          the desktop's tabs (desk.js), on the Mac itself only: Dispatch's settings and controls
+ *   #/transcripts #/activity #/status #/settings #/settings/<group>
+ *                          the desktop's tabs (desk.js), on the Mac itself only: Dispatch's records, controls and settings.
+ *                          #/voice-input, #/endpoints and #/audio, from before Settings, go to their groups
  * Files and the Agent page are drawn at once from what the page keeps in memory (memory.js: pages seen before, and the
  * notes folder and the conversation preloaded when idle), then asked for again and redrawn only if they changed.
  * A page opened moves in (moves.js): route() says how, and the page's first drawing goes through enter().
@@ -45,10 +48,10 @@
   const NOTE_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
   const SHOW_LAST = 150; // turns rendered at once in a session; earlier ones load on request
   const TEXT_LIMIT = 2_000_000;
-  const FILE_ICON = { folder: 'folder', markdown: 'note', html: 'code', image: 'image', pdf: 'file', text: 'note', binary: 'file' };
-  const KIND_LABEL = { folder: 'Folder', markdown: 'Markdown', html: 'HTML', image: 'Image', pdf: 'PDF', text: 'Text', binary: 'File' };
+  const FILE_ICON = { folder: 'folder', markdown: 'note', html: 'code', image: 'image', audio: 'speaker', pdf: 'file', text: 'note', binary: 'file' };
+  const KIND_LABEL = { folder: 'Folder', markdown: 'Markdown', html: 'HTML', image: 'Image', audio: 'Audio', pdf: 'PDF', text: 'Text', binary: 'File' };
   const LAST_SECTION = 'nv.section'; // localStorage: the section the app opens on
-  const SECTION_HOME = { files: '#/files/', view: '#/files/', search: '#/files/', agent: '#/agent', house: '#/agent', workers: '#/agent', voice: '#/voice', schedule: '#/schedule' };
+  const SECTION_HOME = { files: '#/files/', 'agent-files': '#/files/', view: '#/files/', search: '#/files/', agent: '#/agent', house: '#/agent', workers: '#/agent', voice: '#/voice', schedule: '#/schedule' };
   const DESK = window.deskView.SECTIONS; // the desktop's tabs, {section: title} (desk.js)
   for (const section of Object.keys(DESK)) SECTION_HOME[section] = `#/${section}`;
 
@@ -116,11 +119,12 @@
     if (res.status === 304) return res;
     if (res.status === 401) {
       memory.clear();
+      agentFiles.clear();
       throw Object.assign(new Error('Not authorised on this device. Open the link that includes ?token= once.'), { lost: true, status: 401 });
     }
     if (!res.ok) {
       let msg = `Error ${res.status}`;
-      let ours = false; // the notes server's own answer, not a proxy's page
+      let ours = false; // the companion site's own answer, not a proxy's page
       try { msg = (await res.json()).error || msg; ours = true; } catch (_) { /* not json */ }
       // lost: what was asked for isn't there (any more). Any other failure leaves a saved copy on screen
       throw Object.assign(new Error(msg), { lost: ours && [403, 404].includes(res.status), status: res.status });
@@ -231,8 +235,9 @@
   const SCROLLERS = ['.fcol', '.preview', '.agent-log', '.panel-list']; // and the page itself
   const places = new Map(); // hash -> {at: [[scroller, scrollTop]], end, session}
   let visiting = { hash: '', back: false }; // the page being opened
+  let camefrom = ''; // the conversation a file was opened from: its back button goes there
   let returning = null; // the hash a back button or a tab goes to
-  let shown = null; // {hash, session}: the page on screen
+  let shown = null; // {hash, session, data}: the page on screen, and the conversation as it is drawn on it
   let touched = 0; // how often the reader scrolled, tapped or typed
 
   for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
@@ -259,11 +264,13 @@
   // a page is about to be opened: the place on the one on screen, and whether the new one is come back to
   function leave() {
     const from = visiting.hash;
-    if (shown) places.set(shown.hash, { at: scrolls(), end: nearEnd(), session: shown.session });
+    if (shown) places.set(shown.hash, { at: scrolls(), end: nearEnd(), session: shown.session, data: shown.data });
     const marked = !!(history.state && history.state.nv);
     visiting = { hash: location.hash, back: marked || returning === location.hash };
     if (from !== visiting.hash) window.viewer.shut(); // a picture open over the page that goes
     returning = null;
+    if (/^#\/agent(\/|$)/.test(from)) camefrom = from;
+    else if (from !== visiting.hash) camefrom = '';
     move = moves.shown() ? null
       : moves.kind(from, visiting.hash, { back: visiting.back, beside: glass.on ? glass.two : wide.matches, cols: glass.two });
     if (!marked) history.replaceState({ ...history.state, nv: 1 }, '');
@@ -283,6 +290,19 @@
       app.classList.toggle('full', full);
       draw();
     });
+  }
+
+  // A conversation come back to: where it was left, or false when that was at its end and it has gone on since. data: what is
+  // drawn now, or something that is the same as long as it is
+  let putBack = -1; // how often the reader had touched the page when a place was last put back
+  function backInTalk(session, data) {
+    const was = visiting.back && places.get(visiting.hash);
+    if (!was || was.session !== session || (was.end && was.data !== data)) return false;
+    scrollAll(was.at);
+    const n = putBack = touched, id = renderId;
+    const once = () => { if (n === touched && id === renderId) scrollAll(was.at); };
+    requestAnimationFrame(() => requestAnimationFrame(once)); // near its end it can't go there before the message box has its room
+    return true;
   }
 
   // a folder or a file was just drawn: at its top, or where it was left. Images above it move it as they load
@@ -432,6 +452,7 @@
   function lastSection() {
     let s = null;
     try { s = localStorage.getItem(LAST_SECTION); } catch (_) { /* private mode */ }
+    if (s && window.deskView.movedTo(s.slice(2))) s = '#/settings'; // kept before there was Settings
     const mine = Object.values(SECTION_HOME).includes(s) && (onMac || !DESK[s.slice(2)]);
     return mine ? s : SECTION_HOME.agent;
   }
@@ -464,7 +485,7 @@
   // on and the earlier ones folded), and the words being said to the agent in the well itself, as they are heard
   const hudBar = document.getElementById('hud-bar');
   const promptLive = document.getElementById('prompt-live');
-  let hud = { said: null, listen: null, work: null, ready: null, names: {} };
+  let hud = { said: null, listen: null, work: null, ready: null, names: {}, held: false, unseen: null };
   let hudTimer = null; // ticks the working time
 
   function drawHud() {
@@ -474,15 +495,18 @@
       const where = hud.names[hud.listen] || hud.listen;
       parts = [levelWave(hud.listen), h('b', null, 'Listening'), where ? h('span', { class: 'sep' }) : null,
         where ? h('span', null, `${where} mic`) : null];
-    } else if (hud.work) {
+    } else if (hud.work && !hud.held) {
       const w = hud.work;
       parts = [h('span', { class: 'spin' }), h('b', null, `${w.name} is working`),
         w.since ? h('span', { class: 'muted' }, AV.elapsed(Date.now() - w.since)) : null];
       const line = AV.stepLine(w.calls);
       if (line) parts.push(h('span', { class: 'sep' }), line);
+    } else if (hud.held) { // the agent has a question open: what is sent waits for it
+      parts = [h('span', { class: 'need-dot' }), h('span', null, hud.unseen ? 'Prompts held' : 'Prompts are held until you answer')];
     } else if (hud.ready) {
       parts = [h('span', { class: 'dot ok' }), h('span', null, hud.ready)];
     }
+    if (parts && hud.unseen) parts.push(h('button', { type: 'button', class: 'ask-link', onclick: hud.unseen }, 'Show question'));
     hudBar.hidden = !parts;
     if (parts) hudBar.replaceChildren(...parts);
     document.body.classList.toggle('hud-on', !!parts);
@@ -494,11 +518,12 @@
         h('span', { class: 'partial' }, said.partial), h('span', { class: 'caret' }));
     }
     clearInterval(hudTimer);
-    hudTimer = hud.work && hud.work.since ? setInterval(drawHud, 1000) : null;
+    hudTimer = hud.work && hud.work.since && !hud.held ? setInterval(drawHud, 1000) : null;
   }
 
   function resetHud() {
-    hud = { said: null, listen: null, work: null, ready: null, names: hud.names };
+    contextUse.show(null);
+    hud = { said: null, listen: null, work: null, ready: null, names: hud.names, held: false, unseen: null };
     drawHud();
   }
 
@@ -598,7 +623,7 @@
           app.replaceChildren(h('div', { class: 'split at-list' }, folderColumn(path, data.entries),
             h('div', { class: 'preview none' }, h('p', null, 'Pick a note.'))));
         } else {
-          app.replaceChildren(h('div', { class: 'column' }, path || wide.matches ? null : searchBox(''), crumbs(path),
+          app.replaceChildren(h('div', { class: 'column' }, path || wide.matches ? null : searchBox(''), crumbs(path), path ? null : agentFiles.door(),
             folderList(data.entries)));
         }
         arrived();
@@ -702,7 +727,7 @@
   function folderColumn(path, entries, open = null) {
     const old = app.querySelector('.fcol');
     const y = old && old.dataset.dir === path ? old.scrollTop : 0;
-    const col = h('aside', { class: 'fcol', 'data-dir': path }, path ? null : searchBox(''), crumbs(path), folderList(entries, open));
+    const col = h('aside', { class: 'fcol', 'data-dir': path }, path ? null : searchBox(''), crumbs(path), path ? null : agentFiles.door(), folderList(entries, open));
     if (y) requestAnimationFrame(() => { col.scrollTop = y; });
     return col;
   }
@@ -712,16 +737,16 @@
   function besideFolder(parent, entries, path, view) {
     if (glass.on) { // both, whatever the width: opening or closing a folding phone only changes what is shown
       const back = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back',
-        onclick: () => goBack(`#/files/${enc(parentOf(parent))}`) }, '‹');
+        onclick: () => goBack(camefrom || `#/files/${enc(parentOf(parent))}`) }, '‹');
       return h('div', { class: 'split at-note' },
-        h('div', { class: `side-head${parent ? ' in' : ''}` }, parent ? back : null, h('h1', null, parent ? baseName(parent) : 'Dispatch')),
+        h('div', { class: `side-head${parent || camefrom ? ' in' : ''}` }, parent || camefrom ? back : null, h('h1', null, parent ? baseName(parent) : 'Dispatch')),
         folderColumn(parent, entries, path), h('div', { class: 'preview' }, view));
     }
     if (!wide.matches) return view;
     const old = app.querySelector('.fcol');
     const y = old && old.dataset.dir === parent ? old.scrollTop : 0;
     const again = y && old.querySelector(`.row.on[href="#/view/${enc(path)}"]`); // the same note, redrawn
-    const list = h('aside', { class: 'fcol', 'data-dir': parent }, crumbs(parent), folderList(entries, path));
+    const list = h('aside', { class: 'fcol', 'data-dir': parent }, crumbs(parent), parent ? null : agentFiles.door(), folderList(entries, path));
     requestAnimationFrame(() => {
       if (y) list.scrollTop = y;
       const on = !again && list.querySelector('.row.on');
@@ -856,10 +881,10 @@
   const filePath = (entry) => h('div', { class: 'file-path' }, h('span', null, entry.path),
     h('span', null, [`Edited ${fmtWhen(entry.mtime)}`, entry.size != null ? fmtSize(entry.size) : null].filter(Boolean).join(' · ')));
 
-  async function renderFile(path, id) {
+  async function renderFile(path, id, line = 0) {
     const parent = parentOf(path);
     const name = baseName(path);
-    const back = `#/files/${enc(parent)}`;
+    const back = camefrom || `#/files/${enc(parent)}`;
     let on = null; // what is on screen: {listing, entry, text}
 
     const find = (listing) => listing && listing.entries.find((e) => e.path === path);
@@ -882,7 +907,7 @@
       ];
       setChrome({ title: entry.title || name, back, actions: glass.on ? [moreMenu(actions)] : actions, tab: 'files' });
       const full = entry.kind === 'html' || entry.kind === 'pdf';
-      const put = () => { paint(listing, entry, text, pass); if (first) arrived(); };
+      const put = () => { paint(listing, entry, text, pass); if (first) arrived(); if (first && line && text !== null && !visiting.back) agentFiles.toLine(text, line); };
       if (first) return enter(put, full);
       app.classList.toggle('full', full);
       put();
@@ -898,6 +923,8 @@
         const img = h('img', { class: 'image-view', alt: name });
         show(h('div', { class: 'column' }, img));
         picture(img, path);
+      } else if (entry.kind === 'audio') {
+        show(h('div', { class: 'column' }, filePath(entry), agentFiles.player({ ...entry, note: path })));
       } else if (entry.kind === 'pdf') {
         app.replaceChildren(h('iframe', { class: 'fill', src: rawUrl(path), title: name }));
       } else if (!isText(entry)) {
@@ -911,7 +938,7 @@
         if (wide.matches) show(h('div', { class: 'with-outline' }, note, noteSide(body, path, id)));
         else { note.append(noteSide(body, path, id, true)); show(note); }
       } else {
-        show(h('pre', { class: 'text-view' }, text));
+        show(agentFiles.codeView(text, name));
       }
     };
 
@@ -1027,18 +1054,10 @@
   if (onMac) { try { agentDir = localStorage.getItem(AGENT_PICK) || null; } catch (_) { /* the notes agent */ } }
   const dirQuery = () => (agentDir ? `?dir=${enc(agentDir)}` : '');
 
-  // an assistant's Markdown, as a note's but with every link opening outside the app
-  function replyMarkdown(text) {
-    const body = h('div', { class: 'md' });
-    body.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }));
-    for (const a of body.querySelectorAll('a[href]')) { a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer'); }
-    for (const el of body.querySelectorAll('pre code')) { try { hljs.highlightElement(el); } catch (_) { /* plain */ } }
-    return body;
-  }
-
-  // what agent.js needs to draw a turn here; a worker's report links to its transcript (in the agent's conversation)
-  const turnOpts = (opened, workerLink = (wid) => `#/agent/worker/${enc(wid)}`) =>
-    ({ markdown: replyMarkdown, clock: fmtClock, opened, workerLink });
+  // what agent.js needs to draw a turn here: files (agent-files.js, talk) draws a reply, with the paths in it that open; a
+  // worker's report links to its transcript (in the agent's conversation)
+  const turnOpts = (opened, files, workerLink = (wid) => `#/agent/worker/${enc(wid)}`) =>
+    ({ markdown: files.markdown, clock: fmtClock, opened, workerLink });
 
   // The picker in the top bar, on the Mac when there is more than the notes agent: the agent: wake phrases' folders
   function agentPicker(list, changed) {
@@ -1058,8 +1077,27 @@
 
   // the status pill in the top bar, as the desktop's: no session yet, working… or waiting
   function agentPill(data) {
-    const text = !data.session ? (data.reason || 'no session yet') : data.busy ? 'working…' : 'waiting';
+    if ((data.asks || []).some((a) => !a.worker)) return h('span', { class: 'pill agent-pill need' }, 'needs you');
+    const text = !data.session ? (data.reason || 'no session yet') : data.busy ? 'working…' : 'ready';
     return h('span', { class: `pill agent-pill${data.busy ? ' bad' : data.session ? ' ok' : ''}` }, text);
+  }
+
+  // The cards for what the agent and its workers ask (static/asks.js), under the conversation, and "Show question" in the message
+  // box's status row while there is one that is out of view. again: reads the page's data anew, after an answer
+  function askCards(id, again) {
+    const node = h('div', { class: 'chat asks' });
+    const nearby = new IntersectionObserver((list) => {
+      if (id !== renderId) return nearby.disconnect();
+      const out = node.childElementCount > 0 && !list[list.length - 1].isIntersecting;
+      hud.unseen = out ? () => node.firstElementChild.scrollIntoView({ block: 'center', behavior: 'smooth' }) : null;
+      drawHud();
+    }, { rootMargin: '0px 0px -120px 0px' });
+    nearby.observe(node);
+    const opts = {
+      icon: AV.icon, gone: again, grew: (card) => card.scrollIntoView({ block: 'nearest' }),
+      send: (aid, given) => voiceControl(`/api/voice/asks/${enc(aid)}${dirQuery()}`, given),
+    };
+    return { node, show: (asks) => { window.asks.show(node, asks, opts); if (!asks.length && hud.unseen) { hud.unseen = null; drawHud(); } } };
   }
 
   // What was sent to an agent and isn't in its transcript yet (agent.js, stillWaiting)
@@ -1085,6 +1123,7 @@
     setChrome({ title: 'Agent', tab: 'agent' });
     const dir = agentDir;
     const conv = memory.conv(dir || '');
+    const files = agentFiles.talk();
     const asked = askConv(dir); // beside the list of agents, as the one picked is known
     asked.catch(() => { /* refresh says so */ });
     let agents = [];
@@ -1124,6 +1163,8 @@
     }).catch(() => { /* the endpoint's id stands for its name */ });
     const box = h('div', { class: 'chat' });
     const live = liveTurn();
+    const cards = askCards(id, () => { refresh(); quickPoll(); });
+    const heldBox = h('div', { class: 'chat asks' }); // under the cards: the prompts that wait for the answer
     const panel = agentPanel(id);
     // on a wide screen, a bar over the conversation: whose it is, its state, its folder and screen, and the picker
     const ctx = h('div', { class: 'agent-ctx' });
@@ -1131,7 +1172,7 @@
       where ? h('code', {}, where.replace(/^\/Users\/[^/]+/, '~')) : null,
       named && named.name ? h('span', { title: 'Run screen -r with this in a terminal to watch or take over' }, `screen ${named.name}`) : null,
       picker()].filter(Boolean));
-    const page = h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, ctx, screen, box, live), panel.node);
+    const page = h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, ctx, screen, box, cards.node, heldBox, live), panel.node);
     let placed = false; // it goes on the page with its conversation, not before
     const put = () => {
       placed = true;
@@ -1201,6 +1242,7 @@
       if (id !== renderId) return;
       const { opened } = conv;
       if (wide.matches) drawCtx(data);
+      contextUse.show(data.context);
       setChrome({ title: 'Agent', tab: 'agent', actions: wide.matches ? [] : [picker(), agentPill(data), glass.on ? panel.button : null] });
       const turns = data.turns;
       settleSent(data);
@@ -1213,11 +1255,15 @@
           `Show ${Math.min(start, SHOW_LAST)} earlier`));
       }
       for (const x of AV.withCommands(turns.slice(start), commands)) {
-        nodes.push(x.command ? AV.commandNode(x.command, turnOpts(opened), hud.names[x.command.endpoint] || '')
-          : AV.turnNode(x.turn, turnOpts(opened)));
+        nodes.push(x.command ? AV.commandNode(x.command, turnOpts(opened, files), hud.names[x.command.endpoint] || '')
+          : AV.turnNode(x.turn, turnOpts(opened, files)));
       }
-      for (const p of sent.waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
-      if (data.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), 'Working…'));
+      const asks = data.asks || [];
+      hud.held = asks.some((a) => !a.worker);
+      cards.show(asks);
+      heldBox.replaceChildren(...(hud.held ? AV.heldNodes(data.held || [], sent.waiting) : []));
+      if (!hud.held) for (const p of sent.waiting) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
+      if (data.busy && !hud.held) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), 'Working…'));
       // the message box's status row: how long since the last prompt, and the steps since
       const lastUser = turns.map((t) => t.role === 'user' && !t.report).lastIndexOf(true);
       hud.work = data.busy ? {
@@ -1229,8 +1275,16 @@
       if (!turns.length && !sent.waiting.length && !commands.length) {
         nodes.push(h('p', { class: 'muted empty' }, 'Nothing yet: say the agent\'s wake phrase, a request, then the submit word, or type below.'));
       }
-      box.replaceChildren(...nodes);
+      agentFiles.redraw(box, nodes);
       panel.subagents(data.subagents || []);
+    };
+
+    // the same conversation, with other paths in it that open
+    const again = () => {
+      if (wait('conversation', again)) return;
+      const nearBottom = nearEnd();
+      draw(last);
+      if (nearBottom) toEnd();
     };
 
     // the conversation in memory, if it isn't the one on screen
@@ -1242,14 +1296,13 @@
       const nearBottom = nearEnd();
       draw(data);
       last = data;
-      shown = { hash: visiting.hash, session: data.session };
+      shown = { hash: visiting.hash, session: data.session, data };
       if (from) {
         if (nearBottom || from.session !== data.session) toEnd(); // a new session: start at its end
         return;
       }
-      // at its end, or where it was left if it is come back to and that wasn't at the end
-      const was = visiting.back && places.get(visiting.hash);
-      if (was && !was.end && was.session === data.session) scrollAll(was.at); else toEnd();
+      // at its end, or where it was left if it is come back to
+      if (!backInTalk(data.session, data)) toEnd();
     };
 
     const refresh = async (asking = null) => { // asking: the answer already on its way
@@ -1261,6 +1314,9 @@
         return;
       }
       if (id !== renderId) return;
+      const others = await files.update(conv.data); // the paths in it that open, before it is drawn
+      if (id !== renderId) return;
+      if (others && last && last === conv.data) again();
       if (placed) show();
       else await put(); // the first answer, or one after it failed
     };
@@ -1279,7 +1335,7 @@
         const p = addPending(text);
         toEnd();
         return () => dropPending(p);
-      });
+      }, panel.show);
     };
 
     if (conv.data) await put(); // the saved copy
@@ -1294,7 +1350,7 @@
   // may use it. The reply shows in the conversation, and is heard on the phone as a voice prompt's is. On the Mac it goes
   // as Dispatch's own page sent it (POST /api/voice/desk-prompt, from the Mac's endpoint), to the agent shown.
 
-  let promptFor = null; // {id, sent, pending, url}: the conversation on screen, the notes agent's or a worker's
+  let promptFor = null; // {id, sent, pending, url, workers}: the conversation on screen, the notes agent's or a worker's
   let sending = false;
 
   function setPromptNote(nodes, error = false) {
@@ -1326,8 +1382,14 @@
 
   let promptInfo = null; // whether the text box can send, as last answered: it is set by that until it is asked again
 
-  async function setupPrompt(id, directory, sent, pending) {
-    promptFor = { id, sent, pending };
+  // the menu of commands that a "/" opens there (slash-menu.js), in an agent's conversation only
+  const slash = window.slashMenu.attach(promptForm, promptText, (url) => api(url, { cache: 'no-store' }).then((r) => r.json()));
+  const contextUse = window.slashMenu.contextUse(document.getElementById('context-use'));
+
+  // workers: shows the workers, for /workers
+  async function setupPrompt(id, directory, sent, pending, workers) {
+    promptFor = { id, sent, pending, workers };
+    slash.on(onMac ? `/api/voice/slash?dir=${enc(directory)}` : '/api/voice/slash');
     if (onMac) { // Dispatch checks the agent and the Mac's endpoint when it is sent
       promptFor.url = '/api/voice/desk-prompt';
       promptFor.body = (text) => ({ directory, text });
@@ -1351,7 +1413,7 @@
       if (res.status === 401) info = { reason: 'Not authorised on this device.' };
       promptInfo = res.ok ? info : null;
     } catch (_) {
-      info = { reason: 'The notes viewer is not answering.' };
+      info = { reason: 'The companion site is not answering.' };
     }
     if (id === renderId) apply(info);
   }
@@ -1375,7 +1437,9 @@
     const unpend = at.pending ? at.pending(text) : () => {}; // shown in the conversation at once, taken back if not sent
     try {
       const done = await voiceControl(at.url || '/api/voice/prompt', at.body ? at.body(text) : { text });
-      if (done.command) unpend(); // a session command ("clear context"): its plate shows, not a prompt
+      // a command ("clear context", "/timer 5m"): its plate shows, not a prompt; or one sent in other letters ("/Greet")
+      if (done.command || done.open || (done.send && done.send !== text)) unpend();
+      if (done.open === 'workers' && at.id === renderId && at.workers) at.workers();
       promptText.value = '';
       keepDraft();
       fitPrompt();
@@ -1428,7 +1492,7 @@
       fitted = size;
       if (promptText.value) fitPrompt();
       glass.settle();
-    } else if (atBottom) toEnd();
+    } else if (atBottom && document.body.matches('.in-session, .to-worker')) toEnd(); // a short list isn't read from its end
   }
   // the keyboard came or went, or the app is back: looked at now and when iOS has settled. What it moved the page up for the
   // keyboard, it can leave so (https://bugs.webkit.org/show_bug.cgi?id=329518)
@@ -1457,7 +1521,7 @@
   fitViewport.width = window.innerWidth;
   if (window.ResizeObserver) {
     new ResizeObserver(() => {
-      const atEnd = !glass.on && document.body.matches('.in-session, .to-worker') && nearEnd();
+      const atEnd = !glass.on && document.body.matches('.in-session, .to-worker') && putBack !== touched && nearEnd();
       document.body.style.setProperty('--dock-h', `${micbar.offsetHeight}px`);
       if (atEnd) toEnd(); // the last lines stay clear of it, also when its height is known only after they are drawn
     }).observe(micbar);
@@ -1507,8 +1571,9 @@
       count.textContent = running ? `${running} running` : runs.length + jobs.length ? 'none running' : 'none';
       count.className = `pill${running ? ' running' : ''}`;
       const all = runs.length + jobs.length;
-      button.replaceChildren(AV.icon('worker'), running ? `${running} running` : String(all));
-      button.setAttribute('aria-label', `Sub-agents: ${count.textContent}`);
+      const needs = jobs.some((w) => w.needs);
+      button.replaceChildren(...[AV.icon('worker'), running ? `${running} running` : String(all), needs ? h('span', { class: 'need-dot' }) : null].filter(Boolean));
+      button.setAttribute('aria-label', `Sub-agents: ${count.textContent}${needs ? ', one needs you' : ''}`);
       const cards = [
         ...runs.map((r) => {
           const key = r.id || r.description;
@@ -1583,20 +1648,31 @@
     if (glass.on) dismissing.ondraw(() => { if (id === renderId) draw(); });
     draw();
     workers();
-    return { node, button, workers, subagents: (list) => { allRuns = list; draw(); } };
+    // /workers: the sheet, or the panel, opened; where it is always there, the focus goes to it
+    const show = () => {
+      if (glass.on && !glass.two) glass.sheet(true);
+      else if (!glass.on && !open) head.click();
+      head.focus({ preventScroll: true });
+      node.classList.add('asked');
+      setTimeout(() => node.classList.remove('asked'), 1200);
+    };
+    return { node, button, workers, show, subagents: (list) => { allRuns = list; draw(); } };
   }
 
   // A worker's transcript in place of the conversation (the desktop's viewer): "Worker: title · status" at the top,
   // back to the conversation, and the text box to the worker while it takes a follow-up.
+  const workerOpened = new Map(); // a worker -> the tool runs and Bash calls open in its transcript, kept as it is redrawn or come back to
   async function renderWorker(wid, id) {
+    const files = agentFiles.talk({ worker: wid });
     const back = h('button', { type: 'button', class: 'btn', onclick: () => goBack('#/agent') }, '← Conversation');
     const head = h('div', { class: 'worker-head' });
     const box = h('div', { class: 'chat' });
+    const cards = askCards(id, () => refresh(true));
     let panel = null; // in the touch layout, the sub-agents stay beside it when there is room
     if (glass.on) {
       panel = agentPanel(id);
       setChrome({ title: 'Worker', back: '#/agent', tab: 'agent' });
-      await enter(() => app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, head, box), panel.node)));
+      await enter(() => app.replaceChildren(h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, head, box, cards.node), panel.node)));
       const { data: talk } = memory.conv(agentDir || '');
       if (talk) panel.subagents(talk.subagents || []);
       askConv(agentDir).then(() => {
@@ -1605,15 +1681,16 @@
       }).catch(() => { /* the workers only */ });
     } else {
       setChrome({ title: 'Agent', tab: 'agent', actions: [back] });
-      await enter(() => app.replaceChildren(head, box));
+      await enter(() => app.replaceChildren(head, box, cards.node));
     }
     if (id !== renderId) return;
-    let shown = '';
+    let drawn = '';
     let first = true;
     let pending = []; // follow-ups sent, shown until the transcript has them
     const matched = new Map(), talk = (w) => (w ? { session: wid, turns: w.messages, busy: w.busy } : null);
     let last = null;
-    const opened = new Set(); // the tool runs and Bash calls open, kept open as the transcript is redrawn
+    if (!workerOpened.has(wid)) workerOpened.set(wid, new Set());
+    const opened = workerOpened.get(wid);
     const draw = (w) => {
       const f = AV.workerFacts(w);
       head.replaceChildren(...[
@@ -1621,11 +1698,12 @@
           h('span', { class: 'clip' }, `Worker: ${f.title} · ${w.status}`)),
         h('div', { class: 'meta' }, f.meta),
         f.doing && !w.busy ? h('div', { class: `doing${f.dot === 'bad' ? ' bad' : ''}` }, f.doing) : null].filter(Boolean));
-      const nodes = AV.workerTurns(w.messages, turnOpts(opened));
+      const nodes = AV.workerTurns(w.messages, turnOpts(opened, files));
       if (!w.messages.length) nodes.push(h('p', { class: 'muted' }, 'Nothing yet.'));
       for (const p of pending) nodes.push(h('div', { class: 'turn user pending' }, h('div', { class: 'bubble' }, p.text)));
-      if (w.busy) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), w.doing ? `Working: ${w.doing}` : 'Working…'));
-      box.replaceChildren(...nodes);
+      cards.show(w.asks || []);
+      if (w.busy && !(w.asks || []).length) nodes.push(h('div', { class: 'working' }, h('span', { class: 'spin' }), w.doing ? `Working: ${w.doing}` : 'Working…'));
+      agentFiles.redraw(box, nodes);
       // as the desktop's box: it goes to the worker, and a closed or failed one takes nothing
       promptText.disabled = !w.can_tell;
       promptText.placeholder = w.can_tell ? 'A follow-up' : `Can't send: ${w.reason || 'it takes no follow-ups'}`;
@@ -1644,14 +1722,17 @@
       if (id !== renderId) return;
       pending = AV.stillWaiting(pending, matched, talk(w), Date.now());
       const key = JSON.stringify(w) + pending.length;
-      if (key === shown && !force) return;
+      if (key === drawn && !force) return;
+      if (key !== drawn) await files.update(w);
+      if (id !== renderId) return;
       if (last && !force && wait('worker', () => refresh(false))) return;
-      shown = key;
+      drawn = key;
       last = w;
       const nearBottom = nearEnd();
       draw(w);
-      if (first || nearBottom) toEnd();
+      if (!(first && backInTalk(wid, key)) && (first || nearBottom)) toEnd(); // come back to: from a file it named, say
       first = false;
+      shown = { hash: visiting.hash, session: wid, data: key };
     };
     promptFor = {
       id, url: `/api/voice/workers/${enc(wid)}/tell${dirQuery()}`, note: true,
@@ -1719,7 +1800,7 @@
   const EP_KIND = { local: ['mac', 'This Mac'], web: ['phone', 'Phone · this app\'s page'] };
 
   // an endpoint as one row: its tile, name and state, and the mute switch; a device's message under it only when
-  // something is wrong with its microphone or speaker (they are chosen on the Mac's Endpoints tab)
+  // something is wrong with its microphone or speaker (they are chosen on the Mac, in Settings, Endpoints)
   function endpointRow(ep, on, change) {
     const muted = !ep.enabled;
     const state = ep.voice ? ep.voice.state : 'not listening';
@@ -1774,8 +1855,11 @@
     return d.toDateString() === new Date(now).toDateString() ? time
       : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
   }
+  // A scheduled request says its title and a line or two of what it asks; all of a long one is behind a dropdown
+  const schedOpened = new Set(); // the entries whose full request is open, kept as the list is redrawn
   function scheduleRow(e, on, cancel) {
-    const what = e.label || (e.kind === 'action' ? e.prompt : e.kind) || e.kind;
+    const asks = e.kind === 'action' && e.prompt ? AV.requestFacts(e.prompt, e.label) : null;
+    const what = (asks ? asks.title : e.label) || e.kind;
     const [kind, ico] = SCHED_KIND[e.kind] || [e.kind, 'clock'];
     const left = (e.due - Date.now()) / 1000;
     const facts = [e.endpoint_name || e.endpoint, e.action === 'prompt' ? `to ${e.target}` : null,
@@ -1784,7 +1868,10 @@
       h('div', { class: 's-top' }, h('span', { class: 'tile' }, AV.icon(ico)),
         h('span', { class: 'sk' }, kind), h('span', { class: 's-due' }, dueText(e.due))),
       h('div', { class: 'stitle' }, what),
-      e.label && e.kind === 'action' && e.prompt ? h('div', { class: 'meta' }, e.prompt) : null,
+      asks && asks.about ? h('div', { class: 'meta s-about' }, asks.about) : null,
+      asks && asks.more ? h('details', { class: 's-more', open: schedOpened.has(e.id),
+        ontoggle: (ev) => { if (ev.target.open) schedOpened.add(e.id); else schedOpened.delete(e.id); } },
+      h('summary', null, 'Full request', AV.icon('down')), h('div', { class: 's-full' }, e.prompt)) : null,
       h('div', { class: 's-foot' }, h('span', { class: 'meta' }, facts),
         h('button', {
           class: 'btn danger ghost',
@@ -1961,7 +2048,7 @@
   const SUM_MS = 5000;
   let sumWas = null; // as last read, to draw at once
   let sumAsk = null; // asks again now, while the Voice page is open
-  const SUM_ROWS = [['voice', 'Voice service'], ['watchdog', 'Watchdog'], ['notes', 'Notes site'], ['home', 'Home Assistant'], ['models', 'Speech models']];
+  const SUM_ROWS = [['voice', 'Voice service'], ['watchdog', 'Watchdog'], ['notes', 'Companion site'], ['home', 'Home Assistant'], ['models', 'Speech models']];
   const LOAD_ROWS = [['memory', 'Memory'], ['cpu', 'CPU'], ['gpu', 'GPU']];
   function summaryCard(id) {
     const tile = h('span', { class: 'tile big' }), head = h('b'), under = h('span');
@@ -2043,6 +2130,25 @@
         h('button', { class: 'btn', type: 'button', onclick: (ev) => sendScreen(ev.target) }, 'Send to the Mac'), h('pre')));
   }
 
+  // The companion site's switch, on a phone: only off, as this page can't be reached then (the Mac's is in its Settings)
+  const SITE_ASK = 'Switch the companion site off? This phone can then not open it, and can\'t switch it on again: that is only '
+    + 'possible on the Mac. The iPhone Shortcut and the Android app stop too, and notifications still come but don\'t open.';
+  function siteCard() {
+    const box = h('input', { type: 'checkbox', role: 'switch', checked: true });
+    const said = h('div', { class: 'meta' }, 'Off, only the Mac can open it, and only the Mac can switch it on again.');
+    box.addEventListener('change', async () => {
+      if (box.checked) return;
+      if (!confirm(SITE_ASK)) { box.checked = true; return; }
+      box.disabled = true;
+      try {
+        await voiceControl('/api/voice/site', { on: false });
+        said.textContent = 'The companion site is switched off. Switch it on again on the Mac: Settings, Companion and phone.';
+      } catch (e) { box.checked = true; box.disabled = false; said.textContent = `Not switched off: ${e.message}`; }
+    });
+    return h('div', { class: 'card look site' }, h('div', { class: 'card-head' }, 'Companion site'),
+      h('label', { class: 'switch' }, 'Open to phones and the home network', box, h('span', { class: 'track' })), said);
+  }
+
   let voiceWas = null; // the status as last read, to draw at once
   const askVoice = async () => { voiceWas = await (await api('/api/voice/status', { cache: 'no-store' })).json(); return voiceWas; };
 
@@ -2055,7 +2161,7 @@
     // what is heard has no place on a touch screen's page: it looks like the message box, which isn't here
     const live = glass.on ? null : liveWell();
     const sum = glass.on ? summaryCard(id) : null;
-    const notify = onMac ? null : window.pushes.card(); // Dispatch's own window has none: the Mac speaks
+    const notify = onMac ? null : h('div', null, window.pushes.card(), siteCard()); // Dispatch's own window has neither: the Mac speaks, and its switch is in Settings
 
     let drawn = false;
     const put = () => app.replaceChildren(voiceView(last, busy, note, act, change, live, sum, notify));
@@ -2090,7 +2196,7 @@
       draw();
       try {
         const r = await voiceControl(`/api/voice/service/${name}`);
-        note = r.ok ? DONE[name] : `Could not ${name} it: ${r.output || 'see the notes viewer log'}`;
+        note = r.ok ? DONE[name] : `Could not ${name} it: ${r.output || 'see the companion site\'s log'}`;
       } catch (e) {
         note = e.message;
       }
@@ -2128,16 +2234,25 @@
     };
   }
 
+  // ---- the files the agents work on: links in a conversation, and the Files tab's "From agents" (agent-files.js) -----------
+  const agentFiles = window.agentFiles.create({ api, h, icon: AV.icon, dirQuery, fmtSize, fmtWhen, wide, glass, setChrome, enter, arrived, goBack,
+    moreMenu, app, sandbox: NOTE_SANDBOX, cameFrom: () => camefrom, isBack: () => visiting.back, current: (id) => id === renderId,
+    listRow: (e, { href, on, name, tip, lines }) => h('a', { class: `row${on ? ' on' : ''}`, href, title: tip, 'aria-current': on ? 'page' : null },
+      h('span', { class: `ftile ${e.kind}`, title: KIND_LABEL[e.kind] || 'File' }, AV.icon(FILE_ICON[e.kind] || 'file')),
+      h('span', { class: 'main' }, h('div', { class: 'name' }, name), lines.map((l) => h('div', { class: 'meta' }, l))),
+      h('span', { class: 'chev' }, '›')) });
+
   // ---- router --------------------------------------------------------------------------------------------
 
   function parseHash() {
     const raw = location.hash.replace(/^#\/?/, '');
+    const at = /\?line=(\d{1,7})$/.exec(raw); // a file's line
     const slash = raw.indexOf('/');
     const section = slash === -1 ? raw : raw.slice(0, slash);
-    const rest = slash === -1 ? '' : raw.slice(slash + 1);
+    const rest = slash === -1 ? '' : raw.slice(slash + 1, at ? at.index : undefined);
     let arg = '';
     try { arg = decodeURIComponent(rest); } catch (_) { arg = rest; }
-    return { section: section || 'files', arg };
+    return { section: section || 'files', arg, line: at ? Number(at[1]) : 0 };
   }
 
   // the phone's microphone (phone.js) is only there while an agent's conversation is open, and the text box while the
@@ -2150,6 +2265,7 @@
     document.body.classList.toggle('can-type', canType);
     document.body.classList.toggle('to-worker', toWorker);
     if (!canType) promptFor = null;
+    if (!canType || toWorker) slash.off();
     if (document.body.classList.contains('in-session') !== inSession) {
       document.body.classList.toggle('in-session', inSession);
       window.dispatchEvent(new CustomEvent('dispatch:session', { detail: inSession }));
@@ -2182,14 +2298,15 @@
     window.deskView.stop();
     searchShow = null;
     closeMenu();
-    const { section } = parseHash();
+    const { section, line } = parseHash();
     let { arg } = parseHash();
-    if (section === 'audio') { // the Endpoints tab was Audio
-      history.replaceState(null, '', '#/endpoints');
+    const now = window.deskView.movedTo(section); // a tab from before Settings
+    if (now) {
+      history.replaceState(null, '', now);
       return route();
     }
     rememberSection(section);
-    if (!['files', 'view', 'agent'].includes(section) || (section === 'agent' && arg)) shown = null; // its place isn't kept
+    if (!['files', 'view', 'agent', 'agent-files'].includes(section) || (section === 'agent' && arg)) shown = null; // its place isn't kept
     try {
       if (section === 'house' || section === 'workers' || (section === 'agent' && arg && !arg.startsWith('worker/'))) {
         // an old link (a past session, the session list, the house agent's sessions, the workers' list): there is only
@@ -2212,15 +2329,23 @@
         await renderVoice(id);
       } else if (DESK[section]) {
         sessionMode(false, false);
-        setChrome({ title: DESK[section], tab: section });
-        if (!onMac) throw new Error('This is only on the Mac itself.');
-        await enter(() => window.deskView.mount(section, app));
+        // a group of the settings: a page of its own in a narrow window, beside their list in a wide one
+        const group = section === 'settings' && !wide.matches && Object.hasOwn(window.deskView.GROUPS, arg) ? window.deskView.GROUPS[arg] : null;
+        setChrome({ title: group ? group.title : DESK[section], tab: section, back: group ? '#/settings' : null });
+        if (!onMac) {
+          throw new Error(section === 'settings' ? 'Dispatch\'s settings are only on the Mac itself. This device\'s own are on the Voice page.'
+            : 'This is only on the Mac itself.');
+        }
+        await enter(() => window.deskView.mount(section, app, arg, wide.matches));
       } else if (section === 'search') {
         sessionMode(false, false);
         await renderSearch(arg, id);
       } else if (section === 'view') {
         sessionMode(false, false);
-        await renderFile(arg, id);
+        await renderFile(arg, id, line);
+      } else if (section === 'agent-files') {
+        sessionMode(false, false);
+        await agentFiles.render(arg, line, id);
       } else {
         sessionMode(false, false);
         await renderFolder(arg, id);
@@ -2263,6 +2388,7 @@
     }
     agentBadge.textContent = running.length || '';
     agentBadge.hidden = !running.length;
+    agentBadge.classList.toggle('need', running.some((w) => w.needs));
     menuFoot.replaceChildren(...lines);
     menuFoot.hidden = !lines.length;
   }
@@ -2281,7 +2407,7 @@
   });
 
   window.addEventListener('hashchange', route);
-  wide.addEventListener('change', () => { if (location.hash.startsWith('#/view/')) route(); }); // beside its folder, or not
+  wide.addEventListener('change', () => { if (/^#\/(view|agent-files|settings)(\/|$)/.test(location.hash)) route(); }); // beside its folder or the groups, or not
   glass.onchange(route); // into the touch layout or out of it (a tablet turned)
   document.addEventListener('visibilitychange', () => {
     sideFoot();

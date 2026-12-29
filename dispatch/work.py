@@ -39,6 +39,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -46,7 +47,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from dispatch import places  # noqa: E402
+from dispatch import asks, places  # noqa: E402
 from dispatch.voice import agent as agents  # noqa: E402
 from dispatch.voice.agent import SESSION_ENV, in_home  # noqa: E402
 
@@ -414,6 +415,20 @@ def worker_agent(meta):
                         args=worker_args(meta["session"]))
 
 
+def launch(prompt, directory, endpoint=None, run=subprocess.run):
+    """Start a worker from the service, as `dispatch work` from a shell: in directory, reporting to the agent there, for the
+    endpoint (its name) -> its meta. ValueError with the reason when it didn't start. Through the command, so that the
+    supervisor runs in the system's Python and not as a copy of the service."""
+    out = run(["/usr/bin/python3", "-I", SCRIPT, "--dir", directory, "--report-to", directory,
+               *(["--endpoint", endpoint] if endpoint else []), "--", prompt],
+              capture_output=True, text=True, timeout=30, close_fds=False)
+    m = re.search(r"started worker (\S+)", out.stdout)
+    if out.returncode or not m:
+        said = (out.stderr or out.stdout).strip().splitlines()
+        raise ValueError(f"the worker didn't start: {said[-1].removeprefix('dispatch work: ') if said else 'no reason given'}")
+    return Store().load(m[1])
+
+
 class Workers:
     """Starts, supervises, lists, shows, tells, cancels and closes workers. The collaborators are injected for tests:
     spawn (the detached supervisor), make_worker (a worker's session, from its meta), make_agent (the notes session),
@@ -513,7 +528,11 @@ class Workers:
         session = self.make_worker(meta)
         if not session.running():
             raise ValueError(f"worker {meta['id']}'s session has ended: start a new one")
-        session.type(text)
+        name, root = getattr(session, "name", None), getattr(session, "asks", None)
+        if meta.get("holds") and name and (session.holding() or asks.held(name, root)):  # it has a question open: its supervisor sends it after
+            asks.ticket(name, text, meta["dir"], root, owner=meta["pid"], raw=True)
+        else:
+            session.type(text)
         return self.store.update(meta["id"], status=RUNNING, ended=None, error=None, tells=lambda n: (n or 0) + 1,
                                  last_tell=text, told=self.clock())
 
@@ -526,6 +545,7 @@ class Workers:
         session = self.make_worker(meta)
         if session.running():
             session.interrupt()
+            asks.stop(getattr(session, "name", None) or screen_name(meta["id"]), getattr(session, "asks", None))
         return self.store.update(meta["id"], status=CANCELLED, ended=self.clock(), error="cancelled")
 
     def dismiss(self, ref):
@@ -557,7 +577,7 @@ class Workers:
     # -- the supervisor (dispatch work _run <id>)
 
     def run(self, wid):
-        meta = self.store.update(wid, pid=os.getpid(), status=RUNNING)
+        meta = self.store.update(wid, pid=os.getpid(), status=RUNNING, holds=True)  # holds: follow() sends what tell() held
         session = self.make_worker(meta)
         try:
             claude = self.claude or agents.find_claude()
@@ -630,6 +650,7 @@ class Workers:
                         meta = self.finished(meta, transcript.file)
             if n % SCREEN_EVERY == 1 and not session.running():
                 return self.ended(meta)
+            self.send_held(session)
             if n % SCREEN_EVERY == 1 and meta["status"] == RUNNING:
                 ended = self.settled(meta, background, session)
                 if ended:
@@ -683,10 +704,9 @@ class Workers:
 
     def report(self, meta, status, text, follow_up=False):
         delivered, error = self.deliver(meta, report_text(meta, status, text, follow_up))
-        changes = {"delivered": delivered}
-        if error:
-            changes["error"] = (meta.get("error") or "") + f" (report not delivered: {error})"
-        return self.store.update(meta["id"], **changes)
+        if delivered is None:
+            return self.store.load(meta["id"])
+        return self.store.update(meta["id"], **self.delivery(meta, delivered, error))
 
     def name(self, meta, claude, env):
         """Give a worker with no title of its own a model's (a few seconds); the first sentence stays if that fails."""
@@ -702,16 +722,45 @@ class Workers:
                              capture_output=True, text=True, timeout=TITLE_SEC)
         return out.stdout if out.returncode == 0 else None
 
-    def deliver(self, meta, text):
-        """Paste a report into the notes session, one at a time (two workers' pastes would mix). (sent, error)."""
-        os.makedirs(self.store.root, exist_ok=True)
+    def send_held(self, session):
+        """Type the follow-ups tell() held into the worker's session, once its question is answered."""
+        name, root = getattr(session, "name", None), getattr(session, "asks", None)
         try:
-            with open(os.path.join(self.store.root, ".deliver.lock"), "w") as lk:
-                fcntl.flock(lk, fcntl.LOCK_EX)
-                self.make_agent(meta["report_to"]).send(text)
-            return True, None
-        except Exception as e:  # noqa: BLE001 -- recorded on the worker; the result is still in show
-            return False, str(e)
+            if name and asks.held(name, root):
+                session.flush(owner=os.getpid())
+        except Exception as e:  # noqa: BLE001 -- the next poll tries again
+            print(f"sending a held follow-up: {e}", file=sys.stderr)
+
+    def deliver(self, meta, text):
+        """Paste a report into the notes session -> (sent, error). Agent.send takes turns with everything else that is sent there
+        (two pastes would mix), and holds the report while that session has a question open: then this goes on in a thread, so
+        the worker's own session is still followed, and sent is None until it went."""
+        done = threading.Event()
+        held = threading.Event()
+        out = [False, None]
+
+        def send():
+            try:
+                self.make_agent(meta["report_to"]).send(text, on_held=held.set)
+                out[0] = True
+            except Exception as e:  # noqa: BLE001 -- recorded on the worker; the result is still in show
+                out[1] = str(e)
+            done.set()
+            if held.is_set():
+                self.store.update(meta["id"], **self.delivery(meta, *out))
+        threading.Thread(target=send, name="report").start()  # not a daemon: the supervisor stays until it went
+        while not done.wait(0.05):
+            if held.is_set():
+                return None, None
+        return tuple(out)
+
+    @staticmethod
+    def delivery(meta, delivered, error):
+        """The worker's fields that say whether its report was delivered."""
+        changes = {"delivered": delivered}
+        if error:
+            changes["error"] = (meta.get("error") or "") + f" (report not delivered: {error})"
+        return changes
 
     # -- reading
 

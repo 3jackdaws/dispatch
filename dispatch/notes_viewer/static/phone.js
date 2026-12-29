@@ -2,8 +2,8 @@
  *
  * Hold the button to talk: what is said while it is held is sent when it is let go (the phrase is handled straight away).
  * Tap it to start continuous listening, which is the endpoint's wake phrases as on the Mac's endpoints; tap again to stop.
- * The page holds one session while it is open and in front: an event stream from Dispatch, through the notes
- * viewer. The microphone is open only while the button is held or continuous listening is on. Replies and chimes come
+ * The page holds one session while it is open and in front: an event stream from Dispatch, through the companion
+ * site. The microphone is open only while the button is held or continuous listening is on. Replies and chimes come
  * back on the same stream and play here, and the phone's own microphone is not sent while they play (so it doesn't hear
  * them). Going to the background, or the stream ending, ends the session and so stops listening on both sides.
  *

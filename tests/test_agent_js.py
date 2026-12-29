@@ -45,7 +45,16 @@ const turn = av.turnNode({ role: 'assistant', text: 'Hi', time: 't2', calls: [{ 
 const five = ['Read a', 'Grep b', 'Glob c', 'Read d', 'Edit e'].map(text => ({ text, time: 't0' }))
 const long = av.toolRun(five, new Set()), longOpen = av.toolRun(five, new Set(['run|t0|Read a']))
 const steps = av.stepLine(five)
-console.log(JSON.stringify({ facts, grouped, report, running, turn: shape(turn), long: shape(long), longOpen: shape(longOpen),
+const LONG = 'Scheduled by Alex: check the backups on the server. ' + 'Look at every log from the last week and say what failed. '.repeat(8)
+const requests = { long: av.requestFacts(LONG), label: av.requestFacts(LONG, 'Backups'), short: av.requestFacts('Turn off the porch light'),
+  labelled: av.requestFacts('Turn off the porch light', 'Porch'), two: av.requestFacts('Check the backups. Then say how many there are and how old the oldest one is.'),
+  unbroken: av.requestFacts('look at the backups and the logs and the disks and the fans and then the lights and tell me about all of it') }
+const card = (t, opened = new Set()) => { const n = av.turnNode({ role: 'user', time: 't1', tools: 0, ...t }, { clock: () => 'noon', opened, workerLink: id => '#/w/' + id }); return shape(n) }
+const wr = (status, title = 'Count') => ({ text: 'FULL TEXT', report: { id: 'w1', title, status, result: 'three' } })
+const cards = { done: card(wr('done')), failed: card(wr('failed')), followUp: card(wr('follow-up')), untitled: card(wr('done', '')),
+  open: card(wr('done'), new Set(['report|w1|done|t1'])), scheduled: card({ text: LONG, scheduled: { by: 'Alex', request: LONG.slice(19) } }),
+  brief: card({ text: 'Scheduled by Alex: check the log', scheduled: { by: 'Alex', request: 'check the log' } }) }
+console.log(JSON.stringify({ requests, cards, facts, grouped, report, running, turn: shape(turn), long: shape(long), longOpen: shape(longOpen),
   steps: shape(steps) }))
 """
 
@@ -58,6 +67,46 @@ class AgentView(unittest.TestCase):
         if out.returncode:
             raise AssertionError(out.stderr)
         cls.out = json.loads(out.stdout)
+
+    def said(self, node):
+        """The text of a drawn node, without its icons."""
+        return node if isinstance(node, str) else " ".join(x for x in map(self.said, node["kids"]) if x)
+
+    def test_a_workers_report_is_a_card_with_its_text_closed(self):
+        cards = self.out["cards"]
+        for name, says in (("done", "Worker report Count done"), ("failed", "Worker report Count failed"),
+                           ("followUp", "Worker report Count follow-up"), ("untitled", "Worker report w1 done")):
+            details = cards[name]["kids"][0]
+            self.assertEqual((details["tag"], details["open"]), ("details", False), name)
+            self.assertEqual(self.said(details["kids"][0]), says)
+            self.assertEqual(self.said(details["kids"][1]), "FULL TEXT")
+        self.assertEqual(cards["failed"]["kids"][0]["class"], "report-card failed")
+        self.assertTrue(cards["open"]["kids"][0]["open"])  # kept through a redraw
+
+    def test_a_scheduled_requests_card(self):
+        details = self.out["cards"]["scheduled"]["kids"][0]
+        self.assertEqual((details["tag"], details["open"]), ("details", False))
+        head = self.said(details["kids"][0])
+        self.assertTrue(head.startswith("Scheduled request Check the backups on the server Look at every log"), head)
+        self.assertLess(len(head), 200)
+        self.assertGreater(len(self.said(details["kids"][1])), 400)  # all of it
+        brief = self.out["cards"]["brief"]["kids"][0]
+        self.assertEqual((brief["tag"], self.said(brief)), ("div", "Scheduled request Check the log"))  # nothing to open
+
+    def test_a_requests_title_and_description(self):
+        r = self.out["requests"]
+        self.assertEqual((r["long"]["title"], r["long"]["more"]), ("Check the backups on the server", True))
+        self.assertTrue(r["long"]["about"].startswith("Look at every log"))
+        self.assertLessEqual(len(r["long"]["about"]), 75)
+        self.assertEqual((r["label"]["title"], r["label"]["more"]), ("Backups", True))
+        self.assertTrue(r["label"]["about"].startswith("Check the backups on the server. Look"))
+        self.assertTrue(r["label"]["about"].endswith(" week and…"), r["label"]["about"])  # cut after a word
+        self.assertEqual(r["short"], {"title": "Turn off the porch light", "about": "", "more": False})
+        self.assertEqual(r["labelled"], {"title": "Porch", "about": "Turn off the porch light", "more": False})
+        self.assertEqual(r["two"], {"title": "Check the backups", "more": False,
+                                    "about": "Then say how many there are and how old the oldest one is."})
+        self.assertEqual(r["unbroken"], {"title": "Look at the backups and the logs and the disks and the fans and then…",
+                                         "about": "…the lights and tell me about all of it", "more": False})
 
     def test_a_workers_card(self):
         f = self.out["facts"]

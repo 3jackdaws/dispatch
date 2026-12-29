@@ -14,6 +14,7 @@ Claude Code writes each session's transcript to ~/.claude/projects/<directory, -
 import glob
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,22 +23,31 @@ import tempfile
 import time
 from datetime import datetime
 
-from .. import prompt_meta
+from .. import asks, pasted, prompt_meta
 from .launch import in_home
 
+log = logging.getLogger("dispatch.agent")
 PREFIX = "agent:"
 # Nobody watches the screen, so the agent says what it did out loud.
 SPOKEN = ("You are running headless: the user gave this request by voice and isn't watching the terminal. "
           "When you finish a request, or need the user's input, run `~/.local/bin/speak` with a short spoken summary, "
           "without waiting for it to finish (run it in the background): "
           "one or two plain sentences on what you did or what you need, no code, paths or markdown. "
-          "Example: ~/.local/bin/speak \"Done. The tests pass and I committed the fix.\"")
+          "Example: ~/.local/bin/speak \"Done. The tests pass and I committed the fix.\" "
+          "Decide ordinary things yourself instead of asking. When an answer would really help, ask one short question "
+          "aloud with speak and end your turn. Rarely, when a few clear choices help, use the AskUserQuestion tool "
+          "instead: one very short question with two to four short suggested answers. Dispatch shows it as a card and "
+          "says it aloud, so don't speak it yourself. This is only about ordinary choices: still ask before anything "
+          "risky or hard to undo, and if a permission is refused, don't look for another way to do the same thing.")
 COMMAND = ["claude", "--permission-mode", "auto", "--append-system-prompt", SPOKEN]
 SCREENS = ["/opt/homebrew/bin/screen", "/usr/local/bin/screen", "/usr/bin/screen"]  # Homebrew's is newer
 # The settings app may run without the shell's PATH: look here for claude too.
 PATHS = ["~/.local/bin", "~/.claude/local", "/opt/homebrew/bin", "/usr/local/bin"]
 STARTUP_SEC = 4  # Claude Code takes this long before it reads its input
 ENTER_DELAY_SEC = 0.3  # Enter right after a paste would be part of the paste
+COMMAND_TEXT = re.compile(r"/[\w:.-]+(?:\s|$)")  # a text that is a slash command: typed in pieces of
+PIECE_CHARS, PIECE_GAP_SEC = 250, 0.2  # so many characters (at most 1000 bytes), so far apart
+HELD_SEC = 1  # how often a prompt that is held looks whether it can go
 # Set by a Claude Code session for what it runs; the agent is a session of its own (the app may have been
 # started from Claude Code, e.g. make app there).
 SESSION_ENV = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
@@ -82,10 +92,10 @@ def find_claude():
 class Agent:
     """One directory's Claude Code session. run is subprocess.run's stand-in for tests. name and args are for a
     session that isn't the directory's own (a dispatch work worker: its own screen name, and claude's arguments
-    instead of COMMAND's)."""
+    instead of COMMAND's). asks: the folder of its open questions and of the prompts held for it (asks.py)."""
 
     def __init__(self, path, window=30 * 60, run=subprocess.run, sleep=time.sleep, clock=time.time,
-                 screen=None, claude=None, stamps=STAMPS, name=None, args=None):
+                 screen=None, claude=None, stamps=STAMPS, name=None, args=None, asks=None):
         self.path, self.window = path, window
         self.run, self.sleep, self.clock = run, sleep, clock
         self.screen = screen or find_screen()
@@ -93,6 +103,7 @@ class Agent:
         self.name = name or session_name(path)
         self.args = list(COMMAND[1:] if args is None else args)
         self.stamp = os.path.join(stamps, f"agent-{self.name}")
+        self.asks = asks
 
     def screen_cmd(self, *args):
         return self.run([self.screen, "-S", self.name, "-p", "0", *args], capture_output=True, text=True)
@@ -147,7 +158,7 @@ class Agent:
         if not self.claude:
             raise OSError("can't find the claude command")
         env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
-        self.run([self.screen, "-dmS", self.name, self.claude, *self.args], cwd=self.path, env=env, check=True)
+        self.run([self.screen, "-dmS", self.name, self.claude, *self.args, *asks.claude_args(self.name)], cwd=self.path, env=env, check=True)
         self.forget()
         self.sleep(STARTUP_SEC)
 
@@ -184,18 +195,27 @@ class Agent:
         """Press Escape: Claude Code stops the turn under way (what the user does to stop it)."""
         self.press("\033")
 
-    def type(self, text):
-        """Paste text literally (screen's stuff would read ^ and \\ as escapes), then press Enter."""
-        if text:
+    def type(self, text, before_enter=None):
+        """Paste text literally (screen's stuff would read ^ and \\ as escapes), then press Enter. before_enter: called just
+        before that; if it returns False, Enter isn't pressed -> whether it was. A long slash command goes in pieces: what comes
+        in one go over about 1 KB is pasted content to Claude Code, which it doesn't read a command in."""
+        size = PIECE_CHARS if COMMAND_TEXT.match(text) else max(1, len(text))
+        for n in range(0, len(text), size):
+            if n:
+                self.sleep(PIECE_GAP_SEC)
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as f:
-                f.write(text)
+                f.write(text[n:n + size])
             try:
                 self.screen_cmd("-X", "readbuf", f.name)
                 self.screen_cmd("-X", "paste", ".")
             finally:
                 os.unlink(f.name)
+        if text:
             self.sleep(ENTER_DELAY_SEC)
+        if before_enter and not before_enter():
+            return False
         self.screen_cmd("-X", "stuff", "\r")
+        return True
 
     def last_prompt(self):
         try:
@@ -210,15 +230,75 @@ class Agent:
         except OSError:
             pass
 
-    def send(self, text):
+    # -- the hold: nothing is typed into the session while it has a question open (asks.py)
+
+    def holding(self):
+        """Whether the session has a question open: Enter would answer it."""
+        if asks.opened(self.name, self.asks):
+            return True
+        pid = self.screen_pid()
+        if pid is None:
+            asks.trust_over(self.name, self.asks)
+            return False
+        info = self.info()
+        if info is None and self.trusting():
+            asks.note_trust(self.name, self.path, self.asks)
+            return True
+        asks.trust_over(self.name, self.asks)
+        return bool(info) and info.get("status") == "waiting"
+
+    def send(self, text, on_held=None, mine=None):
         """Send a prompt, starting Claude Code if it isn't running, or clearing it if it has been idle. Its [from X]
-        and [heard ...] tags aren't typed: they go to the UserPromptSubmit hook (prompt_meta), which tells Claude."""
-        text, meta = prompt_meta.split(text)
+        and [heard ...] tags aren't typed: they go to the UserPromptSubmit hook (prompt_meta), which tells Claude.
+        While the session has a question open it waits, and the prompts of every process go in the order they came (asks.ticket);
+        on_held is called once if it has to. mine: the place it already has (AgentTarget)."""
+        mine, held = mine or asks.ticket(self.name, text, self.path, self.asks), False
+        try:
+            while True:
+                if self.flush(mine, held):
+                    return
+                if not held:
+                    held = True
+                    if on_held:
+                        on_held()
+                self.sleep(HELD_SEC)
+        finally:
+            mine.done()
+
+    def flush(self, mine=None, held=True, owner=None):
+        """Send what may go now, in order: the prompts of processes that are gone, those of the process owner, and mine ->
+        whether mine went (without mine, whether nothing is left that this could send)."""
+        while True:
+            with asks.turn(self.name, self.asks):
+                first, unsure = asks.head(self.name, self.asks)
+                for text in unsure:
+                    log.warning("%s: Dispatch stopped while it typed this prompt, so it isn't sent again: %r", self.name, text[:200])
+                if first is None:
+                    return True
+                its = mine is not None and first.path == mine.path
+                if not (its or first.orphan() or owner is not None and first.data.get("pid") == owner) or self.holding():
+                    return False
+                if not self._deliver(mine if its else first, held or not its):
+                    continue
+                if its:
+                    return True
+
+    def _deliver(self, ticket, held):
+        """Type a ticket's prompt -> whether it went (a question came up first, or the session was replaced: not yet)."""
+        data = ticket.data
+        if not isinstance(data.get("text"), str):
+            ticket.done()
+            return True
+        text, meta = (data["text"], None) if data.get("raw") else prompt_meta.split(data["text"])
         if not self.running():
+            if data.get("raw"):  # a follow-up to a worker whose session has ended
+                log.warning("%s has ended: a follow-up to it is dropped: %r", self.name, text[:200])
+                ticket.done()
+                return True
             self.start()
-            self.check_trusted()
-        else:
-            self.check_trusted()
+            if self.holding():
+                return False
+        elif not data.get("raw") and not held:  # (one that was held goes on in the conversation that asked)
             last = self.last_prompt()
             if last is not None and self.clock() - last > self.window:
                 self.type("/clear")
@@ -227,10 +307,23 @@ class Agent:
                 prompt_meta.write(text, meta, self.path)
             except OSError:
                 pass  # the prompt still goes, without its context
-        self.type(text)
-        os.makedirs(os.path.dirname(self.stamp), exist_ok=True)
-        with open(self.stamp, "w"):
-            pass  # its mtime says when
+        ticket.sending()
+        session = self.screen_pid()
+
+        def clear_to_enter():
+            """A question that came up as the text was pasted would get the Enter: wait until it is over."""
+            while self.holding():
+                self.sleep(HELD_SEC)
+            return self.screen_pid() == session
+        if not self.type(text, clear_to_enter):
+            ticket.unsent()
+            return False
+        ticket.done()
+        if not data.get("raw"):
+            os.makedirs(os.path.dirname(self.stamp), exist_ok=True)
+            with open(self.stamp, "w"):
+                pass  # its mtime says when
+        return True
 
 
 def session_info(session):
@@ -395,12 +488,15 @@ def messages(entry, calls=None):
             continue
         if b.get("type") == "text" and b.get("text", "").strip():
             text = b["text"].strip()
-            if kind == "user" and text.startswith("<"):  # a slash command, its output, a reminder…
+            if kind == "user" and text.startswith("<") and not text.startswith("<pasted_content "):  # a slash command, its output, a reminder…
                 command = re.search(r"<command-name>(.*?)</command-name>", text)
                 if command:
                     out.append({"role": "command", "text": command[1].strip()})
                 continue
-            out.append({"role": kind, "text": text})
+            # a prompt without the tags of what was pasted; a worker's report or a scheduled request sent together with
+            # words of the user's is a message of its own
+            out += [{"role": kind, "text": p["text"]} for p in pasted.split(text)] if kind == "user" else [
+                {"role": kind, "text": text}]
         elif b.get("type") == "tool_use":
             out.append({"role": "tool", "text": tool_label(b)})
             if b.get("name") in OUTPUT_TOOLS:
@@ -443,6 +539,56 @@ def turn_end(entry):
     text = content if isinstance(content, str) else next(
         (b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"), "")
     return entry.get("type") == "user" and text.lstrip().startswith(INTERRUPTED)
+
+
+# a skill or custom command the user ran ("/greet Bob"): its name first in <command-message>. (Claude Code's own, such as
+# /compact, start with <command-name>: they are no prompts.)
+SKILL = re.compile(r"\s*<command-message>.*?</command-message>\s*<command-name>(/[^<]+)</command-name>"
+                   r"(?:\s*<command-args>(.*)</command-args>)?", re.S)
+
+
+def skill_text(content):
+    """The skill or custom command that a user line's content is, as it was typed; None for any other."""
+    m = SKILL.match(content) if isinstance(content, str) else None
+    return f"{m[1].strip()} {(m[2] or '').strip()}".strip() if m else None
+
+
+MODEL_SET = re.compile(r"\s*<local-command-stdout>\s*(?:Set model to|Kept model as) (opus|sonnet|haiku|fable) (\d+(?:\.\d+)?)\b", re.I)
+
+
+def context_used(entry, was):
+    """How much of a session's context is used, after this line of its transcript (was: before it): {"tokens", "model"}.
+    tokens is what the last reply was made from, as Claude Code's /context counts it: its input, cached or not. None
+    right after /compact, until the next reply says; the whole is None before the first reply."""
+    if entry.get("isSidechain"):
+        return was
+    if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
+        return {**was, "tokens": None} if was else None
+    msg = entry.get("message") or {}
+    if entry.get("type") == "user" and was and isinstance(msg.get("content"), str):
+        m = MODEL_SET.match(re.sub(r"\033\[[\d;]*m", "", msg["content"][:300]))
+        return {**was, "model": f"claude-{m[1].lower()}-{m[2].replace('.', '-')}"} if m else was
+    usage, model = msg.get("usage"), msg.get("model")
+    if entry.get("type") != "assistant" or not isinstance(usage, dict) or not model or model == "<synthetic>":
+        return was
+    parts = [p for p in usage.get("iterations") or [] if isinstance(p, dict) and "input_tokens" in p]
+    usage = parts[-1] if parts else usage  # a reply made in more than one go: the last has it all
+    tokens = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    return {"tokens": tokens, "model": model} if tokens else was
+
+
+class ContextUse:
+    """Follows a session's transcript for context_used, reading only what was added."""
+    SAYS = (b'"usage"', b"compact_boundary", b"Set model to", b"Kept model as")  # in the lines that change it
+
+    def __init__(self):
+        self.tail, self.now = [0, b""], None
+
+    def poll(self, file):
+        for line in _added_lines(file, self.tail):
+            if any(s in line for s in self.SAYS):
+                self.now = context_used(_json(line) or {}, self.now)
+        return self.now
 
 
 # Slash commands Claude Code runs itself (session_commands.py types them): their lines, and their output's, start no turn

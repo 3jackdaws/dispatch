@@ -1,7 +1,7 @@
 """The HUD's state (dispatch/static/chat.js hudUpdate, hudThinking, hudLinger; following the session the Agent page
 follows), the time order of schedule cards among messages (merge), and what a worker's and a sub-agent's cards say and
 which of them the HUD shows (workerFacts, subagentFacts, hudEntries), run in node. Skipped when node isn't installed.
-Nothing is drawn. The Agent page's own view is the notes viewer's (static/agent.js, test_agent_js.py).
+Nothing is drawn. The Agent page's own view is the companion site's (static/agent.js, test_agent_js.py).
 
 Run with `make test`.
 """
@@ -63,7 +63,10 @@ const reports = {
   followUp: chat.workerReport('[worker 1226-1219-7295 "Errors" done (follow-up)] Now 4.' + TAIL),
   failed: chat.workerReport('[worker 1226-1219-7295 failed] Claude Code exited before it finished' + TAIL),
   said: chat.workerReport('[from Office] what did the worker say'),
-  quoted: chat.workerReport('he wrote [worker 1 "x" done] y')
+  quoted: chat.workerReport('he wrote [worker 1 "x" done] y' + TAIL),
+  half: chat.workerReport('[worker 1 "x" done] is what it said'),
+  scheduled: [chat.scheduledRequest('[from Office] Scheduled by Alex: check the log'), chat.scheduledRequest('what is Scheduled by Alex: x')],
+  well: [chat.wellText('Scheduled by Alex: ' + 'check the log '.repeat(30)), chat.wellText('what time is it'), chat.cardPrompt('Scheduled by Alex: check the log')]
 }
 // a prompt's caption: from the hook's context after it, or the tags an older prompt was typed with
 const captions = chat.withFrom([
@@ -230,12 +233,20 @@ class AgentListTest(unittest.TestCase):
         self.assertEqual((r["failed"]["status"], r["failed"]["failed"], r["failed"]["title"]), ("failed", True, ""))
         self.assertIsNone(r["said"])
         self.assertIsNone(r["quoted"])  # only at the start
+        self.assertIsNone(r["half"])  # and whole
+
+    def test_a_scheduled_request_is_a_line_in_the_hud(self):
+        r = self.got["reports"]
+        self.assertEqual(r["scheduled"], [{"by": "Alex", "request": "check the log"}, None])
+        self.assertTrue(r["well"][0].startswith("Scheduled request: check the log check"))
+        self.assertLess(len(r["well"][0]), 120)
+        self.assertEqual(r["well"][1:], ["what time is it", "check the log"])
 
     def test_a_prompt_dispatch_sent_has_a_caption_saying_where_from(self):
         self.assertEqual(self.got["captions"], [
             ["user", "what time is it", "Office · 96% agree"],
             ["assistant", "Ten.", ""],
-            ["user", "and the date", "Kitchen · unchecked"],
+            ["user", "and the date", "Kitchen"],
             ["user", "lights off", "Office · 64% agree"],  # an older prompt: its tags off the bubble
             ["user", "is slow", "Kitchen · 94% agree · check: wake word mid-sentence"],
             ["user", "typed on the phone", "Phone"],  # typed on an endpoint's page: no agreement
@@ -301,7 +312,8 @@ console.log(JSON.stringify({
     card: steps([tool('a', 1), tool('b', 2), { card: {} }])
   },
   earlier: chat.hudEarlier([{ role: 'user', text: '[from Office] what **time**' }, tool('Bash ls', 1), reply,
-    { role: 'user', text: '[worker w1 "Count" done] 3 (Task: x Full result: y)' }, { role: 'command', text: '/clear' }], 'notes'),
+    { role: 'user', text: '[worker w1 "Count" done] 3 (Task: x Full result: y)' },
+    { role: 'user', text: 'Scheduled by Alex: check the log' }, { role: 'command', text: '/clear' }], 'notes'),
   last: chat.hudEarlier([1, 2, 3, 4, 5, 6].map(n => ({ role: 'user', text: String(n) })), 'notes').map(x => x.text),
   levels: [0, 0.0025, 0.01, 0.0158, 0.158, 1].map(r => Math.round(chat.meterLevel(r) * 100) / 100)
 }))
@@ -354,7 +366,8 @@ class HudLookTest(unittest.TestCase):
 
     def test_the_earlier_exchange_a_line_each(self):
         self.assertEqual(self.got["earlier"], [{"who": "You", "text": "what time"}, {"who": "notes", "text": "Ten."},
-                                               {"who": "worker", "text": "Count done"}])
+                                               {"who": "Worker report: Count", "text": "done"},
+                                               {"who": "Scheduled request", "text": "check the log"}])
         self.assertEqual(self.got["last"], ["3", "4", "5", "6"])
 
     def test_the_voice_level(self):

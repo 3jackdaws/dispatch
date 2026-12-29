@@ -12,6 +12,7 @@ import contextlib
 import ctypes
 import logging
 import sys
+import threading
 import time
 
 import numpy as np
@@ -19,6 +20,8 @@ import torch
 
 SAMPLE_RATE = 16000
 MODEL_NAME = "nvidia/canary-qwen-2.5b"
+# PyTorch's Metal backend is used by one thread at a time: the main model and the backup (speech.py) may both run on it
+GPU = threading.Lock()
 PAD_SEC = 2.56  # clips are padded to a multiple of this: at most 12 lengths for phrases of up to 30 s
 
 
@@ -67,7 +70,8 @@ class CanaryTranscriber:
         stage("model" if isinstance(try_to_load_from_cache(MODEL_NAME, "model.safetensors"), str) else "download")
         model = SALM.from_pretrained(MODEL_NAME)
         stage("gpu")
-        model = model.to(device=self.device, dtype=getattr(torch, dtype))
+        with GPU:
+            model = model.to(device=self.device, dtype=getattr(torch, dtype))
         self.model = model.eval()
         self.prompt = [[{"role": "user", "content": f"Transcribe the following: {model.audio_locator_tag}"}]]
         print(f"[canary] loaded {MODEL_NAME} on {self.device} ({dtype}) in {time.time() - t0:.1f}s", file=sys.stderr)
@@ -77,7 +81,7 @@ class CanaryTranscriber:
         """audio: mono float32 in [-1, 1] at 16 kHz. Best under ~40 s (training max)."""
         if audio.size < SAMPLE_RATE // 4:
             return ""
-        with autorelease_pool():
+        with GPU, autorelease_pool():
             return self._generate(padded(audio), max_new_tokens)
 
     def _generate(self, audio, max_new_tokens):

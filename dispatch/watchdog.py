@@ -1,17 +1,18 @@
-"""The watchdog: keeps Dispatch's own LaunchAgents running and answering. It checks three jobs:
+"""The watchdog: keeps Dispatch's own processes running and answering. It checks three jobs:
 
   local.dispatch         the service (speech, the HTTP API on 127.0.0.1:8881), probed at /health
-  local.dispatch-notes   the notes viewer (127.0.0.1:8890), probed at /healthz
-  local.dispatch-ui      the menu bar app: launchd's state only, since it serves no HTTP
+  local.dispatch-notes   the companion site (127.0.0.1:8890), probed at /healthz
+  local.dispatch-ui      the app: only that it answers on its socket, since it serves no HTTP
 
-It runs as its own LaunchAgent, local.dispatch-watchdog (launchd/local.dispatch-watchdog.plist, installed by
-`make watchdog-install`), so it keeps working while a job's HTTP side is hung, which a thread inside the service could
-not do. It is stdlib only. It reads each job's state from `launchctl print`, asks each service over HTTP, and restarts
-a job with `launchctl kickstart -k` (what `make restart` does).
+It is a child of the app, as the first two are (supervisor.py), and a process of its own, so it keeps working while a job's
+HTTP side is hung, which a thread inside the service could not do. It is stdlib only. It asks the app for each job's state,
+asks each service over HTTP, and has the app restart a job (what `make restart` does). The app itself it can't bring back:
+when the app ends, so does the watchdog, and launchd starts the app again after a crash. A child that ends is the app's to
+start again, too; the watchdog is for one that runs and doesn't answer.
 
 Improper, and acted on after FAILS_BEFORE_RESTART failed checks in a row:
-- running, but not answering in PROBE_TIMEOUT_SEC (a hang that launchd cannot see);
-- not running while loaded;
+- running, but not answering in PROBE_TIMEOUT_SEC (a hang that the app cannot see);
+- not running while it should be;
 - the service answers, but its Kokoro model failed to load, or is still loading TTS_LOAD_SEC after start.
 A microphone or speaker stuck reconnecting or in error for AUDIO_STUCK_SEC, with its device present, gets only
 POST /v1/audio/restart (the lighter fix). A device that is not connected is logged and not restarted, since a restart
@@ -19,8 +20,8 @@ cannot connect it. A microphone the service keeps reopening (digital silence or 
 is logged when that starts and when it stops; the service does the reopening itself.
 
 Left alone:
-- a job that is not loaded. Quit in the menu bar, `make uninstall`, and a job never installed all unload it, and a quit
-  must stay quit until the next login. The watchdog never loads a job, and it checks again just before a restart.
+- a job that was stopped by hand (the companion site's Voice page). It stays stopped until it is started, or the app is. The
+  watchdog checks again just before a restart.
 - a service that is speaking, has speech queued, or is in a voice session: its restart waits up to DEFER_MAX_SEC. If its
   /status does not answer, it counts as hung and is restarted.
 - a new process has a startup grace (GRACE_SEC per job): failed checks inside it are logged, not counted.
@@ -48,7 +49,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-from . import log as logmod
+from . import log as logmod, supervisor
 
 INTERVAL_SEC = 15.0  # between checks
 PROBE_TIMEOUT_SEC = 5.0  # a probe with no reply in this time has failed
@@ -71,19 +72,19 @@ STATE_PATH = (os.environ.get("DISPATCH_WATCHDOG_STATE")
 EVENTS_PATH = (os.environ.get("DISPATCH_WATCHDOG_EVENTS")
                or os.path.expanduser("~/Library/Caches/com.ian.dispatch/watchdog-events.jsonl"))
 SERVICE_URL = "http://127.0.0.1:8881"
-SERVICE_LABEL = "local.dispatch"
+SERVICE_LABEL = supervisor.SERVICE
 
 
 @dataclass(frozen=True)
 class Spec:
     label: str
-    probe: str | None  # the liveness URL (a GET that must answer 200 in time), or None: launchd's state alone
+    probe: str | None  # the liveness URL (a GET that must answer 200 in time), or None: the app's word alone
     grace: float  # seconds after a new process is first seen before its failed checks count
 
 
 JOBS = (Spec(SERVICE_LABEL, SERVICE_URL + "/health", 120.0),
-        Spec("local.dispatch-notes", "http://127.0.0.1:8890/healthz", 30.0),
-        Spec("local.dispatch-ui", None, 30.0))
+        Spec(supervisor.NOTES, "http://127.0.0.1:8890/healthz", 30.0),
+        Spec(supervisor.APP, None, 30.0))
 
 
 def uid():
@@ -163,7 +164,7 @@ def read_events(path=None):
 
 def restart_counts(events, now, window=86400.0):
     """How many restarts and audio restarts each job had in the last window (a day):
-    {label: {"restart": n, "audio restart": m}}. Attempts count, including one that launchctl refused."""
+    {label: {"restart": n, "audio restart": m}}. Attempts count, including one that the app refused."""
     counts = {}
     for e in events:
         if e.get("kind") != "action" or e.get("what") not in ("restart", "audio restart") or not e.get("label"):
@@ -175,35 +176,37 @@ def restart_counts(events, now, window=86400.0):
     return counts
 
 
-# -- what launchd and the services say ----------------------------------------------------------------------------------
+# -- what the app and the services say ----------------------------------------------------------------------------------
 
 @dataclass
-class Launchd:
+class Process:
     loaded: bool
     pid: int | None
     state: str
 
 
-def launchd_state(label, run=subprocess.run):
-    """What launchd says about a job, or None when launchctl did not answer (then nothing is judged this time)."""
+def process_state(label, ask=supervisor.ask):
+    """What the app says about a job, or None when it did not answer or is quitting (then nothing is judged this time).
+    loaded: it should be running."""
     try:
-        r = run(["launchctl", "print", f"gui/{uid()}/{label}"], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
+        app = ask("status", timeout=5.0)
+    except OSError:
         return None
-    if r.returncode:
-        return Launchd(False, None, "not loaded")
-    state = re.search(r"^\s+state = (.+)$", r.stdout, re.M)
-    pid = re.search(r"^\s+pid = (\d+)$", r.stdout, re.M)
-    return Launchd(True, int(pid.group(1)) if pid else None, state.group(1).strip() if state else "unknown")
+    if not app.get("ok") or app.get("quitting"):
+        return None
+    if label == supervisor.APP:
+        return Process(True, app["pid"], "running")
+    c = next((c for c in app["children"] if c["name"] == label), None)
+    return Process(c["wanted"], c["pid"], c["state"]) if c else Process(False, None, "stopped")
 
 
-def kickstart(label, run=subprocess.run):
-    """Restart a loaded job as `make restart` does (kickstart -k). Returns (exit status or None, error text or None)."""
+def restart(label, ask=supervisor.ask):
+    """Have the app restart a job, as `make restart` does. Returns an error text or None."""
     try:
-        r = run(["launchctl", "kickstart", "-k", f"gui/{uid()}/{label}"], capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.SubprocessError) as e:
-        return None, str(e)[:120]
-    return r.returncode, (r.stderr or "").strip()[:120] or None
+        r = ask("restart", label)
+    except OSError as e:
+        return str(e)[:120]
+    return None if r.get("ok") else str(r.get("error"))[:120]
 
 
 def fetch(url, method="GET", data=None, timeout=PROBE_TIMEOUT_SEC, opener=urllib.request.urlopen):
@@ -283,15 +286,15 @@ class JobState:
     audio_since: dict = field(default_factory=dict)  # "<side>" of an endpoint -> when it went bad
     unstable: set = field(default_factory=set)  # the endpoints whose microphone the service keeps reopening
     audio_next_at: float = 0.0
-    summary: str = "unknown"  # ok, starting, failing, not loaded
+    summary: str = "unknown"  # ok, starting, failing, stopped
     detail: str = ""
 
 
 @dataclass
 class Obs:
-    """What one check saw of a job: launchd's state (None when launchctl did not answer), the probe's result, and for the
+    """What one check saw of a job: the app's word on it (None when the app did not answer), the probe's result, and for the
     service its /status (or why it didn't answer)."""
-    launchd: Launchd | None
+    process: Process | None
     probe: tuple | None = None
     status: dict | None = None
     status_error: str | None = None
@@ -336,19 +339,18 @@ def judge(st, spec, obs, now, busy=lambda: None):
     """One check of one job. Returns the (level, kind, text) log lines and the actions to take, from the state and what was
     observed, and updates the state. busy() is asked only when a restart is due."""
     logs, acts = [], []
-    L = obs.launchd
+    L = obs.process
     if L is None:
-        logs.append(("warning", "check", f"{spec.label}: launchctl did not answer; not judged this time"))
+        logs.append(("warning", "check", f"{spec.label}: the app did not answer; not judged this time"))
         return logs, acts
     if not L.loaded:
         if st.loaded is not False:
-            logs.append(("info", "state", f"{spec.label} is not loaded: left alone (quit from the menu, make uninstall, or "
-                                          "never installed)"))
+            logs.append(("info", "state", f"{spec.label} was stopped by hand: left alone"))
         st.loaded, st.pid, st.seen_at, st.fails, st.healthy_since = False, None, None, 0, None
-        st.deferred_since, st.summary, st.detail = None, "not loaded", ""
+        st.deferred_since, st.summary, st.detail = None, "stopped", ""
         return logs, acts
     if st.loaded is False:
-        logs.append(("info", "recovery", f"{spec.label} is loaded again"))
+        logs.append(("info", "recovery", f"{spec.label} is started again"))
     st.loaded = True
     if L.pid != st.pid:  # a new process (or none): its grace starts when it is first seen; its checks start afresh
         st.pid = L.pid
@@ -421,11 +423,11 @@ def judge(st, spec, obs, now, busy=lambda: None):
 
 class Watchdog:
     """The checks, run by check() every INTERVAL_SEC: each job judged, the actions taken (only logged with act=False), and
-    the state written. The outside world is passed in (launchd, get, kick, now), so tests use fakes."""
+    the state written. The outside world is passed in (process, get, kick, now), so tests use fakes."""
 
-    def __init__(self, act=True, jobs=JOBS, launchd=launchd_state, get=fetch, kick=kickstart, now=time.time, log=None,
+    def __init__(self, act=True, jobs=JOBS, process=process_state, get=fetch, kick=restart, now=time.time, log=None,
                  state_path=STATE_PATH, events_path=None):
-        self.act, self.jobs, self.launchd, self.get, self.kick, self.now = act, jobs, launchd, get, kick, now
+        self.act, self.jobs, self.process, self.get, self.kick, self.now = act, jobs, process, get, kick, now
         self.log = log or logmod.get("watchdog")
         self.state_path = state_path
         self.events_path = events_path  # None: no events file (the tests, --once and --dry-run)
@@ -434,7 +436,7 @@ class Watchdog:
         self.report_key, self.report_at = None, None  # the last status report: each job's summary, and when it was written
 
     def observe(self, spec):
-        L = self.launchd(spec.label)
+        L = self.process(spec.label)
         if L is None or not L.loaded or L.pid is None:
             return Obs(L)  # nothing to probe
         ok = probe(spec, self.get)
@@ -485,16 +487,15 @@ class Watchdog:
         self.last_action = {"at": now, "what": what, "label": label, "reason": reason, "dry_run": not self.act}
 
     def _restart(self, label, reason):
-        L = self.launchd(label)
-        if L is None or not L.loaded:  # quit since the check: launchd must not be asked to bring it back
-            self.event("info", "state", f"not restarting {label}: it was unloaded since the check (quit or uninstalled)",
+        L = self.process(label)
+        if L is None or not L.loaded:  # stopped since the check: the app must not be asked to bring it back
+            self.event("info", "state", f"not restarting {label}: it was stopped since the check, or the app is quitting",
                        label=label)
             return False
         self.event("warning", "action", f"restarting {label}: {reason}", label=label, what="restart")
-        rc, err = self.kick(label)
-        if rc != 0:
-            self.event("warning", "error", f"restart of {label} failed (launchctl exit {rc}): {err or 'no detail'}",
-                       label=label)
+        err = self.kick(label)
+        if err:
+            self.event("warning", "error", f"restart of {label} failed: {err}", label=label)
             return False
         return True
 
@@ -538,14 +539,22 @@ def summary(path=STATE_PATH, now=None):
     now = time.time() if now is None else now
     st = read_state(path)
     if st is None:
-        return "watchdog: not reporting (make watchdog-install)"
+        return "watchdog: not reporting (make watchdog-restart)"
     jobs = "; ".join(f"{label} {j.get('summary')}" for label, j in (st.get("jobs") or {}).items())
     return (f"watchdog: checked {_ago(now - float(st.get('checked', now)))} ago; {jobs}"
             + (" (dry run)" if st.get("dry_run") else ""))
 
 
+def orphaned(app):
+    """The app is gone (a crash, a force quit). The other children stop by themselves; one that hangs can't, so it is killed
+    here once they have had their time. Then this process ends: launchd starts the app again, with a new watchdog."""
+    time.sleep(supervisor.GRACE_SEC + 1.0)
+    supervisor.reap(parent=app, grace=0.0)  # this one too
+    os._exit(0)
+
+
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Keep Dispatch's LaunchAgents running and answering.")
+    p = argparse.ArgumentParser(description="Keep Dispatch's processes running and answering.")
     p.add_argument("--dry-run", action="store_true", help="log what would be restarted; restart nothing")
     p.add_argument("--once", action="store_true", help="run one check and exit")
     p.add_argument("--summary", action="store_true", help="print the last check (for make status) and exit")
@@ -555,7 +564,8 @@ def main(argv=None):
         return 0
     logmod.setup(WATCHDOG_LOG)
     log = logmod.get("watchdog")
-    # only the LaunchAgent keeps the events the Activity tab shows: a dry run or --once is a test and writes none
+    supervisor.lifeline(orphaned)
+    # only the app's own watchdog keeps the events the Activity tab shows: a dry run or --once is a test and writes none
     events = None if args.dry_run or args.once else EVENTS_PATH
     wd = Watchdog(act=not args.dry_run, log=log, events_path=events)
     wd.event("info", "state", f"watchdog started (pid {os.getpid()}): checking {', '.join(spec.label for spec in JOBS)} "

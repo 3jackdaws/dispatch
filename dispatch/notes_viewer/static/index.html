@@ -20,7 +20,10 @@
 <link rel="stylesheet" href="/static/mac-window.css">
 <link rel="stylesheet" href="/static/glass.css">
 <link rel="stylesheet" href="/static/moves.css">
+<link rel="stylesheet" href="/static/slash-menu.css">
 <link rel="stylesheet" href="/static/viewer.css">
+<link rel="stylesheet" href="/static/agent-files.css">
+<link rel="stylesheet" href="/static/asks.css">
 <link rel="stylesheet" href="/static/vendor/hl-light.css" media="(prefers-color-scheme: light)">
 <link rel="stylesheet" href="/static/vendor/hl-dark.css" media="(prefers-color-scheme: dark)">
 </head>
@@ -48,6 +51,8 @@
        is on, the earlier ones folded); on a phone, the microphone's own line shows while nothing else is (app.js hud) -->
   <div id="hud-bar" class="hud-bar" aria-live="polite" hidden></div>
   <p id="phone-status" class="phone-status" aria-live="polite">Connecting…</p>
+  <!-- how much of the agent's context is used, at the end of either row (slash-menu.js, contextUse) -->
+  <button id="context-use" class="context-use" type="button" hidden></button>
   <!-- in a notes agent's session the form is a pill: the text box, then one round button, which is the microphone
        until there is text and the send arrow after (app.js, syncPrompt) -->
   <form id="prompt" class="prompt" autocomplete="off">
@@ -80,17 +85,18 @@
   <a href="#/schedule" data-tab="schedule"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Schedule</span></a>
   <!-- the desktop's tabs (desk.js): shown on the Mac itself only (server.py marks the body), checked on every call -->
   <p class="menu-head mac-only">On this Mac</p>
-  <a href="#/voice-input" data-tab="voice-input" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voice input</span></a>
-  <a href="#/endpoints" data-tab="endpoints" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg><span>Endpoints</span></a>
   <a href="#/transcripts" data-tab="transcripts" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>Transcripts</span></a>
   <a href="#/activity" data-tab="activity" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>Activity</span></a>
   <a href="#/status" data-tab="status" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Status</span></a>
+  <!-- every setting of Dispatch, in groups, at the bottom of the menu -->
+  <a href="#/settings" data-tab="settings" class="mac-only at-end"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg><span>Settings</span></a>
   <!-- on a wide screen: whether Dispatch is answering, and the workers running (app.js, sideFoot) -->
   <div id="menu-foot" class="menu-foot" aria-live="polite" hidden></div>
 </nav>
 <script src="/static/vendor/marked.min.js"></script>
 <script src="/static/vendor/purify.min.js"></script>
 <script src="/static/vendor/highlight.min.js"></script>
+<script src="/static/asks.js"></script>
 <script src="/static/agent.js"></script>
 <script src="/static/vendor/qrcode.js"></script>
 <script src="/static/desk.js"></script>
@@ -98,9 +104,12 @@
 <script src="/static/screen-log.js"></script>
 <script src="/static/dismiss.js"></script>
 <script src="/static/hold-key.js"></script>
+<script src="/static/speech-models.js"></script>
+<script src="/static/slash-menu.js"></script>
 <script src="/static/memory.js"></script>
 <script src="/static/moves.js"></script>
 <script src="/static/viewer.js"></script>
+<script src="/static/agent-files.js"></script>
 <script src="/static/push.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/mac-window.js"></script>

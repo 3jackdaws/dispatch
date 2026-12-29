@@ -1,7 +1,7 @@
-"""What was heard, for the agent a spoken prompt went to: the [heard <id>: N% agree] that ends a prompt to Claude
-(pipeline.heard_tail, check.Pending and prompt_agreement), the store's lookup by that id and its ignore mark
-(transcripts.History.heard and ignore), the API (GET /v1/transcripts/heard, POST .../ignore) and `dispatch heard`'s text
-(heard.describe). Parakeet is a fake (test_check's), and the pipeline test_wake_window's. Run with `make test`.
+"""What was heard, for the agent a spoken prompt went to: the [heard <id>: unchecked] that ends a prompt to Claude
+(pipeline.heard_tail), the store's lookup by that id and its ignore mark (transcripts.History), the API's routes, and the
+command's output (heard.describe). A second opinion is in test_speech_models.py. The pipeline is test_wake_window's. Run with
+`make test`.
 """
 import os
 import re
@@ -20,44 +20,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dispatch import check, heard, transcripts  # noqa: E402
 from dispatch.voice import pipeline  # noqa: E402
 from dispatch.voice.dictation import Dictation  # noqa: E402
-from dispatch.voice.parakeet import Checker  # noqa: E402
 from dispatch.web import create_app  # noqa: E402
-from test_check import FakeParakeet  # noqa: E402
 from test_endpoints import api_service  # noqa: E402
 from test_transcripts import NOW, Clock  # noqa: E402
 from test_wake_window import Speech, TaggedTarget, hear, make_vi  # noqa: E402
 
-TAIL = re.compile(r" \[heard ([0-9a-f]{6}): (\d+)% agree\]$")
-
-
-class PendingCheck(unittest.TestCase):
-    def test_then_is_called_once_the_check_is_in_or_at_once_after(self):
-        p, got = check.Pending("hello"), []
-        p.then(got.append)
-        self.assertEqual(got, [])
-        p.set({"text": "hello"})
-        p.then(got.append)
-        self.assertEqual(got, [{"text": "hello"}, {"text": "hello"}])
-        self.assertEqual(p.wait(0), {"text": "hello"})
-
-    def test_the_prompts_agreement_is_over_its_checked_phrases(self):
-        a, b, skipped = check.Pending("turn off"), check.Pending("the lights"), check.Pending("x")
-        a.set({"text": "turn off"})
-        b.set({"text": "the lights"})
-        skipped.set({"skipped": "busy"})
-        self.assertEqual(check.prompt_agreement([a, b, skipped], 0), 1.0)
-        b2 = check.Pending("the lights")
-        b2.set({"text": "a whole other thing"})
-        self.assertLess(check.prompt_agreement([a, b2], 0), 0.5)
-
-    def test_none_when_no_check_is_in_time(self):
-        late = check.Pending("hello")
-        self.assertIsNone(check.prompt_agreement([late], 0.01))
-        self.assertIsNone(check.prompt_agreement([], 0.01))
+TAIL = re.compile(r" \[heard ([0-9a-f]{6}): unchecked\]$")
 
 
 class Tail(unittest.TestCase):
-    """A prompt to Claude ends with Parakeet's agreement and the id of its record; nothing else does."""
+    """A prompt to Claude ends with the id of its record; nothing else does."""
 
     def setUp(self):
         self.kept, self.lock = [], threading.Lock()
@@ -84,53 +56,21 @@ class Tail(unittest.TestCase):
             threading.Event().wait(0.02)
         self.fail("no sent record")
 
-    def test_a_prompt_to_claude_ends_with_the_agreement_and_its_records_id(self):
-        self.vi.checker = Checker(lambda: FakeParakeet("Computer turn off the lights submit"))
+    def test_a_prompt_to_claude_ends_with_its_records_id_and_that_nothing_checked_it(self):
         self.say("Computer turn off the lights submit")
         m = TAIL.search(self.vi.target.text)
         self.assertIsNotNone(m, self.vi.target.text)
         self.assertTrue(self.vi.target.text.startswith("[from Kitchen] turn off the lights"))
-        self.assertEqual(m.group(2), "100")
         r = self.sent()
         self.assertEqual(r["heard"], m.group(1))
-        self.assertEqual(r["check"]["text"], "Computer turn off the lights submit")  # checked once, kept on the record
+        self.assertNotIn("check", r)
         self.assertEqual(r["prompt"], "turn off the lights")  # the tail isn't part of what was said
-
-    def test_low_agreement_over_all_the_prompts_phrases(self):
-        fake = FakeParakeet("thanks for watching")
-        self.vi.checker = Checker(lambda: fake)
-        self.say("Computer unlock the front door", "submit")
-        self.assertLess(int(TAIL.search(self.vi.target.text).group(2)), 30)
-        self.assertEqual(len(fake.calls), 2)  # both phrases, each checked once
-
-    def test_unchecked_when_parakeet_is_too_slow_or_missing(self):
-        gate = threading.Event()
-        self.addCleanup(gate.set)
-        self.vi.checker = Checker(lambda: FakeParakeet("x", gate))
-        with mock.patch.object(pipeline, "CHECK_WAIT_SEC", 0.05):
-            self.say("Computer turn off the lights submit")
-        self.assertEqual(self.vi.target.text, "[from Kitchen] turn off the lights [heard unchecked]")
-        gate.set()
-        self.assertNotIn("heard", self.sent())
-
-    def test_without_a_checker_unchecked(self):
-        self.say("Computer turn off the lights submit")
-        self.assertEqual(self.vi.target.text, "[from Kitchen] turn off the lights [heard unchecked]")
 
     def test_typing_into_an_app_gets_no_tail(self):
         vi = make_vi()
         vi.keep, vi.permit = self.keep, (lambda action: (True, None))
-        vi.checker = Checker(lambda: FakeParakeet("Computer hello there submit"))
         hear(vi, Speech.blocks("Computer hello there submit") + Speech.silence())
         self.assertEqual(vi.target.text, "hello there")
-
-    def test_a_cancelled_prompt_does_not_count_toward_the_next(self):
-        self.vi.checker = Checker(lambda: FakeParakeet("thanks for watching"))
-        self.say("Computer some words")
-        self.say("cancel")
-        self.vi.checker = Checker(lambda: FakeParakeet("Computer turn off the lights submit"))
-        self.say("Computer turn off the lights submit")
-        self.assertEqual(TAIL.search(self.vi.target.text).group(2), "100")
 
 
 def row(ts, outcome, text, check_text=None, **extra):

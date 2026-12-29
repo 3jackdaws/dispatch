@@ -36,7 +36,7 @@ class Restart(unittest.TestCase):
         svc.audio.chime = lambda *a: None  # no sound and no command: this Mac's own Dispatch may be running
         svc.config.update({"voice": {"on_wake": ""}})
         svc.models = SimpleNamespace(np=np, torch=None, vad=lambda: SimpleNamespace(reset_states=lambda: None), voices=[], speaker=object(),
-                                     asr=object(), checker=None)
+                                     asr=object())
         self.live, self.most, self.heard = 0, 0, []
         loop, test = pipeline.VoiceInput.loop, self
 

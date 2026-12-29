@@ -54,9 +54,10 @@ HAIKU = r"""
 global.window = {}
 require(process.argv[1])
 const words = window.deskView.haikuWords
-const haiku = { sentence: { verdict: "false", s: 0.41 }, full: { verdict: "false", s: 0.38 }, would_drop: true }
+const haiku = { sentence: { verdict: "false", s: 0.41 }, full: { verdict: "false", s: 0.38 }, heard_by: "main", would_drop: true }
 console.log(JSON.stringify([words({ outcome: "sent", haiku }), words({ outcome: "rejected", haiku }), words({ outcome: "sent" }),
-  words({ outcome: "sent", haiku: { sentence: { verdict: "false", s: 1.4, late: true }, full: { verdict: null, s: 0, error: "gone" } } })]))
+  words({ outcome: "sent", haiku: { heard_by: "main", sentence: { verdict: "false", s: 1.4, late: true }, full: { verdict: null, s: 0, error: "gone" } } }),
+  words({ outcome: "sent", haiku: { ...haiku, heard_by: undefined } })]))
 """
 
 
@@ -68,7 +69,8 @@ class HaikuWords(unittest.TestCase):
         both = "Haiku: first sentence false (0.41 s), whole prompt false (0.38 s)"
         self.assertEqual(json.loads(out.stdout), [
             {"said": both, "would": True}, {"said": both, "would": False}, None,
-            {"said": "Haiku: first sentence false (1.4 s, too late), whole prompt gone (0 s)", "would": False}])
+            {"said": "Haiku: first sentence false (1.4 s, too late), whole prompt gone (0 s)", "would": False},
+            {"said": both + " (with a second model's text)", "would": True}])  # a record from when it had that
 
 
 if __name__ == "__main__":

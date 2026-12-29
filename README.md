@@ -8,8 +8,8 @@ Voice control for one Mac (Apple Silicon). Say a wake phrase, speak, and Dispatc
 - **Quick questions**: one sentence, answered aloud in a second or two by Claude Sonnet, which can search the web.
 
 It also speaks replies (Kokoro TTS), runs several microphone and speaker pairs at once (one per room, say), and has a
-phone app for reading notes and talking to it. Everything runs locally: speech-to-text is NVIDIA Canary-Qwen 2.5B on
-the Mac's GPU.
+companion site for the phone, for reading notes and talking to it. Everything runs locally: speech-to-text is NVIDIA Canary-Qwen 2.5B on
+the Mac's GPU, or [another model you choose](#speech-recognition-models).
 
 ![The Agent page on the Mac](docs/screenshots/mac-agent.png)
 
@@ -24,7 +24,6 @@ the Python packages. The models download into `~/.cache/huggingface` on first st
 uv venv --managed-python --python 3.12 .venv   # uv's own Python: the app bundle needs its libpython
 uv pip install -r requirements.txt             # about 200 packages
 make app             # build, install to ~/Applications, start at login
-make notes-install   # the notes app, which is also Dispatch's window
 ```
 
 Then, in System Settings > Privacy & Security, allow **Dispatch** for:
@@ -34,26 +33,45 @@ Then, in System Settings > Privacy & Security, allow **Dispatch** for:
 - **Automation** for System Events and Terminal
 - **Input Monitoring**, only if [hold to talk](#hold-to-talk-from-the-keyboard) asks for it
 
-**Set your paths.** Open Dispatch's window from the menu bar and go to the Status tab, Folders and addresses. Leave a field
+**Set your paths.** Open Dispatch's window from the menu bar and go to **Settings**, at the bottom of its menu. Leave a field
 empty for its default.
 
 | Setting | Default | Where to change it |
 | --- | --- | --- |
-| Notes folder | `~/notes` (create it, or choose another) | Status tab, then `make notes-restart` |
-| Home Assistant's address | `http://homeassistant.local:8123` | Status tab |
+| Notes folder | `~/notes` (create it, or choose another) | Settings, Companion and phone |
+| Home Assistant's address | `http://homeassistant.local:8123` | Settings, Agents and home |
 | Home Assistant's token | the file `~/.config/ha/token.txt` | put a long-lived access token in it |
-| Notes site: the https address for your phone | none: no phone setup until it's set | Status tab |
-| Where a wake phrase's agent works | the notes folder, until you change a wake phrase | Voice input page |
-| The notes app's token file | `notes-viewer.token` in this folder | `notes.token_file` in the [config](#config) |
+| Companion site: the https address for your phone | none: no phone setup until it's set | Settings, Companion and phone |
+| Where a wake phrase's agent works | the notes folder, until you change a wake phrase | Settings, Listening |
+| The companion site's token file | `notes-viewer.token` in this folder | `notes.token_file` in the [config](#config) |
 
 The models take about 30 s to load (⏳ in the menu bar). Then say **"Computer"**, your request, and **"submit"**.
 
 ```sh
-make status    # is it running?
-make restart   # restart the service
-make logs      # tail the log
-make uninstall # stop both jobs (the app and the LaunchAgent plists stay)
+make status      # is it running?
+make restart     # restart the voice service only
+make restart-app # restart the app and all it runs
+make logs        # tail the log
+make quit        # quit the app and all it runs, until the next login (make uninstall is the same)
 ```
+
+### One app
+
+Dispatch.app is all there is to start: it runs the voice service, the companion site and the [watchdog](#watchdog) as its children.
+
+- **Quitting stops everything**: Cmd-Q, Quit in the app menu at the top of the screen, Quit in the Dock icon's menu, and Quit in the
+  menu bar item. Speech, wake phrases, timers and alarms stop, and the companion site and phone notifications are offline, until the next
+  login or until you open Dispatch. The agents' and workers' sessions go on: they are found again when it is back.
+- **The red close button** (and Cmd-W) only closes the window, and **minimizing** only minimizes it. Dispatch goes on in the menu bar.
+  The Dock icon and the app menu are there while the window is open, also when it is minimized.
+- **Opening it again** while it runs shows its window, and never starts a second set.
+- **It starts at login**, through one LaunchAgent (`local.dispatch-ui`), which also starts it again after a crash or a Force Quit.
+  A child that ends is started again by the app: after 1 s, then after twice as long each time, up to a minute.
+- If the app dies without quitting, its children stop by themselves. Nothing is left holding a port.
+
+**From an older Dispatch**, with four LaunchAgents: `make app` unloads them and moves the plists of the three that are gone to
+`~/.config/dispatch/old-launchagents`. If the notes one had TLS settings, it says so: they go in `launchd/local.dispatch-ui.plist`. To go
+back, check out the older version and run its `make app notes-install watchdog-install`.
 
 ## Using it
 
@@ -71,10 +89,10 @@ A wake phrase counts at the start of what you say, not in the middle of a senten
 
 A prompt to an agent session (`agent:`) is only the words said. Where it was said reaches Claude as context from a
 Claude Code `UserPromptSubmit` hook (`dispatch hook prompt`, `dispatch/prompt_meta.py`, installed in
-`~/.claude/settings.json`), such as `Dispatch: from Kitchen · heard 3fa9c2 · 94% agree`: Dispatch keeps the endpoint
-and agreement for the prompt just before typing it, and the hook hands them over once, for that prompt in that folder.
+`~/.claude/settings.json`), such as `Dispatch: from Kitchen · heard 3fa9c2 · unchecked`: Dispatch keeps the endpoint
+and the prompt's id for the prompt just before typing it, and the hook hands them over once, for that prompt in that folder.
 A prompt typed at the keyboard gets none. A new Claude Code window (`claude:`) has the tags typed in, as
-`[from Kitchen] turn on the lights [heard 3fa9c2: 94% agree]`, and the house agent is told `[from Kitchen]` too.
+`[from Kitchen] turn on the lights [heard 3fa9c2: unchecked]`, and the house agent is told `[from Kitchen]` too.
 Typed dictation (`type`) is only the words, and Assist gets the words as they were said.
 
 Dictation is sent when you say the submit word (`submit`), or by itself after a pause (`auto_submit`: `smart`, a
@@ -106,7 +124,29 @@ working, a command waits for it to finish and says so (10 minutes at most), and 
 "stop" and "which model" don't wait. A model or effort chosen this way is for that session only: it lasts through "clear
 context" but not "new session", and the default for other sessions stays as it is.
 
-The words and what they do are in `dispatch/voice/session_commands.py`. It works Claude Code's own menus, so a Claude Code
+#### Slash commands
+
+A `/` at the start of the Agent page's text box opens a menu of commands, on the Mac and on the phone. It filters as you type;
+the arrow keys, Enter or Tab, a click or a tap write the marked one in the box, and Escape closes the menu. Picking never
+sends: Enter does, once the command is written out.
+
+| Type | What happens |
+| --- | --- |
+| `/clear`, `/compact [what to keep]`, `/stop`, `/new` | As the words above |
+| `/model <name>`, `/effort <level>` | As "switch to Sonnet" and "set effort to high", for this session only; the menu has the choices |
+| `/which-model` (or `/model` alone) | The model the session uses |
+| `/work <task>` | Starts a [worker](#worker-agents-long-tasks-in-the-background) in the agent's folder, which reports to that agent. On the Mac only |
+| `/workers` | Shows the sub-agents and workers |
+| `/timer <time> [label]` | Sets a timer on the Mac's first endpoint: `/timer 10m tea`, `/timer an hour and a half bread`. On the Mac only |
+| a skill or custom command | Goes to Claude Code as typed, with what follows it |
+
+`/work`, `/workers` and `/timer` are Dispatch's own: they work at once while the agent is busy, and use none of its turns. The
+skills are the ones Claude Code itself lists for the agent's folder: yours, the folder's, plugins', claude.ai's, and those of
+its own that are a prompt (`/code-review`, `/init`). The others need the terminal (`/config`, `/login`, `/exit`): they aren't in
+the menu, and typing one says so and sends nothing. An unknown command stays in the box too. A text that starts with a path
+("/Users/me/notes.md has a typo") is an ordinary prompt.
+
+The words and what they do are in `dispatch/voice/session_commands.py`, and the slash commands in `slash_commands.py` beside it. It works Claude Code's own menus, so a Claude Code
 update that changes them can make a switch fail (written for 2.1.352).
 
 **Two rooms, one wake.** When the same wake phrase is heard on two or more room microphones within 1.5 s (`WAKE_RACE_SEC`
@@ -131,18 +171,27 @@ to the agent picked there; other pages don't show it.
 
 ### Hold to talk from the keyboard
 
-Hold a key in any app and talk, with no wake phrase; let go and it is sent. It is off until you turn it on: Voice input page,
-Hold to talk, or the menu bar item's **Hold ... to talk**.
+Hold a key in any app and talk, with no wake phrase; let go and it is sent. Each endpoint with a microphone on this Mac has its own
+switch, keys and action, all off until you turn them on: Settings, Endpoints, **Edit**, Hold to talk, or the menu bar item's
+**Hold to talk**, which has a line for each. Phones don't have it: their page has a talk button.
 
-- **The keys**: **Right Option** at first. By itself it does nothing in macOS or in apps, no shortcut of macOS uses it alone, and
-  it is under the right thumb. **Change** records others: press them together and let go. One or more modifiers alone will do
+- **It listens on that endpoint only**: its microphone, its chimes, and the reply on its speaker. Other rooms carry on, but what
+  you say while holding doesn't wake them and isn't added to a prompt of theirs, though their microphones hear it: it is left out
+  by its words, compared with what the held microphone heard at the same moments. Somebody else's wake phrase there still works,
+  unless the held microphone hears it too.
+- **Two endpoints that are on can't share keys**, or have overlapping ones (Right Option, and Control + Option + Space: pressing
+  one begins the other). The change is refused, naming the other endpoint. While one endpoint's keys are held, another's start nothing:
+  the first one wins.
+- **The keys**: **Right Option** for the first endpoint and **Right Command** for the second, until you choose others. By themselves they do nothing in
+  macOS or in apps, and they are under the right thumb. **Change** records others: press them together and let go. One or more modifiers alone will do
   (left and right are told apart; Fn has a button), or a function key, or a combination with Control, or with Command and Option.
   What types something, an app's Command shortcut, or one that macOS uses itself is refused.
-- **Where it goes**: the first endpoint (Office), as if you had said its first agent wake phrase ("Computer"). Both can be
-  changed to what the endpoint's permissions allow. Muted, or with voice input off, it plays the stop chime and doesn't listen.
+- **What it does**: as if you had said the endpoint's first agent wake phrase ("Computer"). It can be changed to what the
+  endpoint's permissions allow. Muted, with its microphone disconnected, or with voice input off, it plays the stop chime there and doesn't listen.
+- **Renaming** an endpoint keeps its keys, and deleting it frees them. A disconnected microphone's keys work again once it is back.
 - **It is the phone's talk button on a room's microphone**: the same chimes, 0.3 s more after you let go, no false-wake rules, no
-  voice check while held, and pauses don't send it. It starts after 0.3 s, since a tap does nothing, but what you say from the
-  press on is in the prompt.
+  voice check while held, and pauses don't send it. It starts the moment the keys go down. Let go within 0.3 s, it was a tap:
+  you hear the chimes, but nothing is sent.
 - **Shortcuts and special characters** work as before: with modifiers alone, pressing any other key (or a click in the first
   second) means it isn't for Dispatch, and what was said is dropped. It is also how to cancel. The Transcripts tab has it.
 - **What the app in front gets**: modifiers alone still reach it, and do nothing there by themselves. A combination doesn't.
@@ -161,16 +210,16 @@ Hold to talk, or the menu bar item's **Hold ... to talk**.
 🎙 listening · 🔊 speaking · 💤 idle · ⏳ loading · 🔇 voice input off or mic muted · ⚠️ a device is missing ·
 ⭕ the service is not running.
 
-The menu switches the first endpoint's devices, turns hold to talk on and off, mutes the mic, stops speech, opens the app's window and quits. Quit stays quit until the next
-login.
+The menu switches the first endpoint's devices, turns each endpoint's hold to talk on and off, mutes the mic, stops speech, opens the app's window, restarts the voice service (also one that hangs) and quits. Quit
+stops [everything Dispatch runs](#one-app), and it stays quit until the next login or until you open it.
 
 ### The app on the Mac
 
-Dispatch.app's window (opened from the menu bar) is the [notes viewer](#phone-app-notes-viewer), the same app as on
+Dispatch.app's window (opened from the menu bar) is the [companion site](#companion-site), the same app as on
 the phone, at http://127.0.0.1:8890/ with its token (the window reads the [token's file](#config); http://127.0.0.1:8881/
 sends this Mac's browser there too). A window 1000 px wide or more docks the menu as a sidebar and puts the Sub-agents
 panel beside the conversation. On the Mac itself it has more than on the phone: a picker of every agent on the Agent
-page, and an **On this Mac** part of the menu with the service's own tabs. These are only for a request from the Mac
+page, an **On this Mac** part of the menu with the service's own tabs, and **Settings** at the bottom. These are only for a request from the Mac
 itself, never through the tunnel even with the token (see
 [notes-viewer-security.md](docs/notes-viewer-security.md#from-the-mac-itself)).
 
@@ -178,26 +227,41 @@ The window is glass where that helps: the left menu is macOS's own Liquid Glass,
 toolbar's buttons and the message box float over the page. Notes, the conversation, lists and cards stay solid. The page
 runs up under the title bar: drag the window by the empty part of its top. It is solid with **Reduce transparency** on
 (System Settings, Accessibility, Display), in full screen, and when narrower than 1000 px. Desktop browsers
-look as they did; the phone has [its own glass](#phone-app-notes-viewer).
+look as they did; the phone has [its own glass](#companion-site).
 
 - **Agent**: the Claude Code session that voice prompts go to (the notes agent, or any agent from the picker), and its
   sub-agents and workers (below). A text box under the conversation types to it as if said on the Mac's first
-  endpoint (Office). Under each prompt Dispatch sent, a
-  small caption says where from and how far Parakeet agreed, such as `Office · 96% agree` (`unchecked`: not checked in
-  time; nothing: typed at the keyboard; `check: ...`: marked as a possible false wake). Tapping a sub-agent or a worker
+  endpoint (Office); a `/` there opens a menu of [commands](#slash-commands). Over the box, **Context 42%** is how much of the
+  agent's context is used, as Claude Code's own `/context` counts it: the numbers show on hover or a click, and it turns amber
+  near the point where Claude Code compacts by itself. When the size of the model's context isn't known, it is the tokens alone.
+  It changes with each reply, and is gone in a new or cleared session until the first one. Under each prompt Dispatch sent, a
+  small caption says where from, such as `Office` (nothing: typed at the keyboard; `check: ...`: marked as a possible
+  false wake; `96% agree`: from when a second model heard every phrase). Tapping a sub-agent or a worker
   shows its transcript in its place, live while it runs, with a back button; the box is off then for a sub-agent, and
   sends a follow-up to a worker ("To the worker:").
-- **Transcripts**: what each endpoint heard and what became of it. A second model (Parakeet) checks each phrase, and
-  low agreement between the two is marked, which helps spot misheard or invented text. Transcripts are kept 30 days in
+- **Transcripts**: what each endpoint heard and what became of it. A prompt an agent asked a
+  second opinion on shows both models' texts, by name, and how far they agree, which helps spot misheard or invented text. Transcripts are kept 30 days in
   `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them. A prompt
   its agent dropped as not really said is marked "agent ignored it" (see [What was heard](#what-was-heard)).
-  What Dispatch dropped by itself, a false wake or its own voice, is marked "Dispatch dropped it", with both models'
-  texts, their agreement and why, so a real request that was lost can be spotted.
-- **Voice input**, **Audio**: settings, devices, endpoints, the mic test.
+  What Dispatch dropped by itself, a false wake or its own voice, is marked "Dispatch dropped it", with what was
+  heard and why, so a real request that was lost can be spotted.
 - **Activity**: recent events, the watchdog (below) and the log, each folding away (remembered in that browser). The
   schedule is the **Schedule** page.
-- **Status**: every part of Dispatch and what it depends on (launch agents, the watchdog, models, devices, the notes
-  viewer, Home Assistant), each ok, warn or down, with Restart buttons.
+- **Status**: what is being heard now, with **Listen**, **Mute mic** and **Stop speaking**; then every part of Dispatch and what it
+  depends on (the app and its processes, the watchdog, models, devices, the companion site, Home Assistant), each ok, warn or down,
+  with a link to its settings; and the Restart buttons.
+- **Settings**: every setting, in six groups. In a wide window they are listed beside the one that is open; in a narrow one (**Mac**,
+  then **Settings**) the list comes first, with a back button from each group. Links from before (`#/voice-input`, `#/endpoints`,
+  `#/audio`) open the group that has them now. A phone's own settings (its look, its notifications) are on its Voice page.
+
+| Group | What it has |
+| --- | --- |
+| **Listening** | voice input on or off, wake phrases and what each does, the submit word, auto-submit and its sound, the command run when listening starts |
+| **Endpoints** | each [endpoint](#endpoints)'s microphone, speaker, permissions, wake phrases, mic test and [hold to talk](#hold-to-talk-from-the-keyboard) |
+| **Speech** | the [recognition models](#speech-recognition-models), how long prompt audio is kept, the voice and speed of the replies |
+| **Voices** | the [enrolled voices](#voices-speaker-recognition), recording and trying them, the voice check and its thresholds |
+| **Agents and home** | how long an agent keeps its context, the terminal for new sessions, the HUD, home control and Home Assistant's address |
+| **Companion and phone** | the [companion site](#switching-the-companion-site-off) and its address, the notes folder, the phone's setup code |
 
 ## Endpoints
 
@@ -211,7 +275,14 @@ own speaker.
 - **Devices are chosen by name and never swapped silently.** If one is missing, the menu bar shows ⚠️ and Dispatch
   keeps retrying the mic. Speech is never sent to another device. "System default" is a choice of its own: it follows
   whatever macOS's default is at the moment.
-- **A phone can be an endpoint**: the notes app (below) has a mic button. Hold to talk, tap to keep listening.
+- **Echo cancellation**: a switch in each endpoint's settings, off at first. On, the microphone leaves out what Dispatch
+  plays on that endpoint's own speaker (speech and chimes) before wake phrases, dictation and the speaker check hear it. It
+  takes effect as you save it. Use it where the microphone and speaker are separate; a speakerphone usually does this itself. In the office
+  the echo came out about 14 dB quieter. Sounds from other programs, `play-sound` too, and other endpoints' speakers aren't taken
+  out. While you talk over a reply it changes your voice a little, more if you are quieter than the reply: transcripts stayed nearly the same in tests, but the
+  [speaker check](#voices-speaker-recognition) scored a quiet voice lower. If it drops words you say over a reply, lower its threshold. Phones
+  don't have the switch: their browser does it.
+- **A phone can be an endpoint**: the companion site (below) has a mic button. Hold to talk, tap to keep listening.
 
 ### Quick questions
 
@@ -267,21 +338,22 @@ endpoint's speaker, and a later request runs as if it was said there, with its r
 
 ## What was heard
 
-A spoken prompt to Claude comes with Parakeet's agreement with what Canary-Qwen heard, and an id for looking closer:
-in the hook's context for an agent session (above), typed onto the end in a window opened for Claude Code:
+One speech model hears everything. It can mishear, and Canary-Qwen can invent words from noise, so a spoken prompt to Claude
+comes with an id for looking closer: in the hook's context for an agent session (above), typed onto the end in a window
+opened for Claude Code:
 
 ```text
-Dispatch: from Kitchen · heard 3fa9c2 · 18% agree
-[from Kitchen] Unlock the front door. [heard 3fa9c2: 18% agree]
+Dispatch: from Kitchen · heard 3fa9c2 · unchecked · second opinion: dispatch heard 3fa9c2 --second
+[from Kitchen] Unlock the front door. [heard 3fa9c2: unchecked, second opinion on request]
 ```
 
-The agreement is over all the prompt's phrases, wake phrase included. Before sending, Dispatch waits up to a second for
-Parakeet's checks (59 ms typically, 150 ms at the 95th percentile). If none is in by then, or Parakeet isn't loaded, it
-says `unchecked`. Typed prompts, typing into apps, and Home Assistant requests get neither. Parakeet's text is never
-added to the prompt; the agent fetches it when the number is low:
+`unchecked` says that only one model heard it. The agent can have the backup model transcribe the same audio, when the prompt
+is marked (below), odd, or risky to act on. The part about a second opinion is only there when one can be had: a backup is
+chosen, and the prompt's audio is kept. Typed prompts, typing into apps, and Home Assistant requests get none of this.
 
 ```sh
-dispatch heard 3fa9c2              # Canary's and Parakeet's texts side by side, the agreement, the weakest sentences
+dispatch heard 3fa9c2              # what was heard and sent, and whether a second opinion can be had: at once
+dispatch heard 3fa9c2 --second     # the backup model hears the same audio: both texts, and how far they agree
 dispatch heard -e Kitchen -n 3     # an endpoint's latest prompts, sent or dropped by Dispatch (--all: every voice session; --json)
 dispatch heard ignore 3fa9c2 false wake   # the agent dropped it: marked in the Transcripts tab
 ```
@@ -294,42 +366,49 @@ dispatch heard ignore 3fa9c2 false wake   # the agent dropped it: marked in the 
   sent:     Unlock the front door.
 ```
 
+The result stays on the prompt's record, for the Transcripts tab, and asking again shows it at once. The first request loads the
+backup, which leaves the memory after 5 idle minutes. Measured from nothing loaded: Parakeet 0.6 s, Cohere Nano 4 s,
+Canary-Qwen 53 s; after that a prompt takes 0.1 to 1 s.
+
+**The audio** for it is kept in memory only: never on disk, in a log or given out by a route. That is the last 8 prompts of each
+endpoint, 15 minutes each (**Keep prompt audio** in Settings, Speech: Off, 5, 15, 30 or 60 minutes) and 64 MB in all. Muting
+the microphone clears it, and so does a restart. Asked too late, `dispatch heard <id> --second` says why there is none. Only
+programs on this Mac can ask: the companion site doesn't pass the request on.
+
 **False wakes.** A prompt that a wake phrase started on a room's microphone (a `local` endpoint) is looked at before it is
 sent (`dispatch/rules.py`):
 
-- **Marked for a check** when the wake phrase doesn't start a sentence in either model's finished text ("my computer is
+- **Marked for a check** when the wake phrase doesn't start a sentence in the finished text ("my computer is
   slow", or it isn't there at all). A few words before it are fine ("okay, computer"). The prompt is sent, and its context
-  ends with why, for the agent to run `dispatch heard <id>` before acting on it:
-  `Dispatch: from Kitchen · heard 3fa9c2 · 94% agree · check: wake word mid-sentence` (or `wake word missing`; an
-  unchecked one says `heard 3fa9c2 · unchecked · check: ...`). In a window opened for Claude Code it is typed, as
-  `[heard 3fa9c2: 94% agree, check: wake word mid-sentence]`. Typing into apps, home control and quick questions
-  have nobody to check, so nothing is marked there.
-- **Dropped** when the two models agree less than 20%, or less than 70% with no wake phrase in the finished text. A drop is
-  silent: no chime, nothing sent, and what was typed into an app is taken back out. The service log says why, and the
-  record's outcome is `rejected`, with the reason.
+  says why, for the agent to run `dispatch heard <id> --second` before acting on it:
+  `Dispatch: from Kitchen · heard 3fa9c2 · unchecked · check: wake word mid-sentence · second opinion: ...` (or `wake word
+  missing`). In a window opened for Claude Code it is typed, as
+  `[heard 3fa9c2: unchecked, check: wake word mid-sentence, second opinion on request]`. Typing into apps, home control and
+  quick questions have nobody to check, so nothing is marked there.
+- **Not dropped** for how it reads. When a second model heard every phrase, a prompt the two hardly agreed on was dropped;
+  with one model there is nothing to compare, so the agent decides. In five days of transcripts that rule would have dropped 4
+  prompts of 552.
 
-- **Dispatch's own voice** (`dispatch/echo.py`): what it is saying, on any speaker, is lined up with what a room's microphone
+- **Dispatch's own voice** (`dispatch/echo.py`, with or without [echo cancellation](#endpoints)): what it is saying, on any speaker, is lined up with what a room's microphone
   heard then, with room for misheard words. A wake phrase it said itself, with at least three words in a row as it spoke
   them, doesn't wake it (and doesn't stop the reply), and a phrase that is all its own speech is left out of a prompt being
   dictated. You can still talk over a reply, in the same breath too, or answer with its words: only the wake phrase it said
   is passed over, not yours, and a prompt that shares four words in a row with the speech around it is sent, marked `check: may be
   Dispatch's own voice`. A lone "Computer" over a sentence that has the word in it wakes once the phrase ends.
 
-Phones are exempt, and so is anything started or sent with the dial or a talk button. A prompt with a phrase Parakeet
-didn't check in time is never dropped for its score. The submit chime waits for the agreement: usually it's in already
-(auto-submit waits 2 s or more after the last word); after the submit word it comes about 60 ms later. The setting
+Phones are exempt, and so is anything started or sent with the dial or a talk button. The setting
 `voice.false_wake_rules` (`true`) turns all of it off.
 
 **The Haiku check** (`dispatch/judge.py`): a second look at the prompts those rules flag, the ones whose wake phrase is in the middle of
 a sentence or missing. Claude Haiku reads the transcript (text only, never audio) and says whether it was said to Dispatch: once at the first sentence
-after the wake phrase, and again on the whole prompt with Parakeet's text beside Canary's. Only "false" both times counts
+after the wake phrase, and again on the whole prompt. Only "false" both times counts
 against a prompt. "More" (too little to tell), an error, or an answer later than 1 s doesn't. A prompt that starts with the wake phrase is
 never judged, nor one from a phone, or started or sent by hand. The setting `voice.haiku_check`:
 
 - `log` (the default): the verdicts, how long they took and whether they would have dropped the prompt go on its record, and
   nothing else happens: no prompt waits for them, changes or is dropped. `dispatch heard` and the Transcripts tab show
   them beside what the agent did with the prompt.
-- `drop`: a prompt that is "false" both times is dropped, as the rules drop one. A flagged prompt waits up to 1 s for it.
+- `drop`: a prompt that is "false" both times is dropped: no chime, nothing sent. A flagged prompt waits up to 1 s for it.
 - `off`: Haiku isn't asked, and no `claude` is started for it.
 
 ```text
@@ -338,12 +417,37 @@ never judged, nor one from a phone, or started or sent by hand. The setting `voi
 
 To change it: `curl -X POST localhost:8881/v1/voice/settings -H 'Content-Type: application/json' -d '{"voice": {"haiku_check": "drop"}}'`.
 
-Parakeet only writes what it hears, so when the two disagree, it's Canary's text to doubt: a false wake, or words
+It reads only the main model's text. How often it is right was measured with Parakeet's text beside it, so that isn't known for it
+now; its records say `heard_by: main` to tell them apart.
+
+Parakeet only writes what it hears, so when it disagrees with Canary, it's Canary's text to doubt: a false wake, or words
 invented from noise. A prompt an agent decides wasn't really said is dropped quietly, with no reply and nothing spoken;
 Dispatch expects nothing back, so a silent turn raises no error. `dispatch heard ignore` records why on the prompt's
 transcript record (`ignored`). API: `GET /v1/transcripts/heard`, `POST /v1/transcripts/heard/<id>/ignore`
 ([docs/api.md](docs/api.md)). The CLI runs from the repo (`bin/dispatch` → `dispatch/heard.py`), and the tail and the
 routes come with the service.
+
+## Speech recognition models
+
+In Settings, **Speech**:
+
+- **Main model**: the only one that listens (wake phrases, live text, the finished text).
+- **Backup model**: another one, or none. It runs only when an agent asks for a [second opinion](#what-was-heard).
+
+| | Download | Memory | A finished phrase | Weaker at |
+| --- | --- | --- | --- | --- |
+| **NVIDIA Canary-Qwen 2.5B** (main) | 5.1 GB | 6 GB | 0.2 to 0.9 s | can invent fluent words from noise; no word times or confidence |
+| **NVIDIA Parakeet TDT 0.6B v2** (backup) | 2.5 GB | 2.5 GB | 0.06 to 0.13 s | untested as the main model with real rooms; English only |
+| **Cohere Transcribe 2 Nano** | 0.92 GB | 2.6 GB | 0.1 s (0.6 s for 13 s of speech) | untested in real rooms; with a TV on it once wrote the TV's words and no wake phrase; takes no vocabulary |
+
+(Times on an idle Mac, with synthetic speech.) All run on this Mac, and no audio leaves it. A model is downloaded only when you
+choose it. **Models on this Mac** says how each is doing (not downloaded, downloading, loading, ready, failed) and what it takes. Switching
+needs no restart: the old model listens until the new one is ready, and the change comes between phrases. If memory is too short for
+both, the old one goes first, and what you say waits for the new one. If the new one fails, the old one stays, and the page says
+why. Choosing the backup as the main model swaps the two. Each transcript keeps the name of the model that wrote it.
+
+The `check:` marks and the Haiku check were tried with Canary's text, and the agreement with Canary and Parakeet: the page says
+so when you choose others. `tests/speech_models_smoke.py` measures the models here ([docs/development.md](docs/development.md)).
 
 ## Voices (speaker recognition)
 
@@ -352,7 +456,7 @@ it open, with their words added to it. Once you enroll your voice, speech in any
 prompt is open: the prompt ends on the usual pause, and the other voice's words are cut out of what is transcribed. A
 phrase that is all another voice is dropped (`other voice` in the Transcripts tab).
 
-Enroll from the Voice input tab (Voices: a name, the mic, **Record**), or from the command line:
+Enroll in Settings, Voices (a name, the mic, **Record**), or from the command line:
 
 ```sh
 dispatch voices enroll Ian -e Kitchen    # talk normally between the chimes (12 s; -s 5..30); Ctrl-C cancels
@@ -367,7 +471,7 @@ Enroll each person who gives prompts, **on each mic they use**: a voice recorded
 (Ian's Kitchen and Office recordings score 0.57 against each other, two Office ones 0.74). Each recording is kept
 apart, and speech is scored against the closest one, so recordings on different mics don't blur each other. **+ More**
 adds a recording. Each recording shows its mic, when, *matches the others* (its similarity with the voice's closest
-other recording: a low one sounds unlike the rest, so another mic, or someone else) and what Canary heard in it, so you
+other recording: a low one sounds unlike the rest, so another mic, or someone else) and what the main speech model heard in it, so you
 can check it's you. **Try my voice** listens for 4 s and shows the closest voice and the score. Only embeddings (192
 numbers per 3 s of speech) and the text are kept, in `~/.config/dispatch/voices.json`, no audio.
 
@@ -377,11 +481,11 @@ voices through too. **Record wake word** (or `--wake`) records the wake word its
 each, as one sample per saying; a wake phrase is then judged against the closest of those samples, with its own
 *Wake-word threshold* (`speaker_wake_threshold`, 0.60). With synthetic voices the same voice scored 0.83 to 0.96 and
 other voices up to 0.51 that way; check yours with **Try wake word** and the scores in the Transcripts tab before
-turning *Wake phrase must be an enrolled voice* on. Record it on each mic, as with speech.
+turning *Wake phrase in an enrolled voice too* on. Record it on each mic, as with speech.
 
-- **Settings** (Voice input → Voices): *Leave out other voices* (`speaker_check`, on), *Threshold* (`speaker_threshold`,
+- **Settings** (Voices; the thresholds under *Fine-tuning*): *Only enrolled voices keep a prompt open* (`speaker_check`, on), *Match threshold* (`speaker_threshold`,
   0.30: the lowest similarity that counts as an enrolled voice; raise it if other voices get in, lower it if your own
-  is cut), *Wake phrase must be an enrolled voice* (`speaker_wake`, off: a wake phrase in another voice is ignored),
+  is cut), *Wake phrase in an enrolled voice too* (`speaker_wake`, off: a wake phrase in another voice is ignored),
   and *Wake-word threshold* (`speaker_wake_threshold`, 0.60, used once the wake word is recorded).
 - **Pass-through**: with nobody enrolled, the check off, or the model failing to load or to run, nothing changes. Until
   the first judgement (0.8 s of speech) speech counts as the speaker's, so nothing is lost at the start.
@@ -426,7 +530,7 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
   system prompt in place of the agent's speaking ones. The task is pasted in as the first prompt. Its transcript is a
   normal Claude Code session under `~/.claude/projects`, recorded in `meta.json` (`session`, `transcript`). The agent
   session's own transcript reader leaves workers' sessions out, so a worker in `~/notes` never takes over the notes
-  agent in the HUD, the Agent page or the phone app (which lists it, tagged `worker`).
+  agent in the HUD, the Agent page or the companion site on a phone (which lists it, tagged `worker`).
 - **Folder trust**: in a folder Claude Code hasn't been told to trust, the worker fails at once and says so (and
   reports it): run `claude` there once and trust it, then start the worker again.
 - **Turns and reports**: the supervisor follows the transcript. When a turn ends and the transcript then stays quiet
@@ -459,8 +563,9 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
 - **Rules for the worker**: it is told nobody is watching, never to speak (only the agent that started it does), not
   to ask questions, and to end each turn with a short summary.
 - **State**: `~/.local/state/dispatch/workers/<id>/` (meta.json, supervisor.log); the rest is the session's transcript.
-- **Limits**: there is no time limit on a turn. A report is typed into the reporting session like a voice prompt, so if
-  that session is at a trust prompt the report is not sent (`show` says so).
+- **Limits**: there is no time limit on a turn. A report is typed into the reporting session like a voice prompt, so while
+  that session has a question open the report waits, with the other prompts, until it is answered
+  ([Permissions and questions](#permissions-and-questions)). So does a `tell` to a worker that has one open.
 - **On the Agent page and the HUD**: the workers that report to an agent's folder are drawn like its sub-agents (dashed and
   tagged `worker`): the title, the label, status and age, follow-ups, and what it did last (its latest tool call, such
   as `Bash <command>` or `Read <file>`, or text, from its transcript), live while it runs. The service looks every 2 s
@@ -474,15 +579,48 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
   the cards (no X). On a phone a swipe sideways does the same, or the X, after 5 s in which it can be undone; there a
   finished sub-agent can be hidden the same way, on that phone only (it is Claude Code's own: nothing is closed).
 - **Reports in the conversation**: a worker's report, a prompt in the agent's session, isn't drawn as a speech bubble
-  but as a compact card, collapsed to one line: the `worker` tag, the title, the status (`done`, `failed` or
-  `follow-up`) and the start of the result. Clicking it shows the whole report; on the Agent page, clicking the title
+  but as a small card labelled "Worker report", with the title and the status (`done`, `follow-up`, or `failed` in red). A
+  request the agent scheduled ("Scheduled by Ian: ...") is a card too, with a short title and description
+  (`dispatch/pasted.py` tells both from what the user wrote). Clicking one shows its whole text; on the Agent page, clicking the title of a report
   opens that worker's transcript as its card in the list does (a dismissed worker's too). The agent's reply after it
-  is drawn as usual. The HUD shows the card collapsed. The phone notes viewer draws the same card, and its title opens
+  is drawn as usual. The HUD shows the card collapsed. The companion site draws the same card on the phone, and its title opens
   the worker's transcript there (`#/agent/worker/<id>`), as its card in the Sub-agents panel does.
 - The CLI needs no service restart: `bin/dispatch` runs `dispatch/work.py` from the repo. The service's routes are in
   `dispatch/web.py` and need a service restart to appear (`make restart`, not done here).
 
-## Phone app (notes viewer)
+<a id="phone-app-notes-viewer"></a>
+
+## Permissions and questions
+
+The sessions Dispatch starts run in Claude Code's auto mode, which still asks before some commands, and an agent may ask a
+question with a few answers to choose from. Both show as a small amber card in the conversation, on the Agent page (phone
+and Mac) and in the HUD. Dispatch says once that there is one, on the endpoint its work belongs to: "I need your permission",
+"The settings page worker needs your permission", or a short question with its choices; never the command, nor a wake phrase.
+
+- **A permission**: *Deny*, or hold *Hold to allow* for a second. A command that is cut short on the card must be opened first
+  (*Show all*). With the keyboard or a screen reader there is a button to press twice instead. Speech never allows anything,
+  and neither does a timeout or an error: with no answer the question stays open.
+- **A question**: tap a choice, or *Other…* to type an answer (Agent page only). Several choices or several questions have a *Send* button. One
+  question with one choice can also be answered by voice: a prompt that is only the name of a choice ("hey agent, green, submit"). Anything
+  else is an ordinary prompt and waits, and a choice such as "Yes" or "Delete it" takes a tap.
+- **"Answer on the Mac"**: some questions come only on Claude Code's own screen (whether to trust a folder, a sandboxed
+  command's network access, a plan): open the session with `screen -r <name>` there.
+- **Meanwhile** everything sent to that session waits: what is said and typed, scheduled requests and workers' reports. They show as
+  "held until you answer" and then go in the order they came, also after Dispatch was restarted. "Stop" still stops the session at once,
+  which refuses the question, and "new session" replaces it. Other session commands ("clear context", "switch to sonnet") are refused, with
+  the reason: answer first.
+- **A worker** with a question has the label "needs you" in the lists. Its card shows in the conversation of the agent it reports to and on
+  its own page. Only prompts to that worker wait for it.
+- **From a phone** you can answer what the notes agent and its workers ask, while the phone may type to that agent (its endpoint isn't
+  muted and has the *agent* permission). So whoever can open the site on the phone can allow a command.
+
+It works through a Claude Code hook that Dispatch gives only to the sessions it starts (`--settings` on their command line), so nothing changes in
+`~/.claude/settings.json`, and a session that was started before has no card until it is started anew ("new session"). How it works is in
+[docs/architecture.md](docs/architecture.md#permissions-and-questions).
+
+## Companion site
+
+(Called the notes site, or notes viewer, before: its commands, log and files still have "notes" in their names.)
 
 A web app for the phone: browse and read the notes folder (`~/notes`, or [your own](#config)), follow the notes agent's current Claude Code
 session and its workers, start or stop the voice service, mute endpoints, see and cancel what is scheduled, and talk or type to
@@ -518,6 +656,18 @@ Dispatch.
 - **Files**: the notes folder, newest first. A markdown note is listed by its title (its front matter's `title:`, else
   its first `#` heading) with its file name under it, and its page has the title in the top bar and the file's path
   above the note; a note without a title shows its file name.
+- **From agents**, over the notes: the files your agents and their workers made, changed or named in a reply in the last 30 days, outside
+  the notes folder too, newest first, with the folder and who it was. You can only look: text and code (coloured), Markdown, HTML,
+  PDFs, pictures and audio. A file made by a shell command is there once a reply names it. Hidden files, secrets, `~/Library`, private folders,
+  dependencies and temporary files never are; see [the rules](docs/notes-viewer-security.md). To keep files from outside the notes folder on
+  this Mac, switch off **Files from agents on other devices** in Settings, Companion and phone.
+- **Files in a reply**, in the conversation and in a worker's transcript: a path (`~/site/app.py:12`, `docs/plan.md`, a link)
+  opens that file, at its line, and Back returns to where you were reading. Pictures show as small previews that open full screen, and audio
+  as a player: nothing plays by itself, and only one at a time. A path that can't be opened stays plain text.
+- **Web pages in a reply**: an HTML file whose link (or path) stands alone, on a line of its own or in a list of nothing but links, shows as a
+  small card: a zoomed-out thumbnail of the top of the page (1200 x 900), its title and its folder. A tap opens it. One named in a sentence, in a list with
+  other words, or a second time in the same reply stays a link. The thumbnail runs no scripts and loads nothing from other sites, so a page
+  that a script draws, one over 4 MB, and one in Documents, Desktop or Downloads (macOS would ask) has a card without one.
 - **Agent**, on the phone: the notes agent's current session only, the one Dispatch
   has it in now (`GET /api/agent`), with a pill in the top bar (`no session yet`, `working…` or `waiting`). There is no
   list of past sessions and no way to open one: the server has no route for it. When the agent moves to a new session,
@@ -537,7 +687,7 @@ Dispatch.
 - **Schedule**: the timers, alarms and scheduled requests, counting down, each with a cancel button (asks first).
 - **Voice**: the service (start, stop, restart) and each endpoint's mute and devices. Where there is room for two columns (an
   open phone), a short status stands on the left: what is wrong first, with its reason, then the service, the watchdog, the
-  notes site, Home Assistant and the speech models, and the service's memory (a warning over 20 GB) and CPU (as in Activity
+  companion site, Home Assistant and the speech models, and the service's memory (a warning over 20 GB) and CPU (as in Activity
   Monitor: 100% is one core) and how busy the Mac's GPU is. It is read every 5 s, only while it is on screen; the checks
   every 30 s.
 - **Notifications**: see [below](#notifications-on-the-phone).
@@ -546,18 +696,35 @@ Dispatch.
 
 Dispatch's routes for the text box: `GET /v1/web/{id}/prompt?expect=<dir>` (`{allowed, reason, directory, session}`)
 and `POST /v1/web/{id}/prompt` (`{text, expect?}`; 404 for no such web endpoint, 403 if muted, not allowed or the
-agent isn't in `expect`, 400 for empty or too long text).
+agent isn't in `expect`, 400 for empty or too long text, or a slash command that can't be run), and
+`GET /v1/web/{id}/slash?expect=<dir>` (the slash commands it offers).
+
+It runs with the app, on port 8890. The port is fixed, since a tunnel or proxy points at it.
 
 ```sh
-make notes-install   # start it at login (port 8890)
 make notes-url       # print the URL with its access token
 ```
 
 Open the URL once on the phone; a cookie keeps you signed in. To add it to the home screen, use the URL with
 `?token=`. The phone's mic button needs https (set `DISPATCH_NOTES_TLS_CERT` and `DISPATCH_NOTES_TLS_KEY` in
-`launchd/local.dispatch-notes.plist`, or put it behind a proxy).
+`launchd/local.dispatch-ui.plist`, then `make app`, or put it behind a proxy).
 
-Also: `make notes-status`, `notes-restart`, `notes-logs`, `notes-uninstall`.
+Also: `make notes-status`, `notes-restart`, `notes-logs`, and `notes-stop` and `notes-start` (stopped, Dispatch's window is empty too).
+
+<a id="switching-the-notes-site-off"></a>
+
+### Switching the companion site off
+
+On the Mac, **Companion site** in Settings, Companion and phone, has its switch, its state, its https address, the notes folder and a restart button. It is on
+unless you switch it off, and stays as you left it.
+
+- **Off**, only this Mac can open it: not the https address, the phone or the home network, even with the token. Dispatch's window
+  goes on as before, so it can be switched on again there.
+- That also stops the phone page and the Android app, the iPhone Shortcut, and opening a notification on the phone. Notifications still
+  come. A phone may still show the notes it had kept for use offline.
+- **From a phone** (Voice page, Companion site) it can be switched off, after a warning, and not on again.
+- The Status tab says `switched off`, which is no warning, and the watchdog leaves it alone. If something still answers at the https
+  address, that is a warning.
 
 ### Notifications on the phone
 
@@ -588,7 +755,7 @@ dispatch notify "The backup is done"
 dispatch notify "The report is ready" -t Backup -o reports/today.md   # a tap opens that note (or agent, voice, schedule, files)
 ```
 
-It exits with 1, and says why, when no device got it. All of this is in the notes viewer (`notes_viewer/push.py`), so
+It exits with 1, and says why, when no device got it. All of this is in the companion site (`notes_viewer/push.py`), so
 `make notes-restart` is enough after a change, and it needs the `cryptography` package (`requirements.txt`). The devices and the
 server's key are in `~/.config/dispatch/push/`: without its key (`vapid.pem`) every device has to turn notifications on again.
 
@@ -607,13 +774,13 @@ reach other notes or the controls. Don't forward port 8890 on the router. Detail
 
 ## Watchdog
 
-`make watchdog-install` starts `local.dispatch-watchdog`, a LaunchAgent that keeps the service, the menu bar app and the
-notes viewer running and answering. It is a separate process, so it still works while the service's HTTP side is hung,
-which launchd cannot see. `make watchdog-uninstall` stops it and `make watchdog-logs` follows its log.
+The watchdog keeps the voice service and the companion site answering. It is a child of the app, and a process of its own, so it still works
+while the service's HTTP side is hung, which the app cannot see: the app only starts again what has ended. `make watchdog-restart`
+restarts it (after a change to its code, say) and `make watchdog-logs` follows its log.
 
-- Every 15 s it asks the service (`/health`) and the notes viewer (`/healthz`) to answer within 5 s, and checks that
-  launchd has each loaded job running. The menu bar app serves no HTTP, so launchd's state is all there is for it.
-- A job is restarted (`launchctl kickstart -k`, what `make restart` does) after 4 failed checks in a row, about 80 s.
+- Every 15 s it asks the service (`/health`) and the companion site (`/healthz`) to answer within 5 s, and asks
+  the app whether each runs.
+- One that fails is restarted by the app, at the watchdog's request (what `make restart` does), after 4 failed checks in a row, about 80 s.
   A new process has a startup grace first: 120 s for the service (it loads its speech models), 30 s for the others.
 - The service is not restarted while it is speaking, has speech queued, or is in a voice session. That waits at most
   20 min. A service whose status doesn't answer counts as hung and is restarted.
@@ -622,9 +789,9 @@ which launchd cannot see. `make watchdog-uninstall` stops it and `make watchdog-
   `POST /v1/audio/restart` (at most every 10 min). A device that is not connected is logged and not restarted, since
   a restart cannot connect it.
 - Restarts back off: the next one waits 1, 2, 4 ... min, up to 30 min. The count starts again after 10 min healthy.
-- A quit from the menu bar and `make uninstall` unload the jobs. The watchdog never loads a job, and checks again just
-  before a restart, so a quit stays quit until the next login.
-- It only restarts Dispatch's own three jobs. Home Assistant, the house agent and the Docker services are not touched.
+- What was stopped by hand (the Voice page's Stop, `make notes-stop`) is left alone, and it checks again just before a restart.
+- It can't bring back the app, since it ends with it: launchd does that, after a crash.
+- It only restarts Dispatch's own two services. Home Assistant, the house agent and the Docker services are not touched.
 - The Status tab's Watchdog group and `make status` show its last check and any restart. To try the decisions without
   restarting anything: `.venv/bin/python -m dispatch.watchdog --dry-run --once`.
 - Its record is in `~/Library/Caches/com.ian.dispatch/watchdog-events.jsonl` (two days): each failed check, action (restart,
@@ -635,7 +802,7 @@ which launchd cannot see. `make watchdog-uninstall` stops it and `make watchdog-
 
 ## Config
 
-`~/.config/dispatch/config.json`. Change settings in the app's Voice input and Endpoints pages (on the Mac). The service rewrites the file, so edit it by hand
+`~/.config/dispatch/config.json`. Change settings in the app's Settings (on the Mac). The service rewrites the file, so edit it by hand
 only while the service is stopped.
 
 ```json
@@ -659,9 +826,9 @@ only while the service is stopped.
             "on_wake": "speak --stop", "terminal": null,
             "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,
             "speaker_wake_threshold": 0.60, "false_wake_rules": true, "haiku_check": "log"},
+  "speech": {"main": "canary", "backup": "parakeet", "keep_minutes": 15},
   "hud": {"enabled": true, "height": 50},
-  "hold_key": {"enabled": false, "keys": ["AltRight"], "endpoint": "", "action": ""},
-  "notes": {"folder": "~/notes", "site": "https://notes.example.com", "token_file": ""},
+  "notes": {"folder": "~/notes", "site": "https://notes.example.com", "site_on": true, "agent_files_everywhere": true, "token_file": ""},
   "home": {"url": "http://homeassistant.local:8123"}
 }
 ```
@@ -670,41 +837,50 @@ only while the service is stopped.
   `{"phrase", "action"}` (its own target).
 - `home_mode`: `agent` (the house agent) or `assist` (Home Assistant's Assist).
 - `terminal`: `com.apple.Terminal`, `com.googlecode.iterm2`, or null for the default.
-- `hold_key`: [hold to talk](#hold-to-talk-from-the-keyboard). `keys` are the browser's names for keys (`AltRight`, `ControlLeft`,
-  `Space`, `F13`). `endpoint`: an endpoint's id, or empty for the first. `action`: a wake phrase's action, or empty for the
-  endpoint's first agent wake phrase's.
+- An endpoint's `hold_key`: [hold to talk](#hold-to-talk-from-the-keyboard), `{"enabled": false, "keys": ["AltRight"], "action": ""}`.
+  `keys` are the browser's names for keys (`AltRight`, `ControlLeft`, `Space`, `F13`), `[]` until some are chosen. `action`: a wake
+  phrase's action, or empty for the endpoint's first agent wake phrase's. A `hold_key` outside the endpoints, from when there was
+  one for the whole Mac, goes to the endpoint it names (none: the first room).
+- An endpoint's `echo_cancel`: `true` turns on [echo cancellation](#endpoints). Missing means `false`, and it is always `false` on a phone.
 - `on_wake`: a command run on each wake phrase. The default is `~/.local/bin/speak --stop`, which stops speech, or nothing when `speak` isn't installed.
 - `home`: `url` is Home Assistant's address, only the address, with nothing after it. Its token is in
   `~/.config/ha/token.txt`. Once set, it also takes the place of the address in the `home-assistant` MCP server of
   `~/.claude.json` when the house agent uses it, if that is Home Assistant's own (`/api/mcp`). The environment variable
   `DISPATCH_HOME_URL` goes before it.
-- `notes`: `folder` is the notes folder, which the notes app shows (it reads this when it starts: `make notes-restart`) and
-  whose agent workers report to. Your wake phrases keep their own folders. `site` is the https address the phone opens the notes app at (a tunnel or proxy to port 8890), only the
-  address, with nothing after it. Set it on the Status tab. It is empty at first: then there is no
-  setup code for the Android app, no iPhone Shortcut and no check of the public site. `token_file` is where the notes
-  app's token is kept (`~` works): empty means `notes-viewer.token` in this folder. To move it, stop the service, change
-  the setting, move the file, then run `make app` and `make notes-restart`; without the old file the notes app makes a new
+- `notes`: `folder` is the notes folder, which the companion site shows (it restarts when you change it in Settings) and
+  whose agent workers report to. Your wake phrases keep their own folders. `site` is the https address the phone opens the companion site at (a tunnel or proxy to port 8890), only the
+  address, with nothing after it. Set it in Settings, Companion and phone. `site_on`: `false` [switches the site off](#switching-the-companion-site-off) for everything but this Mac.
+  `agent_files_everywhere`: `false` keeps files from agents outside the notes folder on this Mac. The address is empty at first: then there is no
+  setup code for the Android app, no iPhone Shortcut and no check of the public site. `token_file` is where the companion
+  site's token is kept (`~` works): empty means `notes-viewer.token` in this folder. To move it, stop the service, change
+  the setting, move the file, then run `make app`; without the old file the companion site makes a new
   token, and the phone has to be set up again. The environment variable `NOTES_VIEWER_TOKEN_FILE` goes before the setting,
   only for the process that has it.
 - `speaker_check`, `speaker_threshold`, `speaker_wake`, `speaker_wake_threshold`: see [Voices](#voices-speaker-recognition).
-- `false_wake_rules`: drop or mark prompts that look like false wakes, see [What was heard](#what-was-heard).
+- `speech`: the [speech recognition models](#speech-recognition-models), `canary`, `parakeet` or `cohere-nano` (`backup`: `""` for
+  none), and how long a prompt's audio is kept for a second opinion (`keep_minutes`: 0, 5, 15, 30 or 60).
+- `false_wake_rules`: mark prompts that look like false wakes, see [What was heard](#what-was-heard).
 - `haiku_check`: `log`, `drop` or `off`: Claude Haiku's check of the prompts those rules flag, see the same section.
 
 ## Troubleshooting
 
-Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (menu bar and HUD),
+Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (menu bar, HUD and the children),
 `dispatch-watchdog.log` (the watchdog: every failed check and every restart), and `*.stderr.log` (crashes).
 
 - **"... not connected"**: a chosen mic or speaker is missing. Connect it, or choose another one.
-- **The mic hears nothing**: allow "Dispatch" under Privacy & Security > Microphone, then `make restart`.
+- **The mic hears nothing**: allow "Dispatch" under Privacy & Security > Microphone, then `make restart-app`.
 - **Typed dictation does nothing**: allow Accessibility, and Automation for System Events. The start-up log line says
   `microphone=... accessibility=...`.
-- **Hold to talk does nothing**: the Voice input page says what is in the way (a permission, a password field, a combination that
+- **Is echo cancellation working?** The Status page says `echo cancellation: on`, or what is wrong (the microphone is then used as
+  it is). After each reply `dispatch.log` has a line with the microphone's level before and after, in dB.
+- **Hold to talk does nothing**: the endpoint's editor (Settings, Endpoints, Edit) says what is in the way (a permission, a password field, a combination that
   is taken). `dispatch-ui.log` has a `hold to talk` line when the keys can or can't be watched, `dispatch.log` one for a press
   that was refused.
-- **The app is not running**: check `make status` and the `*.stderr.log` files. `make app` starts it again. If the
-  watchdog is installed it restarts a job that is loaded but not answering (see [Watchdog](#watchdog)).
-- **The Mac is short of memory**: the service uses about 10 to 13 GB. `dispatch.log` has a `memory:` line every 10
+- **The app is not running**: check `make status` and the `*.stderr.log` files. open Dispatch to start it
+  again. `dispatch-ui.log` says when each child started, ended and why. One that runs but doesn't answer is restarted by the
+  [watchdog](#watchdog).
+- **The Mac is short of memory**: the service uses about 10 to 13 GB with Canary-Qwen and Parakeet loaded, and less with a
+  smaller main model or an idle backup. `dispatch.log` has a `memory:` line every 10
   minutes, a warning over 20 GB; `make restart` frees it. Activity Monitor and `footprint` count its GPU memory, `ps`
   doesn't.
 - **Bluetooth headset mic keeps dropping**: use System default or the Mac's speakers for output.
@@ -712,10 +888,10 @@ Logs are in `~/Library/Logs/`: `dispatch.log` (the service), `dispatch-ui.log` (
 
 ## More
 
-- [docs/architecture.md](docs/architecture.md): processes, build, audio engine, the Parakeet check, the house agent's
+- [docs/architecture.md](docs/architecture.md): processes, build, audio engine, the speech models, the house agent's
   lockdown, code layout
 - [docs/api.md](docs/api.md): the HTTP API on 127.0.0.1:8881
-- [docs/notes-viewer-security.md](docs/notes-viewer-security.md)
+- [docs/notes-viewer-security.md](docs/notes-viewer-security.md): the companion site's security
 - [docs/development.md](docs/development.md): tests, test instances, screenshots
 
 ## Screenshots
@@ -724,20 +900,24 @@ Made with mock data.
 
 On the Mac (Dispatch.app's window):
 
-| Transcripts | Voice input |
-| --- | --- |
-| ![Transcripts](docs/screenshots/mac-transcripts.png) | ![Voice input](docs/screenshots/mac-voice-input.png) |
+| Slash commands |
+| --- |
+| ![Slash commands](docs/screenshots/mac-commands.png) |
 
-| Endpoints | Status (dark) |
+| Transcripts | Settings |
 | --- | --- |
-| ![Endpoints](docs/screenshots/mac-audio.png) | ![Status, dark](docs/screenshots/mac-status-dark.png) |
+| ![Transcripts](docs/screenshots/mac-transcripts.png) | ![Settings](docs/screenshots/mac-settings.png) |
 
-Phone app:
+| Settings, Endpoints | Status (dark) |
+| --- | --- |
+| ![Settings, Endpoints](docs/screenshots/mac-settings-endpoints.png) | ![Status, dark](docs/screenshots/mac-status-dark.png) |
+
+On a phone (the companion site):
 
 | Files | Note | Voice |
 | --- | --- | --- |
 | <img src="docs/screenshots/phone-files.png" width="260" alt="Files"> | <img src="docs/screenshots/phone-note.png" width="260" alt="A markdown note"> | <img src="docs/screenshots/phone-voice.png" width="260" alt="Voice controls"> |
 
-| Agent | Agent (dark) |
-| --- | --- |
-| <img src="docs/screenshots/phone-agent.png" width="260" alt="The agent's conversation"> | <img src="docs/screenshots/phone-agent-dark.png" width="260" alt="The agent's conversation, dark"> |
+| Agent | Agent (dark) | Slash commands |
+| --- | --- | --- |
+| <img src="docs/screenshots/phone-agent.png" width="260" alt="The agent's conversation"> | <img src="docs/screenshots/phone-agent-dark.png" width="260" alt="The agent's conversation, dark"> | <img src="docs/screenshots/phone-commands.png" width="260" alt="Slash commands"> |

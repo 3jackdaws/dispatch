@@ -16,12 +16,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from dispatch import check, endpoints, heard, judge, quick, transcripts, web  # noqa: E402
+from dispatch import endpoints, heard, judge, quick, transcripts, web  # noqa: E402
 from dispatch.config import DEFAULTS  # noqa: E402
 from dispatch.service import Service  # noqa: E402
 from dispatch.voice import pipeline  # noqa: E402
 from dispatch.voice.dictation import Commands, Dictation, wake_phrase  # noqa: E402
-from test_false_wake import Checker  # noqa: E402
 from test_wake_window import FakeTarget, Speech, TaggedTarget, hear, make_vi  # noqa: E402
 
 SPANS = Commands([wake_phrase("Computer")]).wake_spans
@@ -132,8 +131,7 @@ class Prompts(unittest.TestCase):
         vi.target.enter = lambda: self.entered.append(vi.target.text)
         vi.dictation = Dictation(vi.target)
 
-    def say(self, text, *parakeet):
-        self.vi.checker = Checker(*(parakeet or (text,)))
+    def say(self, text):
         hear(self.vi, Speech.blocks(text) + Speech.silence())
 
     def note(self):
@@ -149,18 +147,18 @@ class Prompts(unittest.TestCase):
             self.assertTrue(c.closed and c.gone.is_set())
 
     def test_a_flagged_prompt_is_sent_as_ever_and_both_verdicts_are_noted(self):
-        self.say(MID, MID + " today")
+        self.say(MID)
         self.say("submit")
         hid, found = self.note()
-        self.assertRegex(self.entered[0], r"^\[from Kitchen\] needs a new fan \[heard [0-9a-f]{6}: \d+% agree, check: wake word mid-sentence\]$")
+        self.assertRegex(self.entered[0], r"^\[from Kitchen\] needs a new fan \[heard [0-9a-f]{6}: unchecked, check: wake word mid-sentence\]$")
         self.assertEqual(self.chimes, ["wake", "submit"])
         self.assertEqual((self.kept[-1]["outcome"], self.kept[-1]["heard"]), ("sent", hid))
         self.assertEqual((found["place"], found["sentence"]["verdict"], found["full"]["verdict"], found["would_drop"]),
                          ("mid", "false", "false", True))
         first, whole = self.claudes[0].asked
         self.assertEqual(first, f"State: finished sentence or pause\n<transcript>{MID}</transcript>")
-        self.assertIn(f"State: finished\n<transcript>{MID} submit</transcript>", whole)
-        self.assertIn(f"A second speech model heard: <transcript>{MID} today", whole)
+        self.assertEqual(whole, f"State: finished\n<transcript>{MID} submit</transcript>")  # the main model's text alone
+        self.assertEqual(found["heard_by"], "main")  # and the record says so
         self.none_left()
 
     def test_said_in_one_breath_both_are_asked_at_the_end(self):
@@ -278,11 +276,6 @@ class Prompts(unittest.TestCase):
         self.assertEqual(len(self.entered), 1)
         self.assertFalse(self.note()[1]["would_drop"])  # the prompt was already sent
 
-    def test_one_the_rules_drop_has_its_verdicts_too(self):
-        self.say(MID + " submit", "mm")
-        self.assertEqual(self.kept[-1]["outcome"], "rejected")
-        self.assertEqual(self.note()[0], self.kept[-1]["heard"])
-
     def test_typing_into_an_app_gets_an_id_on_its_record_only(self):
         self.make("REAL", "REAL", target=FakeTarget())
         self.say(MID + " submit")
@@ -291,16 +284,9 @@ class Prompts(unittest.TestCase):
 
     def test_the_verdict_comes_after_the_record(self):
         order = []
-
-        class Slow:
-            def submit(self, clip, text, done):
-                threading.Timer(0.1, done, [{"text": text}]).start()
-                return True
         self.vi.keep = lambda r: order.append(r["outcome"])
         self.vi.note_check = lambda hid, found: (order.append("haiku"), self.notes.put(1))
-        self.vi.checker = Slow()
-        with mock.patch.object(pipeline, "CHECK_WAIT_SEC", 0):
-            hear(self.vi, Speech.blocks(MID + " submit") + Speech.silence())
+        self.say(MID + " submit")
         self.note()
         self.assertEqual(order, ["sent", "haiku"])
 
@@ -320,16 +306,10 @@ class Prompts(unittest.TestCase):
             self.assertIsNone(self.judge.start(MID, SPANS).wait(5))
             self.none_left()
 
-    def test_place_waits_for_parakeets_text(self):
-        pending = check.Pending(MID)
-        threading.Timer(0.05, pending.set, [{"text": "Computer needs a new fan"}]).start()
-        self.assertEqual(judge.place([(MID, pending)], SPANS, 1.0), "start")
-        self.assertEqual(judge.place([(MID, check.Pending(MID))], SPANS), "mid")
-
 
 class Kept(unittest.TestCase):
     FOUND = {"place": "mid", "sentence": {"verdict": "false", "s": 0.41}, "full": {"verdict": "false", "s": 0.38},
-             "after": 0.4, "would_drop": True}
+             "after": 0.4, "heard_by": "main", "would_drop": True}
 
     def test_it_goes_on_the_record_beside_what_the_agent_did(self):
         with tempfile.TemporaryDirectory() as d:
@@ -344,9 +324,11 @@ class Kept(unittest.TestCase):
         self.assertEqual((found["haiku"], found["ignored"]["reason"]), (self.FOUND, "a video"))
         self.assertIn("Haiku:    first sentence false (0.41 s), whole prompt false (0.38 s) -> would have dropped it", heard.describe(found))
         self.assertNotIn("would have", heard.describe({**found, "dropped": "Haiku says so"}))
+        before = {k: v for k, v in self.FOUND.items() if k != "heard_by"}  # from when it read the second model's text too
+        self.assertIn("(0.38 s) (with a second model's text)", heard.describe({**found, "haiku": before}))
 
     def test_late_answers_and_errors_in_words(self):
-        said = heard.haiku({"sentence": {"verdict": "false", "s": 1.4, "late": True}, "full": {"verdict": None, "s": 5.0, "error": "no answer in 5 s"}})
+        said = heard.haiku({"heard_by": "main", "sentence": {"verdict": "false", "s": 1.4, "late": True}, "full": {"verdict": None, "s": 5.0, "error": "no answer in 5 s"}})
         self.assertEqual(said, "first sentence false (1.4 s, too late), whole prompt no answer in 5 s (5.0 s)")
 
     def test_the_service_notes_it_and_the_tab_reloads(self):

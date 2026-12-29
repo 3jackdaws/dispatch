@@ -1,5 +1,5 @@
-"""The desktop's controls in the notes viewer (static/desk.js): Dispatch's Voice input, Audio, Transcripts, Activity and
-Status tabs, which were its own page (ui.html) on 127.0.0.1:8881. The page calls /api/desk/<the service's path>, and
+"""The desktop's controls in the companion site (static/desk.js): Dispatch's Transcripts, Activity, Status and
+Settings tabs, which were its own page (ui.html) on 127.0.0.1:8881. The page calls /api/desk/<the service's path>, and
 this relays the call to the service, for the paths below only (a path, its method and its form): anything else is
 refused before the service sees it.
 
@@ -24,10 +24,10 @@ ROUTES = {
         "/v1/phone-setup", "/v1/agents", "/v1/subagents", "/v1/subagents/{rid}/messages", "/v1/workers",
     ],
     "POST": [
-        "/v1/audio/restart", "/v1/service/restart", "/v1/config", "/v1/endpoints", "/v1/endpoints/{eid}",
+        "/v1/audio/restart", "/v1/service/restart", "/v1/notes/restart", "/v1/config", "/v1/endpoints", "/v1/endpoints/{eid}",
         "/v1/voice/settings", "/v1/voices/enroll", "/v1/voices/test", "/v1/voices/enroll/cancel", "/v1/voice/command",
         "/v1/transcripts/heard/{hid}/ignore", "/v1/schedule", "/v1/audio/chime", "/v1/choose-folder",
-        "/v1/open-settings", "/v1/hold-key", "/v1/hold-key/record", "/v1/audio/play", "/v1/audio/stop", "/v1/audio/speech", "/v1/workers/{wid}/dismiss",
+        "/v1/open-settings", "/v1/hold-key", "/v1/hold-key/record", "/v1/speech-models", "/v1/audio/play", "/v1/audio/stop", "/v1/audio/speech", "/v1/workers/{wid}/dismiss",
     ],
     "DELETE": [
         "/v1/endpoints/{eid}", "/v1/schedule/{ref}", "/v1/voices/{name}", "/v1/voices/{name}/enrollments/{eid}",
@@ -65,7 +65,7 @@ def call(method, path, query="", body=None):
 
 
 def query_without_token(query):
-    """The page's query string for the service: as it came, less the notes viewer's own token."""
+    """The page's query string for the service: as it came, less the companion site's own token."""
     pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
     return urllib.parse.urlencode([(k, v) for k, v in pairs if k != "token"])
 

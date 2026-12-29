@@ -179,7 +179,7 @@ class FollowingATranscript(unittest.TestCase):
 
 
 class BashOutput(unittest.TestCase):
-    """A Bash call carries its command and, once its result is read, its output: the notes viewer's worker view opens
+    """A Bash call carries its command and, once its result is read, its output: the companion site's worker view opens
     the call to show them."""
 
     def test_a_call_gets_its_output_from_the_result_line(self):
@@ -206,6 +206,15 @@ class BashOutput(unittest.TestCase):
         self.assertEqual(len(call["output"]), agent.OUTPUT_MAX)
         self.assertTrue(call["output"].startswith("line\nline\n"))
         self.assertTrue(call["output"].endswith("…"))
+
+    def test_pasted_prompts_lose_their_tags_and_a_report_is_a_message_of_its_own(self):
+        tail = " (Task: Count. Full result: dispatch work show w1)"
+        text = f'\n\n<pasted_content id="ab12">\n[worker w1 "Count" done] 3{tail}\n</pasted_content id="ab12">\n\nand the date'
+        self.assertEqual([(m["role"], m["text"]) for m in agent.messages(user(text))],
+                         [("user", f'[worker w1 "Count" done] 3{tail}'), ("user", "and the date")])
+        html = '<pasted_content id="ab12">\n<p>hi</p>\n</pasted_content id="ab12">'
+        self.assertEqual([m["text"] for m in agent.messages(user(html))], ["<p>hi</p>"])
+        self.assertEqual(agent.messages(user("<system-reminder>x</system-reminder>")), [])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """The watchdog (dispatch/watchdog.py): the decisions (thresholds, startup grace, backoff, deferral while speaking, audio
-restarts, never bringing back a job that was quit) and the Status tab's line for it. Fakes stand in for launchctl, the
+restarts, never bringing back a job that was stopped) and the Status tab's line for it. Fakes stand in for the app, the
 services' HTTP answers and the clock, so nothing is restarted, nothing is fetched and no audio device opens.
 """
 import json
@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from dispatch import status
+from dispatch import status, supervisor
 from dispatch import watchdog as wd
 from dispatch.status import OK, WARN
 
@@ -51,7 +51,7 @@ class Log:
 
 
 class Fake:
-    """launchctl, HTTP and the clock. Each job's launchd state is set in `jobs` (a missing label is not loaded); each URL's
+    """The app, HTTP and the clock. Each job's state is set in `jobs` (a missing label is stopped); each URL's
     answer in `answers`; restarts and audio restarts are recorded, not done."""
 
     def __init__(self):
@@ -63,15 +63,15 @@ class Fake:
         self.health_calls = 0
         self.quit_on_health_call = None  # the service is quit during this check (after its probe)
         self.quit = set()
-        self.kick_result = (0, None)
+        self.kick_result = None
 
     def running(self, label, pid=100, state="running"):
-        self.jobs[label] = wd.Launchd(True, pid, state)
+        self.jobs[label] = wd.Process(True, pid, state)
 
-    def launchd(self, label):
+    def process(self, label):
         if label in self.quit:
-            return wd.Launchd(False, None, "not loaded")
-        return self.jobs.get(label, wd.Launchd(False, None, "not loaded"))
+            return wd.Process(False, None, "stopped")
+        return self.jobs.get(label, wd.Process(False, None, "stopped"))
 
     def get(self, url, method="GET", data=None, **_):
         if url == HEALTH:
@@ -88,7 +88,7 @@ class Fake:
         return self.kick_result
 
     def watchdog(self, tmp, act=True, jobs=wd.JOBS, events=False):
-        return wd.Watchdog(act=act, jobs=jobs, launchd=self.launchd, get=self.get, kick=self.kick,
+        return wd.Watchdog(act=act, jobs=jobs, process=self.process, get=self.get, kick=self.kick,
                            now=lambda: self.now, log=Log(), state_path=os.path.join(tmp, "watchdog.json"),
                            events_path=os.path.join(tmp, "events.jsonl") if events else None)
 
@@ -122,30 +122,37 @@ class TmpMixin:
         self.f.now += 300
 
 
-class Launchctl(unittest.TestCase):
-    def run_print(self, stdout, returncode=0):
-        class R:
-            pass
-        r = R()
-        r.stdout, r.returncode = stdout, returncode
-        return wd.launchd_state("local.dispatch", run=lambda *a, **k: r)
+class App(unittest.TestCase):
+    """What the app answers on its socket (supervisor.Supervisor.status), as the watchdog reads it."""
+
+    def state(self, label=SERVICE.label, quitting=False, **child):
+        children = [{"name": SERVICE.label, "wanted": True, "pid": 4593, "state": "running", **child}]
+        return wd.process_state(label, ask=lambda *a, **k: {"ok": True, "pid": 9, "quitting": quitting, "children": children})
 
     def test_a_running_job_has_its_pid_and_state(self):
-        L = self.run_print("gui/501/local.dispatch = {\n\tstate = running\n\tpid = 4593\n\tlast exit code = 0\n}")
-        self.assertEqual((L.loaded, L.pid, L.state), (True, 4593, "running"))
+        self.assertEqual(self.state(), wd.Process(True, 4593, "running"))
 
-    def test_a_loaded_job_without_a_pid_is_not_running(self):
-        L = self.run_print("gui/501/x = {\n\tstate = waiting\n}")
-        self.assertEqual((L.loaded, L.pid), (True, None))
+    def test_one_that_waits_to_be_started_again_is_not_running(self):
+        self.assertEqual(self.state(pid=None, state="waiting"), wd.Process(True, None, "waiting"))
 
-    def test_a_job_that_is_not_loaded(self):
-        L = self.run_print("", returncode=113)
-        self.assertEqual((L.loaded, L.pid), (False, None))
+    def test_one_that_was_stopped_is_left_alone(self):
+        self.assertFalse(self.state(wanted=False, pid=None, state="stopped").loaded)
+        self.assertFalse(self.state("local.unknown").loaded)
 
-    def test_launchctl_that_does_not_answer_is_none_not_a_judgement(self):
-        def hang(*a, **k):
-            raise wd.subprocess.TimeoutExpired("launchctl", 5)
-        self.assertIsNone(wd.launchd_state("local.dispatch", run=hang))
+    def test_the_app_itself_runs_when_it_answers(self):
+        self.assertEqual(self.state(UI.label), wd.Process(True, 9, "running"))
+
+    def test_an_app_that_does_not_answer_or_is_quitting_is_not_judged(self):
+        def gone(*a, **k):
+            raise ConnectionRefusedError
+        self.assertIsNone(wd.process_state(SERVICE.label, ask=gone))
+        self.assertIsNone(self.state(quitting=True))
+
+    def test_a_restart_is_asked_of_the_app(self):
+        asked = []
+        self.assertIsNone(wd.restart(NOTES.label, ask=lambda *a: asked.append(a) or {"ok": True}))
+        self.assertEqual(asked, [("restart", NOTES.label)])
+        self.assertEqual(wd.restart(NOTES.label, ask=lambda *a: {"ok": False, "error": "no"}), "no")
 
 
 class Probes(unittest.TestCase):
@@ -205,7 +212,7 @@ class Thresholds(TmpMixin, unittest.TestCase):
         self.assertEqual(self.f.kicks, [])
 
     def test_a_job_that_is_not_running_is_restarted_after_the_same_count(self):
-        self.f.jobs[NOTES.label] = wd.Launchd(True, None, "waiting")
+        self.f.jobs[NOTES.label] = wd.Process(True, None, "waiting")
         self.run_ticks(self.w, wd.FAILS_BEFORE_RESTART - 1)
         self.assertEqual(self.f.kicks, [])
         self.run_ticks(self.w, 1)
@@ -366,7 +373,7 @@ class Audio(TmpMixin, unittest.TestCase):
 
 
 class Quit(TmpMixin, unittest.TestCase):
-    def test_jobs_that_are_not_loaded_are_never_started(self):
+    def test_jobs_that_were_stopped_are_never_started(self):
         w = self.make_watchdog()
         for label in (SERVICE.label, NOTES.label, UI.label):
             self.f.quit.add(label)
@@ -375,7 +382,7 @@ class Quit(TmpMixin, unittest.TestCase):
         self.run_ticks(w, 200)  # about 50 min
         self.assertEqual(self.f.kicks, [])
         self.assertEqual(self.f.audio_posts, [])
-        loaded_lines = [t for t in w.log.texts("info") if "is not loaded" in t]
+        loaded_lines = [t for t in w.log.texts("info") if "was stopped by hand" in t]
         self.assertEqual(len(loaded_lines), 3, "one line per job, not one per check")
 
     def test_a_job_quit_during_the_check_is_not_brought_back(self):
@@ -383,14 +390,14 @@ class Quit(TmpMixin, unittest.TestCase):
         self.warm(w)
         self.f.answers[HEALTH] = HUNG
         # The service is quit in the middle of the fourth failed check (after its probe): the restart is decided,
-        # then launchd says it is not loaded, and the watchdog must not kickstart it.
+        # then the app says it is stopped, and the watchdog must not have it restarted.
         self.f.health_calls = 0
         self.f.quit_on_health_call = wd.FAILS_BEFORE_RESTART
         self.run_ticks(w, wd.FAILS_BEFORE_RESTART)
         self.assertEqual(self.f.kicks, [])
-        self.assertTrue(any("unloaded since the check" in t for t in w.log.texts("info")))
+        self.assertTrue(any("stopped since the check" in t for t in w.log.texts("info")))
 
-    def test_a_job_that_is_loaded_again_is_watched_again(self):
+    def test_a_job_that_is_started_again_is_watched_again(self):
         w = self.make_watchdog()
         self.f.quit.add(NOTES.label)
         self.run_ticks(w, 2)
@@ -423,13 +430,13 @@ class Actions(TmpMixin, unittest.TestCase):
         self.assertEqual(state["last_action"]["label"], SERVICE.label)
         self.assertEqual(state["jobs"][SERVICE.label]["summary"], "failing")
 
-    def test_a_failed_kickstart_is_logged(self):
+    def test_a_restart_the_app_refuses_is_logged(self):
         w = self.make_watchdog()
         self.warm(w)
         self.f.answers[HEALTH] = HUNG
-        self.f.kick_result = (5, "Input/output error")
+        self.f.kick_result = "Dispatch is quitting"
         self.run_ticks(w, wd.FAILS_BEFORE_RESTART)
-        self.assertTrue(any("restart of local.dispatch failed (launchctl exit 5)" in t for t in w.log.texts("warning")))
+        self.assertTrue(any("restart of local.dispatch failed" in t for t in w.log.texts("warning")))
 
     def test_summary_for_make_status(self):
         w = self.make_watchdog()
@@ -438,7 +445,7 @@ class Actions(TmpMixin, unittest.TestCase):
         text = wd.summary(os.path.join(self.tmp, "watchdog.json"), now=self.f.now)
         self.assertIn("watchdog: checked 0 s ago", text)
         self.assertIn("local.dispatch ok", text)
-        self.assertEqual(wd.summary(os.path.join(self.tmp, "missing.json")), "watchdog: not reporting (make watchdog-install)")
+        self.assertEqual(wd.summary(os.path.join(self.tmp, "missing.json")), "watchdog: not reporting (make watchdog-restart)")
 
 
 class StatusLine(unittest.TestCase):
@@ -452,7 +459,7 @@ class StatusLine(unittest.TestCase):
     def test_no_file_is_a_warning_with_the_fix(self):
         it = status.watchdog_check(path="/nonexistent/watchdog.json", now=1000.0)
         self.assertEqual((it["group"], it["status"]), ("Watchdog", WARN))
-        self.assertIn("make watchdog-install", it["detail"])
+        self.assertIn("make watchdog-restart", it["detail"])
 
     def test_a_fresh_check_with_every_job_fine_is_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -528,11 +535,11 @@ class Events(TmpMixin, unittest.TestCase):
         w = self.make_watchdog(events=True)
         self.warm(w)
         self.f.answers[HEALTH] = HUNG
-        self.f.kick_result = (5, "Input/output error")
+        self.f.kick_result = "Dispatch is quitting"
         self.run_ticks(w, wd.FAILS_BEFORE_RESTART)
         errors = self.of("error")
         self.assertEqual(len(errors), 1)
-        self.assertIn("restart of local.dispatch failed (launchctl exit 5): Input/output error", errors[0]["text"])
+        self.assertIn("restart of local.dispatch failed: Dispatch is quitting", errors[0]["text"])
 
     def test_an_audio_restart_is_an_action_with_its_own_what(self):
         w = self.make_watchdog(events=True)
@@ -613,9 +620,8 @@ class ActivityRoute(TmpMixin, unittest.TestCase):
 
 
 class Config(unittest.TestCase):
-    def test_the_watchdog_is_a_launch_agent_of_the_project(self):
-        self.assertIn("local.dispatch-watchdog", status.LAUNCH_LABELS)
-        self.assertNotIn("local.dispatch-watchdog", [s.label for s in wd.JOBS], "the watchdog does not watch itself")
+    def test_the_watchdog_does_not_watch_itself(self):
+        self.assertEqual([s.label for s in wd.JOBS], [supervisor.SERVICE, supervisor.NOTES, supervisor.APP])
 
 
 if __name__ == "__main__":

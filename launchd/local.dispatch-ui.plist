@@ -4,8 +4,9 @@
 <dict>
 	<key>Label</key>
 	<string>local.dispatch-ui</string>
-	<!-- The UI of the app: menu bar item, HUD and web UI window. The same executable as local.dispatch, without its service argument.
-	     Built and installed by `make app`. -->
+	<!-- Dispatch.app, the only LaunchAgent: the menu bar item, the HUD and the window, which start the voice service, the companion
+	     site and the watchdog as their children (dispatch/supervisor.py). Those get this environment too: DISPATCH_NOTES_TLS_CERT
+	     and DISPATCH_NOTES_TLS_KEY go here. Installed by `make app`. -->
 	<key>ProgramArguments</key>
 	<array>
 		<string>@HOME@/Applications/Dispatch.app/Contents/MacOS/Dispatch</string>
@@ -29,7 +30,7 @@
 	<string>Aqua</string>
 	<key>RunAtLoad</key>
 	<true/>
-	<!-- A crash starts it again. Quit unloads both jobs, so it stays quit until login. A second copy exits 0 and isn't restarted. -->
+	<!-- A crash or a force quit starts it again. A quit ends with status 0, so it stays quit until login, or until it is opened. -->
 	<key>KeepAlive</key>
 	<dict>
 		<key>SuccessfulExit</key>
@@ -37,6 +38,9 @@
 	</dict>
 	<key>ThrottleInterval</key>
 	<integer>5</integer>
+	<!-- For stopping its children (5 s at most, supervisor.GRACE_SEC) before launchd kills it. -->
+	<key>ExitTimeOut</key>
+	<integer>20</integer>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<!-- The UI's own log is ~/Library/Logs/dispatch-ui.log. This file catches crash output. -->

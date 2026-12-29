@@ -1,4 +1,4 @@
-"""HTTP server for the notes viewer. Read-only, except the voice controls: GET and HEAD everywhere, POST on
+"""HTTP server for the companion site. Read-only, except the voice controls: GET and HEAD everywhere, POST on
 /api/voice/... and /api/desk/..., and DELETE on /api/desk/... only. Every route is behind the shared-secret token, except /n/, which a pass in the path opens.
 
 Routes:
@@ -14,21 +14,34 @@ Routes:
   /api/backlinks?path=   the markdown notes that link to that file, each with the line its link is on
   /api/pass?path=        an HTML note's URL under /n/ and when its pass expires (passes.py)
   /n/<pass>/<path>       a file in the folder of an HTML note, for that note's relative links. GET and HEAD only
+  /api/agent-files       the files the agents work on, newest first, outside the notes folder too (agent_files.py says how one gets
+                         on this list, and nothing off it is served). The notes agent's and its workers'; ?dir= another
+                         agent's, from the Mac itself only, as for the three below
+  /api/agent-files/links the paths in the replies of the agent's current session (or ?worker=<id>'s) that are on the list
+  /api/agent-files/info?path=   one of them (path: from the home folder), or why it can't be opened
+  /api/agent-files/raw?path=    its bytes, looked at again each time (&download=1 to force a download)
+  /api/agent-files/thumb?path=  an HTML one's for its thumbnail in a reply: no script, nothing from another site (thumbs.py).
+                         ?note=  an HTML note's: goes on to its /n/ address, with ?thumb=1
   /api/agents            the agents the Agent page can show, and whether the request is from the Mac itself (local):
                          only the notes agent, except from the Mac (_local), where every agent Dispatch knows
   /api/agent[?dir=]      an agent's current session only (the one Dispatch has it in): its prompts, replies and
                          sub-agents, and whether it's working (ETag, so polling is cheap). No other session is served.
                          The notes agent's; ?dir= another agent's, from the Mac itself only (403 otherwise)
-  /api/voice/status      Dispatch: its LaunchAgent, whether it answers, its endpoints and devices (voice_control.py)
+  /api/voice/status      Dispatch: its process, whether it answers, its endpoints and devices (voice_control.py)
   /api/voice/summary     the Voice tab's simplified status: rows of fixed words, and the service's memory and CPU (summary.py)
   /api/voice/levels      each endpoint's microphone level as Dispatch last heard it (opens no microphone)
   /api/voice/events      server-sent events: only Dispatch's transcription (what is being dictated), read-only
-  POST /api/voice/service/<start|stop|restart>   the LaunchAgent local.dispatch
+  POST /api/voice/service/<start|stop|restart>   the voice service, by the app (supervisor.py)
+  POST /api/voice/site                           {"on": false}: switch the companion site off (places.site_on)
   POST /api/voice/endpoints/<id>                 an endpoint's enabled (the mute), input and output, and nothing else
   /api/voice/schedule    Dispatch's active timers, alarms and scheduled requests (voice_control.py)
   POST /api/voice/schedule/cancel                {id}: cancel that one entry (no adding from here)
   /api/voice/prompt      whether the Agent tab's text box can send, and the notes agent's session it goes to
+  /api/voice/slash       the slash commands the text box offers (?dir= for another agent's, from the Mac itself only)
   POST /api/voice/prompt                         {text}: typed to the notes agent as if said on the phone endpoint
+  POST /api/voice/asks/<id>                      {allow} or {answers}: the user's answer to a question of the notes agent or a worker
+                         of its (dispatch/asks.py; /api/agent and /api/voice/workers/<id> have the open ones as asks); ?dir= for
+                         another agent's, from the Mac itself only; from a phone, only while it may type to the notes agent
   /api/voice/workers     the dispatch work workers reporting to the notes agent, newest first (voice_control.py)
   /api/voice/workers/<id>                        one of them with its transcript, and whether it takes a follow-up
   POST /api/voice/workers/<id>/tell              {text}: a follow-up to that worker
@@ -54,6 +67,10 @@ Routes:
   /download/dispatch-assistant.apk   the Android assistant app (android/), built by `make android`, to sideload
   /download/dispatch.shortcut        the iPhone Shortcut (iphone/), built by `make shortcut`; it holds the token
   /healthz               liveness, no content
+
+With the companion site switched off (places.site_on), only the Mac itself is answered (Handler._local, as for the desktop's
+controls): every request from elsewhere gets a 403 before anything else is looked at, also one that a tunnel or a proxy on this
+Mac passes on, and the server listens on 127.0.0.1 only (__main__.py).
 
 A POST (and a DELETE) needs the token and the header X-Notes-Viewer: 1. A cross-site form can't send that header, and a cross-site
 fetch that sends it needs a CORS preflight, which this server never answers, so only this app's pages can make a change.
@@ -81,9 +98,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import agent_view, auth, desk, files, passes, push, screen_log, shortcut, summary, voice_control
+from .. import places
+from ..voice import claude_info
+from . import agent_files, agent_view, auth, desk, files, passes, push, screen_log, shortcut, summary, thumbs, voice_control
 
 STATIC = Path(__file__).resolve().parent / "static"
+SHARED = {n: STATIC.parents[1] / "static" / n for n in ("asks.js", "asks.css")}  # the HUD's too, so they are kept with it
 LOG_PATH = os.path.expanduser("~/Library/Logs/dispatch-notes.log")
 CONTROL_HEADER = "X-Notes-Viewer"  # a control POST must send this, with the value 1
 DEVICE_HEADER = "X-Push-Device"  # a page's id as a device with notifications, on what it asks for while it is on screen
@@ -114,6 +134,12 @@ CSP_HTML = f"sandbox {NOTE_SANDBOX}; frame-ancestors 'self'; base-uri 'none'"
 CSP_OTHER = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'self'; object-src 'self'"
 FONT_EXT = {".woff", ".woff2", ".ttf", ".otf"}  # fonts load in CORS mode, so a sandboxed note needs this to use them
 
+# a file from outside the notes folder: nothing in it runs (an SVG's script), but HTML, which is in a note's sandbox. A PDF
+# has no sandbox, as the browser's own viewer doesn't open in one
+CSP_AGENT_FILE = f"sandbox; {CSP_OTHER}"
+CHUNK = 256 * 1024  # bytes read of a file at a time
+RANGE = re.compile(r"bytes=(\d*)-(\d*)$")  # one range, as a player asks for; anything else gets the whole file
+
 # a notice shown in place of a note's file when its link is refused or has expired (it is shown in the frame)
 NOTICE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dispatch</title><body style="font-family:-apple-system,sans-serif;padding:24px;line-height:1.4"><p>{}</p></body>"""
@@ -125,6 +151,7 @@ LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 FORWARDING = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip", "Cf-Connecting-Ip", "Cf-Ray",
               "True-Client-Ip", "Via")
 LOCAL_ONLY = "only from the Mac itself"
+SITE_OFF = "The companion site is switched off. It can only be switched on again on the Mac."
 
 BASE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -168,6 +195,19 @@ def make_handler(token: str):
             if "/api/voice/web/" in line and "/audio" in line:  # a phone's audio: several a second, so not logged
                 return
             access.info("%s %s", self.client_address[0], line)
+
+        def parse_request(self):
+            """Every request, whatever its method, comes through here before its method's handler."""
+            if not super().parse_request():
+                return False
+            if places.site_on() or self._local():
+                return True
+            path, close = urlsplit(self.path).path, {"Connection": "close"}  # a body it has isn't read
+            if path.startswith("/api/") and path != SHORTCUT_ROUTE:
+                self._json(403, {"error": SITE_OFF}, self.command == "HEAD", close)
+            else:
+                self._send(403, SITE_OFF, headers=close, head=self.command == "HEAD")
+            return False
 
         def _send(self, status, body=b"", ctype="text/plain; charset=utf-8", headers=None, head=False):
             if isinstance(body, str):
@@ -228,7 +268,7 @@ def make_handler(token: str):
             if path == "/healthz":
                 return self._send(200, "ok", head=head)
             if path.startswith("/n/"):  # an HTML note's linked files: the pass in the path takes the place of the cookie
-                return self._pass_file(path, head)
+                return self._pass_file(path, head, query.get("thumb", [""])[0] == "1")
 
             cookies = self._authorised(query)
             if cookies is None:
@@ -282,6 +322,8 @@ def make_handler(token: str):
                                      head, extra)
                 if path == "/api/pass":
                     return self._pass_url(query.get("path", [""])[0], head, extra)
+                if path.startswith("/api/agent-files"):
+                    return self._agent_files(path[len("/api/agent-files"):], query, head, extra)
                 if path == "/api/agents":
                     status, result = voice_control.agents(self._local())
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
@@ -303,6 +345,10 @@ def make_handler(token: str):
                 if path == "/api/voice/prompt":
                     status, result = voice_control.prompt_info()
                     return self._json(status, result, head, extra)
+                if path == "/api/voice/slash":  # on the Mac, what desk-prompt takes: also for the notes agent
+                    directory = self._picked_dir(query)
+                    status, result = voice_control.slash(directory or (str(files.NOTES_ROOT) if self._local() else None))
+                    return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
                 if path == "/api/voice/push":
                     status, result = push.shared.info()
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-store"})
@@ -326,8 +372,8 @@ def make_handler(token: str):
         # ---- routes ---------------------------------------------------------------------------------------
 
         def _static(self, rel, head, extra, no_cache=False):
-            target = (STATIC / rel).resolve()
-            if STATIC not in target.parents or not target.is_file():
+            target = SHARED.get(rel) or (STATIC / rel).resolve()
+            if rel not in SHARED and STATIC not in target.parents or not target.is_file():
                 return self._json(404, {"error": "not found"}, head=head)
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             if ctype.startswith("text/") or ctype == "application/javascript":
@@ -412,36 +458,95 @@ def make_handler(token: str):
             headers["Content-Security-Policy"] = CSP_HTML if kind == "html" else CSP_OTHER
             disposition = "attachment" if download or kind == "binary" else "inline"
             headers["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(target.name)}"
-            st = target.stat()
-            size = st.st_size
-            # an opened picture is asked for each time (no-cache), and answered with a 304 while the file is the same
-            headers["ETag"] = f'"{st.st_mtime_ns:x}-{size:x}"'
-            if self._unchanged(headers["ETag"]):
-                return self._send(304, b"", ctype, headers, head)
-            if head:
-                self.send_response(200)
-                for k, v in BASE_HEADERS.items():
-                    self.send_header(k, v)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(size))
-                for k, v in headers.items():
-                    self.send_header(k, v)
-                self.end_headers()
-                return None
             with open(target, "rb") as f:
-                body = f.read()
-            return self._send(200, body, ctype, headers)
+                return self._stream(f, os.fstat(f.fileno()), ctype, headers, head)
+
+        def _stream(self, f, st, ctype, headers, head):
+            """An open file: all of it, or the range asked for (a player's, to begin or to skip). A picture opened again is
+            asked for each time (no-cache), and answered with a 304 while the file is the same."""
+            size = st.st_size
+            etag = f'"{st.st_mtime_ns:x}-{size:x}"'
+            headers = {**headers, "ETag": etag, "Accept-Ranges": "bytes"}
+            if self._unchanged(etag):
+                return self._send(304, b"", ctype, headers, head)
+            status, start, end = 200, 0, size - 1
+            asked = RANGE.match(self.headers.get("Range") or "")
+            if asked and any(asked.groups()) and self.headers.get("If-Range", etag) == etag:
+                a, b = asked.groups()
+                start, end = (int(a), min(int(b or size), size - 1)) if a else (max(0, size - int(b)), size - 1)
+                if start > end:
+                    return self._send(416, b"", ctype, {**headers, "Content-Range": f"bytes */{size}"}, head)
+                status, headers["Content-Range"] = 206, f"bytes {start}-{end}/{size}"
+            left = end - start + 1
+            self.send_response(status)
+            for k, v in {**BASE_HEADERS, "Content-Type": ctype, "Content-Length": str(left), **headers}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if head:
+                return None
+            f.seek(start)
+            while left > 0:
+                part = f.read(min(CHUNK, left))
+                if not part:  # it was cut short meanwhile: the browser sees that it didn't get all of it
+                    self.close_connection = True
+                    break
+                self.wfile.write(part)
+                left -= len(part)
+            return None
+
+        def _agent_files(self, what, query, head, extra):
+            """/api/agent-files...: the files the agents work on (agent_files.py), which decides what is on the list. The
+            notes agent's list, or from the Mac itself that of another agent Dispatch knows."""
+            directory = self._picked_dir(query)
+            if directory is not None:
+                directory = os.path.realpath(os.path.expanduser(directory))
+                if not any(a["directory"] == directory for a in voice_control.agents(True)[1]["agents"]):
+                    raise files.Forbidden("no such agent")
+            outside = self._local() or places.agent_files_everywhere()
+            headers = {**extra, "Cache-Control": "no-store"}
+            if what == "":
+                return self._json(200, agent_files.listing(directory, outside), head, headers)
+            if what == "/links":
+                worker = query.get("worker", [""])[0]
+                sid = None if worker else voice_control.agent(directory)[0]
+                found = agent_files.links(sid, worker, directory, outside) if worker or sid else {"links": {}}
+                return self._json(200, found, head, headers)
+            path = query.get("path", [""])[0]
+            if what == "/thumb":
+                if "note" in query:
+                    url, _ = self._pass_for(query["note"][0])
+                    return self._send(302, b"", headers={**headers, "Location": f"{url}?thumb=1"}, head=head)
+                return self._send(200, agent_files.thumb(path, directory, outside), "text/html; charset=utf-8",
+                                  {**headers, **thumbs.HEADERS[False], "Cross-Origin-Resource-Policy": "same-origin"}, head)
+            if what not in ("/info", "/raw"):
+                return self._json(404, {"error": "not found"}, head=head)
+            entry, f, st, kind, data = agent_files.opened(path, directory, outside)
+            with f:
+                if what == "/info":
+                    return self._json(200, {**agent_files.public(entry), "kind": kind, "size": st.st_size, "mtime": st.st_mtime},
+                                      head, headers)
+                ctype = files.content_type(Path(entry["real"]), kind)
+                headers = {**extra, "Cache-Control": "private, no-cache", "Cross-Origin-Resource-Policy": "same-origin",
+                           "Content-Security-Policy": {"html": CSP_HTML, "pdf": CSP_OTHER}.get(kind, CSP_AGENT_FILE)}
+                disposition = "attachment" if query.get("download", [""])[0] == "1" else "inline"
+                headers["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(entry['name'])}"
+                if data is None:
+                    return self._stream(f, st, ctype, headers, head)
+                return self._send(200, data, ctype, headers, head)  # the very bytes that were looked at
 
         def _pass_url(self, rel, head, extra):
             """The URL of one HTML note under a pass for its folder, and the time the pass runs out."""
-            target = files.resolve(rel)
-            if not target.is_file() or files.kind_of(target) != "html":
-                return self._json(404, {"error": "not found"}, head=head)
-            segment, expires = passes.make(token, files.rel_of(target.parent))
-            url = f"/n/{segment}/{quote(files.rel_of(target))}"
+            url, expires = self._pass_for(rel)
             return self._json(200, {"url": url, "expires": expires}, head, extra)
 
-        def _pass_file(self, raw, head):
+        def _pass_for(self, rel):
+            target = files.resolve(rel)
+            if not target.is_file() or files.kind_of(target) != "html":
+                raise files.NotFound("not found")
+            segment, expires = passes.make(token, files.rel_of(target.parent))
+            return f"/n/{segment}/{quote(files.rel_of(target))}", expires
+
+        def _pass_file(self, raw, head, thumb=False):
             """/n/<pass>/<path>: a file in the folder the pass names. The pass is the only credential, so nothing else
             is looked at. The path is decoded only after the pass is split off, so an encoded slash can't move it."""
             parts = raw.split("/", 3)  # "", "n", <pass>, <path>
@@ -462,6 +567,11 @@ def make_handler(token: str):
                 return self._json(404, {"error": "not found"}, head=head)
             if not target.is_file():
                 return self._json(404, {"error": "not found"}, head=head)
+            if thumb and files.kind_of(target) == "html":
+                if target.stat().st_size > thumbs.MAX:
+                    return self._json(403, {"error": agent_files.WHY["large"]}, head=head)
+                return self._send(200, thumbs.still(target.read_bytes(), own=True), "text/html; charset=utf-8",
+                                  {**thumbs.HEADERS[True], "Cache-Control": "no-store"}, head)
             extra = {"Access-Control-Allow-Origin": "*"} if target.suffix.lower() in FONT_EXT else {}
             return self._file(target, head, extra, download=False)
 
@@ -609,14 +719,18 @@ def make_handler(token: str):
             if fresh and fresh["session"] and fresh["session"] != sid and fresh["at"] > (found and found[1]["active"] or 0):
                 sid, found, reason = fresh["session"], None, None  # a new session: it has no transcript before its first prompt
             commands = [c for c in commands if c["session"] in (None, sid)]
+            asked = {k: v for k, v in voice_control.asks(directory).items() if v}  # asks, and the prompts held until they're answered
             if found is None:
                 body = {"session": sid if commands else None, "busy": False, "reason": reason, "title": None, "turns": [],
-                        "subagents": [], **({"commands": commands} if commands else {})}
+                        "subagents": [], **({"commands": commands} if commands else {}), **asked}
                 return self._json(200, body, head, {**extra, "Cache-Control": "no-cache"})
             etag, body = found
-            mark = "-" + hashlib.sha1(json.dumps(commands).encode()).hexdigest()[:8] if commands else ""
+            use = agent_view.context(sid, directory)
+            if use:  # the window's size is Claude Code's own figure, once it is known (the page shows tokens until then)
+                use = body["context"] = {**use, **(claude_info.windows.get(directory or str(files.NOTES_ROOT), use["model"]) or {})}
+            mark = "-" + hashlib.sha1(json.dumps([commands, use, asked]).encode()).hexdigest()[:8] if commands or use or asked else ""
             etag = etag[:-1] + ("-busy" if busy else "") + mark + '"'
-            body.update(busy=busy, **({"commands": commands} if commands else {}))
+            body.update(busy=busy, **({"commands": commands} if commands else {}), **asked)
             headers = {**extra, "ETag": etag, "Cache-Control": "no-cache"}
             if self._unchanged(etag):
                 return self._send(304, b"", headers=headers, head=head)
@@ -702,7 +816,7 @@ def make_handler(token: str):
                 return self._json(400, {"error": "bad Content-Length"})
             tell = rest.startswith("workers/") and rest.endswith("/tell")  # a follow-up: as long as a typed prompt
             limit = WEB_AUDIO_LIMIT if rest.endswith("/audio") and web else \
-                PROMPT_BODY_LIMIT if rest in ("prompt", "desk-prompt") or tell else \
+                PROMPT_BODY_LIMIT if rest in ("prompt", "desk-prompt") or tell or rest.startswith("asks/") else \
                 screen_log.BODY_LIMIT if rest == "screens" else CONTROL_BODY_LIMIT
             if length > limit:
                 self.close_connection = True
@@ -752,6 +866,10 @@ def make_handler(token: str):
                 result = voice_control.service_action(action)
                 log.info("Dispatch: %s %s (%s)", action, "done" if result["ok"] else "failed", result["output"])
                 return self._json(200 if result["ok"] else 500, result, headers=cookies)
+            if rest == "site":
+                log.info("the companion site: switched off from %s", self.client_address[0])
+                status, result = voice_control.site_off(body)
+                return self._json(status, result, headers=cookies)
             if rest == "prompt":
                 status, result = voice_control.prompt_send(body)
                 text = body.get("text") if isinstance(body, dict) else None
@@ -765,6 +883,15 @@ def make_handler(token: str):
                 text = body.get("text") if isinstance(body, dict) else None
                 log.info("typed prompt on the Mac: %s characters -> %s", len(text) if isinstance(text, str) else "?",
                          status)
+                return self._json(status, result, headers=cookies)
+            if rest.startswith("asks/"):
+                aid = rest[len("asks/"):]
+                try:
+                    directory = self._picked_dir(query)
+                except PermissionError as e:
+                    return self._json(403, {"error": str(e)}, headers=cookies)
+                status, result = voice_control.ask_answer(aid, body, self._local(), directory)
+                log.info("answer from %s to question %s -> %s", self.client_address[0], aid[:16], status)
                 return self._json(status, result, headers=cookies)
             if tell:
                 wid = rest[len("workers/"):-len("/tell")]
@@ -815,7 +942,7 @@ def _versioned(html):
     """index.html with ?v=<the file's modification time> on each /static/ file it loads, so a changed file has a new URL
     that no cache (the browser's, the service worker's, Cloudflare's) has seen yet."""
     def stamp(m):
-        f = STATIC / m.group(2)
+        f = SHARED.get(m.group(2)) or STATIC / m.group(2)
         return f'{m.group(1)}/static/{m.group(2)}?v={int(f.stat().st_mtime)}"' if f.is_file() else m.group(0)
     return re.sub(r'((?:src|href)=")/static/([^"?]+)"', stamp, html.decode()).encode()
 

@@ -436,10 +436,10 @@ class HandOff(unittest.TestCase):
         jobs = mock.Mock()
         self.svc._prompt_target = mock.Mock(return_value="agent:~/notes")
         self.svc.agent_targets = mock.Mock()
-        self.svc.agent_targets.get.return_value.jobs = jobs
+        self.svc.agent_targets.get.return_value = jobs
         self.svc._emit_voice = lambda ev: None
         self.assertEqual(self.svc.quick_handoff("office", "agent", "what's on my calendar?"), "I'll ask Claude.")
-        jobs.put.assert_called_once_with(("send", "[from Office] what's on my calendar?"))
+        jobs.queue.assert_called_once_with("[from Office] what's on my calendar?")
         self.assertEqual(self.svc.asked[0], "office")
 
 

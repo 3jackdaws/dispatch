@@ -1,4 +1,4 @@
-"""A notification on the phone, from a shell: on every device that has them turned on in the notes app (its Voice page).
+"""A notification on the phone, from a shell: on every device that has them turned on in the companion site (its Voice page).
 
   dispatch notify "The backup is done"
   dispatch notify "The report is ready" -t Backup -o reports/today.md
@@ -6,7 +6,7 @@
 -o: what a tap opens: a note (its path in the notes folder, or a full path to one in it), or a page of the app (agent,
 voice, schedule, files). Default: agent. The words are clipped to a line or two: the rest belongs in a note.
 
-It asks the notes viewer on this Mac (notes_viewer/push.py), with its token. Exits with 1 when no device got it. Stdlib only;
+It asks the companion site on this Mac (notes_viewer/push.py), with its token. Exits with 1 when no device got it. Stdlib only;
 bin/dispatch runs it with the system Python.
 """
 import argparse
@@ -40,7 +40,7 @@ def page(name, folder=None):
 
 
 def call(body, url=NOTES_LOCAL):
-    """POST to the notes viewer -> (HTTP status, its answer). OSError when it doesn't answer, or its token can't be read."""
+    """POST to the companion site -> (HTTP status, its answer). OSError when it doesn't answer, or its token can't be read."""
     with open(places.token_file(), encoding="utf-8") as f:
         token = f.read().strip()
     req = urllib.request.Request(url.rstrip("/") + "/api/voice/push/send", json.dumps(body).encode(), {
@@ -57,7 +57,7 @@ def call(body, url=NOTES_LOCAL):
 
 def cli(argv=None):
     p = argparse.ArgumentParser(prog="dispatch notify", description="Send a notification to the phone (every device that has "
-                                "them on in the notes app, on its Voice page).")
+                                "them on in the companion site, on its Voice page).")
     p.add_argument("text", help="what it says: a line or two")
     p.add_argument("-t", "--title", help="its title (default: Dispatch)")
     p.add_argument("-o", "--open", default="agent", metavar="NOTE|PAGE",
@@ -69,9 +69,9 @@ def cli(argv=None):
     except ValueError as e:
         sys.exit(f"dispatch notify: {e}")
     except OSError as e:
-        sys.exit(f"dispatch notify: the notes viewer isn't answering ({e})")
+        sys.exit(f"dispatch notify: the companion site isn't answering ({e})")
     if status == 404:
-        sys.exit("dispatch notify: the running notes viewer has no notifications yet: make notes-restart in Dispatch's folder")
+        sys.exit("dispatch notify: the running companion site has no notifications yet: make notes-restart in Dispatch's folder")
     if status != 200:
         sys.exit(f"dispatch notify: {answer.get('error') or f'HTTP {status}'}")
     sent, failed = answer["sent"], answer["failed"]

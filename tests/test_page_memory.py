@@ -1,4 +1,4 @@
-"""What the notes site's page keeps in memory (dispatch/notes_viewer/static/memory.js), and what its service worker keeps
+"""What the companion site's page keeps in memory (dispatch/notes_viewer/static/memory.js), and what its service worker keeps
 (static/sw.js). Both run in node (skipped without it).
 
 Run with `make test`.
@@ -63,11 +63,12 @@ const fetch = async () => { asked++; if (!up) throw new Error('offline')
   const cut = short-- > 0
   return new Response(cut ? whole.slice(0, 9) : whole, { status: 200, headers: { ETag: '"1"', 'Content-Length': String(whole.length) } }) }
 new Function('self', 'caches', 'fetch', src)(self, { open: async () => cache }, fetch)
-const ask = async (path, mode = 'cors') => { let got = null; on.fetch({ request: { method: 'GET', url: 'https://n' + path, mode }, respondWith: p => { got = p }, waitUntil: p => held.push(p) }); return got && await got }
+const ask = async (path, mode = 'cors', headers = {}) => { let got = null; on.fetch({ request: { method: 'GET', url: 'https://n' + path, mode, headers: new Headers(headers) }, respondWith: p => { got = p }, waitUntil: p => held.push(p) }); return got && await got }
 const pic = '/api/raw?path=a.png'
 ;(async () => {
   const out = { live: [] }
-  for (const p of ['/api/voice/workers', '/api/voice/status', '/api/desk/status', '/api/desk/events', pic + '&download=1']) out.live.push(await ask(p))
+  for (const p of ['/api/voice/workers', '/api/voice/status', '/api/desk/status', '/api/desk/events', pic + '&download=1', '/api/agent-files', '/api/agent-files/raw?path=a']) out.live.push(await ask(p))
+  out.live.push(await ask('/api/raw?path=a.mp3', 'cors', { Range: 'bytes=0-' }))
   out.online = (await ask('/api/tree')).headers.get('X-From-Cache'); out.held = held.length; await Promise.all(held)
   asked = 0; short = 1; out.shortOnce = [(await (await ask(pic)).text()).length, asked]; await Promise.all(held)
   const good = kept.get('https://n/api/raw?path=a.png'); out.keptLength = (await good.clone().text()).length
@@ -134,7 +135,7 @@ class Memory(unittest.TestCase):
 class ServiceWorker(unittest.TestCase):
     def test_the_voice_and_desk_answers_are_never_kept_and_an_old_copy_says_so(self):
         out = node(WORKER, "sw.js")
-        self.assertEqual(out["live"], [None] * 5)  # left to the browser: not answered from here
+        self.assertEqual(out["live"], [None] * 8)  # left to the browser: not answered from here
         self.assertEqual(out["keys"], [f"https://n/api/{p}" for p in ("raw?path=a.png", "raw?path=c.png", "tree")])
         self.assertIsNone(out["online"])
         self.assertEqual(out["held"], 1)  # the worker stays until the copy is kept

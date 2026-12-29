@@ -1,12 +1,12 @@
-"""Mock screenshots of the notes app, on the Mac (a wide window, as Dispatch.app shows it) and on a phone.
+"""Mock screenshots of the companion site, on the Mac (a wide window, as Dispatch.app shows it) and on a phone.
 
-A mock voice service (fixtures from the real API's shapes, made-up content) on :8896 answers the notes viewer's calls.
-The real notes viewer runs on :8897 against a mock notes folder and the mock agent's session: the Mac's shots come
+A mock voice service (fixtures from the real API's shapes, made-up content) on :8896 answers the companion site's calls.
+The real companion site runs on :8897 against a mock notes folder and the mock agent's session: the Mac's shots come
 from 127.0.0.1 (so they have the Mac's tabs), the phone's through a made-up tunnel (X-Forwarded-For, so they don't).
 The fixtures in screenshots/fixtures/ are the shapes of /status, /v1/endpoints and /v1/status, scrubbed; everything
 else (notes, sessions, transcripts, agent messages, log) is made up below. Nothing touches the running services.
 
-Needs Playwright with Chromium in some Python (not the project's .venv, which runs the notes viewer):
+Needs Playwright with Chromium in some Python (not the project's .venv, which runs the companion site):
   python3 -m venv /tmp/pw && /tmp/pw/bin/pip install playwright && /tmp/pw/bin/python -m playwright install chromium
   /tmp/pw/bin/python docs/make_screenshots.py      # writes docs/screenshots/*.png (or the folder given)
 """
@@ -26,6 +26,9 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+from dispatch.voice import slash_commands  # noqa: E402 -- stdlib only
+
 OUT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else REPO / "docs/screenshots"
 FX = REPO / "docs/screenshots/fixtures"
 WORK = Path(tempfile.mkdtemp(prefix="dispatch-shots-"))
@@ -177,6 +180,24 @@ LOG = {"lines": [
 ]}
 
 
+# what the mock agent's Claude Code lists (slash_commands.menu)
+SKILLS = [{"name": n, "description": d, "argumentHint": hint, "source": source} for n, d, hint, source in (
+    ("weekly-review", "Go through the week's notes and list what is still open", "[week]", "project"),
+    ("tidy-notes", "Fix headings, tags and broken links in a folder", "<folder>", "project"),
+    ("trip-plan", "Plan a trip from dates and a place", "<place> <dates>", "user"),
+    ("pdf", "Read, merge, split and fill in PDF files", "", "synced"))]
+SKILLS += [{"name": "code-review", "menuDescription": "Review the current diff or a PR for bugs", "argumentHint": "[low|medium|high]", "builtin": True}]
+# a stand-in for the claude command, which only says the size of the context window (claude_info.py)
+CLAUDE = """#!/usr/bin/python3
+import json, sys
+for line in sys.stdin:
+    r = {"rawMaxTokens": 200000, "autoCompactThreshold": 167000, "isAutoCompactEnabled": True, "autocompactSource": "model-default",
+         "model": sys.argv[-1]}
+    print(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": json.loads(line)["request_id"],
+                                                               "response": r}}), flush=True)
+"""
+
+
 def sse(handler, first=None):
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
@@ -215,7 +236,7 @@ class Voice(BaseHTTPRequestHandler):
         elif path == "/v1/endpoints":
             self.send_json(ENDPOINTS)
         elif path == "/v1/agents":
-            if self.headers.get("User-Agent", "").startswith("Python-urllib"):  # the notes viewer: its agent is the mock folder
+            if self.headers.get("User-Agent", "").startswith("Python-urllib"):  # the companion site: its agent is the mock folder
                 self.send_json({"agents": [{**a, "directory": str(WORK / "notes")} for a in AGENTS["agents"]]})
             else:
                 self.send_json(AGENTS)
@@ -237,6 +258,10 @@ class Voice(BaseHTTPRequestHandler):
                             "voices": [], "enrolling": None})
         elif path == "/v1/workers":
             self.send_json({"workers": []})
+        elif path == "/v1/agents/slash" or path == "/v1/web/phone/slash":
+            self.send_json(slash_commands.menu("/", path == "/v1/agents/slash", lambda d: SKILLS))
+        elif path == "/v1/web/phone/prompt":
+            self.send_json({"allowed": True, "reason": None, "session": None})
         elif path == "/v1/transcripts/heard":
             self.send_json({"heard": []})
         elif path == "/v1/phone-setup":
@@ -294,7 +319,8 @@ def write_session(folder, sid, title, turns, tools_per_reply=1):
             blocks = [{"type": "tool_use", "id": f"t{i}", "name": "Read", "input": {}} for i in range(tools_per_reply)]
             blocks.append({"type": "text", "text": text})
             lines.append({"type": "assistant", "timestamp": iso(NOW - ago),
-                          "message": {"role": "assistant", "content": blocks}})
+                          "message": {"role": "assistant", "content": blocks, "model": "claude-opus-5-5",
+                                      "usage": {"input_tokens": 4, "cache_read_input_tokens": 84_300}}})
     p = folder / f"{sid}.jsonl"
     p.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
     os.utime(p, (NOW - turns[-1][2], NOW - turns[-1][2]))
@@ -347,7 +373,10 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", VOICE_PORT), Voice)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    env = dict(os.environ, NOTES_VIEWER_ROOT=str(root), NOTES_VIEWER_PROJECTS=str(projects),
+    (WORK / "bin").mkdir()
+    (WORK / "bin/claude").write_text(CLAUDE)
+    (WORK / "bin/claude").chmod(0o755)
+    env = dict(os.environ, PATH=f"{WORK / 'bin'}:{os.environ['PATH']}", NOTES_VIEWER_ROOT=str(root), NOTES_VIEWER_PROJECTS=str(projects),
                NOTES_VIEWER_TOKEN_FILE=str(WORK / "token"),
                NOTES_VIEWER_VOICE_URL=f"http://127.0.0.1:{VOICE_PORT}")
     notes = subprocess.Popen([str(REPO / ".venv/bin/python"), "-m", "dispatch.notes_viewer",
@@ -367,20 +396,21 @@ def main():
 
 
 def desktop(browser):
-    """The notes viewer in a wide window on the Mac itself (as Dispatch.app shows it): its menu has the Mac's tabs."""
+    """The companion site in a wide window on the Mac itself (as Dispatch.app shows it): its menu has the Mac's tabs."""
     for scheme in ("light", "dark"):
         ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2, color_scheme=scheme)
         page = ctx.new_page()
         page.goto(f"http://127.0.0.1:{NOTES_PORT}/?token=mock-token-for-screenshots")
         page.wait_for_timeout(800)
-        views = [("agent", "#/agent"), ("note", "#/view/trips/lisbon-trip-ideas.md"), ("voice-input", "#/voice-input"),
-                 ("audio", "#/audio"), ("transcripts", "#/transcripts"), ("activity", "#/activity"),
+        views = [("agent", "#/agent"), ("commands", "#/agent"), ("note", "#/view/trips/lisbon-trip-ideas.md"), ("settings", "#/settings/listening"),
+                 ("settings-endpoints", "#/settings/endpoints"), ("transcripts", "#/transcripts"), ("activity", "#/activity"),
                  ("status", "#/status")]
         if scheme == "dark":
-            views = [("agent", "#/agent"), ("status", "#/status")]
+            views = [("agent", "#/agent"), ("commands", "#/agent"), ("status", "#/status")]
         for name, hash_ in views:
             page.goto(f"http://127.0.0.1:{NOTES_PORT}/{hash_}")
-            page.wait_for_timeout(1500)
+            page.wait_for_timeout(5000 if name == "agent" else 1500)  # the context window's size comes with the second answer
+            commands(page, name)
             fn = f"mac-{name}" + ("-dark" if scheme == "dark" else "")
             page.screenshot(path=OUT / f"{fn}.png")
             print("wrote", fn)
@@ -399,12 +429,13 @@ def phone(browser):
         base = f"http://127.0.0.1:{NOTES_PORT}/?token=mock-token-for-screenshots"
         page.goto(base)
         page.wait_for_timeout(800)
-        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"), ("voice", "#/voice"), ("menu", "#/files/")]
+        views = [("files", "#/files/"), ("note", "#/view/groceries.md"), ("agent", "#/agent"), ("commands", "#/agent"), ("voice", "#/voice"), ("menu", "#/files/")]
         if scheme == "dark":
-            views = [("agent", "#/agent")]
+            views = [("agent", "#/agent"), ("commands", "#/agent")]
         for name, hash_ in views:
             page.goto(f"http://127.0.0.1:{NOTES_PORT}/{hash_}")
-            page.wait_for_timeout(1500)
+            page.wait_for_timeout(5000 if name == "agent" else 1500)
+            commands(page, name)
             if name == "menu":
                 page.click("#menu-btn")
                 page.wait_for_timeout(400)
@@ -412,6 +443,13 @@ def phone(browser):
             page.screenshot(path=OUT / f"{fn}.png")
             print("wrote", fn)
         ctx.close()
+
+
+def commands(page, name):
+    """The menu of commands that "/" opens in the text box, for the "commands" shot; else the box emptied."""
+    if page.locator("#prompt-text").is_visible():
+        page.fill("#prompt-text", "/" if name == "commands" else "")
+        page.wait_for_timeout(500)
 
 
 if __name__ == "__main__":

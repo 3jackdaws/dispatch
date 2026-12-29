@@ -1,7 +1,7 @@
 """Menu bar item of Dispatch (rumps): the UI process of the app (bundle.py), or run on its own (python menubar.py).
 
 It only talks to the service over HTTP, so it can be quit or restarted without touching the audio. When the service is
-down the icon says so and the menu offers to start it (launchctl kickstart).
+down the icon says so and the menu offers to start it. Starting and restarting it is the app's (dispatch/supervisor.py).
 
 The service is polled from a worker thread, once a second, and the answer is applied on the main thread: a slow service
 never holds the menu or the HUD. The service counts as down only after DOWN_AFTER failed polls in a row, so one slow or
@@ -32,13 +32,12 @@ from Foundation import NSURL, NSObject, NSURLRequest
 from PyObjCTools import AppHelper
 from WebKit import WKInactiveSchedulingPolicyNone, WKUserContentController, WKWebView, WKWebViewConfiguration
 
+from dispatch import supervisor
 from dispatch.hold_key_mac import HoldMenu
 
 BASE = os.environ.get("DISPATCH_URL", "http://127.0.0.1:8881")
 log = logging.getLogger("dispatch.hud")  # in the app bundle this goes to the service's log
-LABEL = "local.dispatch"
 LOG = os.path.expanduser("~/Library/Logs/dispatch.log")
-PLIST = os.path.expanduser("~/Library/LaunchAgents/local.dispatch.plist")
 GLYPH = {
     "down": "⭕", "error": "⚠️", "speaking": "🔊", "listening": "🎙", "loading": "⏳",
     "off": "🔇", "idle": "💤",
@@ -67,7 +66,8 @@ class HudMessages(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandle
 
     def userContentController_didReceiveScriptMessage_(self, controller, message):
         body = message.body()
-        self.hud.message(bool(body.get("show")), int(body.get("height") or 0), body.get("linger"), body.get("done"))
+        self.hud.message(bool(body.get("show")), int(body.get("height") or 0), body.get("linger"), body.get("done"),
+                         body.get("cards"))
 
 
 class HudDone(NSObject):
@@ -82,14 +82,22 @@ class HudDone(NSObject):
         self.hud.dismiss()
 
 
+class HudWeb(WKWebView):
+    """The HUD's page: a click on one of its cards counts though the panel never has the focus."""
+
+    def acceptsFirstMouse_(self, event):
+        return True
+
+
 class Hud:
     """The HUD panel: never focused, over everything (also full-screen apps), on every space, clicks go through it
-    except on its Done button. It is kept off the screen while covered() is true (Dispatch's window is open), and
+    except on its Done button and the cards for what a session asks (static/asks.js). It is kept off the screen while covered() is true (Dispatch's window is open), and
     otherwise carries on as if it were up: the page keeps it current, and its linger time runs."""
 
     def __init__(self, covered=lambda: False):
         self.covered = covered
         self.wanted = None  # (height, done) while the page wants the HUD up, whether or not it is covered
+        self.cards = []  # where the page has cards that take clicks: [left, top, width, height] from its top left
         self.loaded, self.tried = False, 0.0
         self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, HUD_WIDTH, 100), NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
@@ -120,7 +128,7 @@ class Hud:
         # The page decides when the panel shows, so it must keep running while the panel is hidden: by default WebKit
         # throttles a web view whose window is hidden or covered, and the wake event that should show it waited.
         config.preferences().setInactiveSchedulingPolicy_(WKInactiveSchedulingPolicyNone)
-        self.web = WKWebView.alloc().initWithFrame_configuration_(NSMakeRect(0, 0, HUD_WIDTH, 100), config)
+        self.web = HudWeb.alloc().initWithFrame_configuration_(NSMakeRect(0, 0, HUD_WIDTH, 100), config)
         if self.web.respondsToSelector_(b"_setWindowOcclusionDetectionEnabled:"):
             self.web._setWindowOcclusionDetectionEnabled_(False)
         self.web.setValue_forKey_(False, "drawsBackground")
@@ -143,9 +151,12 @@ class Hud:
 
     def track(self, timer):
         """A click-through panel gets no mouse events, so the mouse's position decides: the panel takes clicks only
-        while the mouse is over Done."""
+        while the mouse is over Done or a card."""
+        mouse, frame = NSEvent.mouseLocation(), self.panel.frame()
         rect = self.done.convertRect_toView_(self.done.bounds(), None)
-        over = NSPointInRect(NSEvent.mouseLocation(), self.panel.convertRectToScreen_(rect))
+        over = NSPointInRect(mouse, self.panel.convertRectToScreen_(rect)) or any(
+            NSPointInRect(mouse, NSMakeRect(frame.origin.x + x, frame.origin.y + frame.size.height - y - h, w, h))
+            for x, y, w, h in self.cards)
         self.panel.setIgnoresMouseEvents_(not over)
 
     def hide(self):
@@ -200,7 +211,7 @@ class Hud:
         self.loaded = False
         self.hide()
 
-    def message(self, show, height, linger=None, done=None):
+    def message(self, show, height, linger=None, done=None, cards=None):
         if not self.loaded or show != (self.wanted is not None):
             log.info("HUD: page says show=%s height=%d", show, height)
         self.loaded = True
@@ -208,6 +219,7 @@ class Hud:
             self.hide()
             return
         self.linger(linger)
+        self.cards = [tuple(float(n) for n in c) for c in cards or [] if len(c) == 4]
         self.wanted = (height, done)
         self.update()
 
@@ -432,23 +444,19 @@ class Menu(rumps.App):
     def restart_service(self, _):
         self.title = GLYPH["loading"]
         self.state_item.title = "Restarting the service..."
-        # the service exits as it answers, so an error here is no surprise: the poll a few seconds later sees it back
-        self.background(lambda: self.api("/v1/service/restart", {}, timeout=3), lambda _: self.later(4, self.poll))
+        self.ask_app("restart")  # not over HTTP: it works on a service that hangs, too
 
     def start_service(self, _):
-        def work():
-            uid = os.getuid()
-            ok = subprocess.run(["launchctl", "kickstart", "-k", f"gui/{uid}/{LABEL}"], capture_output=True).returncode == 0
-            if not ok and os.path.exists(PLIST):
-                ok = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", PLIST], capture_output=True).returncode == 0
-            return ok
-
-        def done(ok):
-            if ok is not True:
-                rumps.alert("Dispatch", f"Could not start the service. Check {PLIST} and {LOG}.")
-            self.later(4, self.poll)
         self.state_item.title = "Starting the service..."
-        self.background(work, done)
+        self.ask_app("start")
+
+    def ask_app(self, do):
+        def done(result):
+            error = str(result) if isinstance(result, Exception) else result.get("error")
+            if error:
+                rumps.alert("Dispatch", f"Could not {do} the service ({error}). Its log is {LOG}.")
+            self.later(4, self.poll)
+        self.background(lambda: supervisor.ask(do, supervisor.SERVICE), done)
 
     def open_ui(self, _):
         subprocess.Popen(["open", BASE + "/"])
@@ -457,7 +465,7 @@ class Menu(rumps.App):
         subprocess.Popen(["open", "-t", LOG])
 
     def quit_menu(self, _):
-        """Quit the menu icon (and, in the app bundle, the whole app: see bundle.py)."""
+        """Quit: in the app bundle the whole app, with its children (bundle.stop_children)."""
         rumps.quit_application()
 
 

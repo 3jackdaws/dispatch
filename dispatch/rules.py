@@ -1,17 +1,15 @@
-"""The false-wake rules: whether a prompt that a wake phrase started on a room's microphone is sent, sent with a mark for the
-agent to check first, or dropped. Stdlib only, so tests/ can import it. The pipeline applies them as a prompt is submitted
+"""The false-wake rule: a prompt that a wake phrase started on a room's microphone is sent with a mark, for the agent to check
+first, when the wake phrase doesn't start a sentence in the finished text, or isn't there. It goes by the main model's text
+alone, and drops nothing. Stdlib only, so tests/ can import it. The pipeline applies it as a prompt is submitted
 (voice/pipeline.py, submit); phones, and anything started or sent by hand, are exempt there.
 
-  1. The wake phrase must start a sentence in either model's finished text. If not, the prompt is marked.
-  2. The wake phrase is missing from the finished text, and the models agree less than MISSING_DROP: dropped.
-  3. The models agree less than DROP: dropped.
+Until the backup model was only heard on request (speech_models.py), two more rules dropped a prompt that the two models
+hardly agreed on. Records from then have those reasons.
 
 What the microphone heard of Dispatch's own speech is left out before that (echo.py, pipeline.for_prompt and finish_phrase).
 """
 import re
 
-DROP = 20  # percent of agreement, rounded as it is shown
-MISSING_DROP = 70
 OPENERS = {"hey", "hi", "hello", "ok", "okay", "yeah", "yes", "yep", "um", "umm", "uh", "uhh", "er", "erm", "hmm", "mm", "ah",
            "oh", "so", "well", "alright", "no", "wait"}  # said before a wake phrase by someone who means it
 OPENERS_MAX = 3
@@ -36,12 +34,6 @@ def wake_place(texts, spans):
     return "start" if any(starts_sentence(text[:start]) for text, start in found) else "mid"
 
 
-def verdict(place, score):
-    """(why the prompt is dropped, or None; the marks it is sent with). score: the agreement, 0.0 to 1.0, or None when a
-    phrase of it wasn't checked: then nothing is dropped."""
-    pct = None if score is None else round(score * 100)
-    if pct is not None and pct < DROP:
-        return f"the two models agree only {pct}% (under {DROP}%)", []
-    if pct is not None and place == "missing" and pct < MISSING_DROP:
-        return f"no wake word in the finished text, and the two models agree only {pct}% (under {MISSING_DROP}%)", []
-    return None, [MARKS[place]] if place in MARKS else []
+def marks(place):
+    """The marks a prompt is sent with, for where its wake phrase is (wake_place)."""
+    return [MARKS[place]] if place in MARKS else []

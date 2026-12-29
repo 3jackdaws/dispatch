@@ -11,7 +11,7 @@ import re
 import threading
 import time
 
-from . import check as compare
+from . import check as compare, speech_models
 
 DIR = os.environ.get("DISPATCH_TRANSCRIPTS") or os.path.expanduser("~/.config/dispatch/transcripts")
 RETAIN_DAYS = 30
@@ -63,11 +63,12 @@ def group(rows, gap=GROUP_GAP_SEC):
 
 
 def score(g):
-    """A group with its agreement over the whole of it (Canary's texts against Parakeet's, where it checked), how many
+    """A group with who heard it (by, speech_models.names), its agreement over the whole of it (the main model's texts against
+    the backup's, for the parts it has heard: check.py on the names), how many
     parts disagree badly on their own (weak), so one short miss doesn't make the whole group look wrong, and in how many
-    Parakeet heard nothing (silent)."""
+    the backup heard nothing (silent)."""
     checked = [p for p in g["parts"] if "text" in (p.get("check") or {})]
-    return {**g,
+    return {**g, "by": speech_models.names(g["parts"]),
             "agreement": round(compare.agreement(" ".join(p.get("text") or "" for p in checked),
                                                  " ".join(p["check"]["text"] for p in checked)), 3) if checked else None,
             "weak": sum(1 for p in checked if not p["check"].get("heard_nothing")
@@ -78,11 +79,11 @@ def score(g):
 def heard(g):
     """A group (see group, score) as an agent reads it back (`dispatch heard`, GET /v1/transcripts/heard): its id (the one in
     the prompt's heard id, pipeline.heard_tail; "" for a prompt without one), when, where, the
-    outcome, what was sent (or would have been), dropped: why Dispatch dropped it (DROPPED), else None, what Canary-Qwen heard (the text that was used) and what Parakeet heard, their agreement,
+    outcome, what was sent (or would have been), dropped: why Dispatch dropped it (DROPPED), else None, canary: what the main model heard (the text that was used), parakeet: what the second model heard, models: which they were, {main, second}, their agreement,
     the sentences that agree less than WEAK, each with both texts, ignored: the agent's note when it dropped the
     prompt (History.ignore), else None, haiku: Claude Haiku's check of a prompt the rules flagged (judge.py), else None, and voices: each phrase's speaker match ({voice, score, enrolled, cut}), in
-    order, for the phrases that have one. parakeet and agreement are None when no part was checked (a typed prompt, or
-    Parakeet busy or not loaded); checked says how many of the parts were."""
+    order, for the phrases that have one. parakeet and agreement are None when no part was heard by a second
+    model (nobody asked, or it was typed); checked says how many of the parts were."""
     parts = g["parts"]
     checked = [p for p in parts if "text" in (p.get("check") or {})]
     weak = [s for p in checked if not p["check"].get("heard_nothing")
@@ -95,17 +96,17 @@ def heard(g):
             "outcome": parts[-1]["outcome"], "dropped": parts[-1].get("reason") if parts[-1]["outcome"] in DROPPED else None, "typed": any(p.get("typed") for p in parts),
             "prompt": sent[-1] if sent else "", "canary": g["text"],
             "parakeet": " ".join(p["check"]["text"] for p in checked) if checked else None,
-            "agreement": g["agreement"], "checked": len(checked), "parts": len(parts),
+            "models": speech_models.names(parts), "agreement": g["agreement"], "checked": len(checked), "parts": len(parts),
             "silent": g["silent"], "weak": [{k: s[k] for k in ("canary", "parakeet", "agreement")} for s in weak],
             "voices": [p["speaker"] for p in parts if p.get("speaker")]}
 
 
 def _shown(r):
-    """A record as the page shows it: its check with the alignment of the two texts (check.align), each sentence's score
+    """A record as the page shows it: who heard it (by, speech_models.names), and its check with the alignment of the two texts (check.align), each sentence's score
     (check.sentences), and the agreement worked out again from that alignment, so records stored before a change to how
     it's scored show the current score. When the check has Parakeet's words, each column of the alignment ends with
     its words' [canary confidence, parakeet confidence, volume] (check.signals); a record without them has 4 columns."""
-    c = r.get("check")
+    c, r = r.get("check"), {**r, "by": speech_models.names([r])}
     if not isinstance(c, dict) or "text" not in c:
         return r
     text, parakeet = r.get("text"), c["text"]
@@ -192,6 +193,32 @@ class History:
             groups = [g for g in groups if any(p.get("heard") == hid for p in g["parts"])]
         groups.sort(key=lambda g: g["end"], reverse=True)
         return [heard(score(g)) for g in groups[:limit]]
+
+    def parts(self, hid):
+        """The records of the voice session whose prompt has this heard id, oldest first; [] when there is none."""
+        with self.lock:
+            rows = list(self._rows())
+        return next((g["parts"] for g in group(rows) if any(p.get("heard") == hid for p in g["parts"])), [])
+
+    def add_checks(self, eid, checks):
+        """Put a second opinion on an endpoint's records: {phrase id: check (check.summary)}. The file is rewritten in place."""
+        full = self.file(eid)
+        with self.lock:
+            with open(full, encoding="utf-8") as f:
+                lines = f.readlines()
+            for i, line in enumerate(lines):
+                if '"phrase": "' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("phrase") in checks:
+                    lines[i] = json.dumps({**row, "check": checks[row["phrase"]]}, ensure_ascii=False) + "\n"
+            tmp = full + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.writelines(lines)
+            os.replace(tmp, full)
 
     def ignore(self, hid, reason=""):
         """Mark the prompt with this id (its "sent" record) as dropped by the agent it went to: it judged the prompt

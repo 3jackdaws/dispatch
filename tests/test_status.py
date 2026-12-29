@@ -43,9 +43,10 @@ class LaunchJobs(unittest.TestCase):
         self.assertEqual(it["status"], WARN)
         self.assertIn("last exit code 78", it["detail"])
 
-    def test_a_job_that_is_not_loaded_is_down(self):
+    def test_a_job_that_is_not_loaded_is_warn_as_the_app_runs_without_it(self):
         it = self.check("", returncode=113)
-        self.assertEqual((it["status"], it["detail"]), (DOWN, "not loaded"))
+        self.assertEqual(it["status"], WARN)
+        self.assertIn("not loaded", it["detail"])
 
     def test_launchctl_that_hangs_is_down_not_an_exception(self):
         def hang(*a, **k):
@@ -54,10 +55,53 @@ class LaunchJobs(unittest.TestCase):
         self.assertEqual(it["status"], DOWN)
 
 
-class Jobs(unittest.TestCase):
-    def test_the_projects_jobs_are_checked_even_from_the_app_bundle(self):
-        with mock.patch.object(status, "LAUNCHD_DIR", "/nonexistent"):
-            self.assertEqual(status.launch_jobs(), sorted(status.LAUNCH_LABELS))
+class Children(unittest.TestCase):
+    """The app's children, from what it answers on its socket."""
+
+    def check(self, **fields):
+        c = {"name": "local.dispatch", "state": "running", "wanted": True, "pid": 7, "started": 900.0, "crashes": 0,
+             "last_exit": None, "last_exit_at": None, "next_at": None, "error": None, **fields}
+        it, = status.children_checks(now=1000.0, ask=lambda *a, **k: {"children": [c]})
+        self.assertEqual((it["group"], it["name"]), ("App", "local.dispatch"))
+        return it["status"], it["detail"]
+
+    def test_running(self):
+        self.assertEqual(self.check(), (OK, "running, pid 7, up 1 min"))
+
+    def test_one_that_ended_by_itself_is_a_warning_for_an_hour(self):
+        self.assertEqual(self.check(last_exit=-9, last_exit_at=950.0),
+                         (WARN, "running, pid 7, up 1 min; ended by itself 50 s ago, last exit code -9"))
+        self.assertEqual(self.check(last_exit=-9, last_exit_at=950.0 - status.EXIT_SHOWN_SEC)[0], OK)
+
+    def test_stopped_and_waiting(self):
+        got = self.check(state="stopped", wanted=False, pid=None)
+        self.assertEqual(got[0], DOWN)
+        self.assertIn("stopped by hand", got[1])
+        self.assertEqual(self.check(state="waiting", pid=None, next_at=1008.0), (DOWN, "not running, starting again in 8 s"))
+
+    def test_no_app(self):
+        def gone(*a, **k):
+            raise ConnectionRefusedError("refused")
+        it, = status.children_checks(ask=gone)
+        self.assertEqual(it["status"], WARN)
+
+
+class NotesSiteOff(unittest.TestCase):
+    """Switched off (notes.site_on), the companion site isn't a failure, whatever its address answers."""
+
+    def check(self, code, on=False):
+        settings = {"notes": {"site": "https://notes.example.com", "site_on": on}}
+        it, = status.notes_public_checks(settings, probe=lambda *a, **k: (code, None if code else "timed out"))
+        return it["status"], it["detail"]
+
+    def test_refused_or_unreachable_is_as_it_should_be(self):
+        for code in (403, 502, 530, None):
+            self.assertEqual(self.check(code), (OK, "switched off: only this Mac can open it"))
+        self.assertEqual(self.check(None, on=True)[0], DOWN)
+
+    def test_a_site_that_still_answers_is_said(self):
+        for code in (200, 401):
+            self.assertEqual(self.check(code)[0], WARN)
 
 
 class Summary(unittest.TestCase):
@@ -243,7 +287,8 @@ class Log(unittest.TestCase):
 class Build(unittest.TestCase):
     def test_a_check_that_raises_is_one_down_line_and_the_cache_is_reused(self):
         svc = SimpleNamespace(started=time.time(), config=SimpleNamespace(get=dict))
-        with mock.patch.object(status, "launch_jobs", return_value=[]), \
+        with mock.patch.object(status, "launchd_check", return_value=status.item("App", "x", OK, "")), \
+                mock.patch.object(status, "children_checks", return_value=[]), \
                 mock.patch.object(status, "service_checks", side_effect=RuntimeError("bad state")), \
                 mock.patch.object(status, "notes_local_check", return_value=status.item("Notes viewer", "l", OK, "")), \
                 mock.patch.object(status, "notes_public_checks", return_value=[status.item("Notes viewer", "p", OK, "")]), \

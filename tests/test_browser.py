@@ -1,6 +1,6 @@
 """A phone as an audio endpoint (browser.py): endpoint kinds, the talk action, the stand-in microphone, the speech sink, the
 page's session and its audio and controls, the hold-to-talk commands in the pipeline, the endpoints API for a phone, and
-the notes viewer's relay of the page's calls (its token check). Nothing is loaded and no audio device is opened.
+the companion site's relay of the page's calls (its token check). Nothing is loaded and no audio device is opened.
 """
 import base64
 import io
@@ -450,13 +450,13 @@ class WebEndpointApi(unittest.TestCase):
 
 
 class RelayAuth(unittest.TestCase):
-    """The notes viewer's relay of a phone's page: nothing reaches Dispatch without the token (or the header)."""
+    """The companion site's relay of a phone's page: nothing reaches Dispatch without the token (or the header)."""
 
     TOKEN = "t" * 32
 
     @classmethod
     def setUpClass(cls):
-        # imported here, not at the top: the notes viewer reads its folders from the environment when it is imported,
+        # imported here, not at the top: the companion site reads its folders from the environment when it is imported,
         # and test_notes_viewer sets that up when it loads (discover imports every test module before running any)
         global server, voice_control
         from dispatch.notes_viewer import server, voice_control

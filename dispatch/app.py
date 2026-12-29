@@ -2,10 +2,9 @@
 (DISPATCH_LOG overrides); serves the API and UI on 127.0.0.1:8881."""
 import os
 import sys
-import time
 import urllib.request
 
-from . import __version__, log as logmod, memory
+from . import __version__, log as logmod, memory, supervisor
 
 
 def _answering(base):
@@ -19,6 +18,7 @@ def _answering(base):
 
 def main():
     logmod.setup()
+    supervisor.lifeline()  # stops with the app
     from .config import Config
     from .log import get
     log = get("app")
@@ -27,7 +27,7 @@ def main():
     base = f"http://{host}:{port}"
     if _answering(base):
         log.info("dispatch is already running on %s; this copy exits", base)
-        return  # a clean exit: launchd doesn't start a job again after one
+        return  # the app tries again, less and less often (supervisor.py)
     log.info("dispatch %s starting on %s (pid %d, python %s)", __version__, base, os.getpid(), sys.version.split()[0])
     try:
         import uvicorn
@@ -47,11 +47,11 @@ def main():
             log.warning("microphone access is not granted to %s: voice input will hear silence", sys.executable)
         if perms["accessibility"] is False:
             log.warning("Accessibility is not granted to %s: typed dictation (the Input wake phrase) can't type", sys.executable)
-        uvicorn.run(create_app(svc), host=host, port=port, log_level="warning", access_log=False)
+        uvicorn.run(create_app(svc), host=host, port=port, log_level="warning", access_log=False,
+                    timeout_graceful_shutdown=2)  # the HUD's and the pages' event streams never end by themselves
     except Exception:
         log.exception("service stopped")
-        time.sleep(2)  # launchd restarts us (KeepAlive); don't spin
-        raise
+        raise  # the app starts it again (supervisor.py)
 
 
 if __name__ == "__main__":

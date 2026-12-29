@@ -170,5 +170,5 @@ def ask(pcm, wait=WAIT, poll=POLL, clock=time.monotonic, sleep=time.sleep):
             break
         sleep(poll)
     so_far = answer(spoken, reply)
-    still = "_Still working: the rest will be on the notes app's Agent tab._"
+    still = "_Still working: the rest will be on the companion site's Agent tab._"
     return heard, f"{so_far}\n\n{still}" if so_far else f"Sent: “{heard}”\n\n{still}"

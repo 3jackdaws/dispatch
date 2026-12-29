@@ -1,0 +1,61 @@
+/* What a session asks, as a card in the conversation (asks.js): a worker report's card in amber, on the Agent page and in the HUD
+   (hud.css sets the colours there). Amber means "needs you" wherever it is. */
+.pill.need { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); box-shadow: none; }
+.tile.need, .tile.wk.need, li.subagent.needs .tile { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); box-shadow: none; }
+.asks:empty { display: none; }
+.ask { margin: 14px 0; }
+.ask .report-card { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, transparent); }
+.ask .rhead { flex-wrap: wrap; gap: 10px 12px; }
+.ask .rmain { flex: 1 1 240px; }
+.ask .name { white-space: normal; overflow-wrap: anywhere; font-weight: 600; color: var(--ink); }
+.ask.busy { opacity: 0.55; pointer-events: none; }
+.ask-cut { display: flex; align-items: baseline; gap: 8px; min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; color: var(--ink-2); font: inherit;
+  text-align: left; cursor: pointer; }
+.ask-cut code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px/1.6 var(--mono); }
+.ask-more { flex: none; font-size: 12px; font-weight: 600; color: var(--teal); }
+.ask.fits .ask-more, .ask.permission.open .ask-cut code { display: none; }
+.ask-full { display: none; margin: 0 12px 12px; padding: 8px 12px; max-height: 45vh; overflow: auto; border-radius: 10px; background: var(--code); color: var(--code-ink);
+  box-shadow: inset 0 0 0 1px var(--rim); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.ask.open .ask-full { display: block; }
+.ask-acts, .ask-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask-btn { position: relative; overflow: hidden; min-height: 32px; padding: 5px 14px; border: 0; border-radius: 10px; background: var(--well); color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--rim-2); font: 600 13.5px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; cursor: pointer; text-align: left;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+.ask-btn[hidden], .ask-own[hidden] { display: none; }
+.ask-btn:hover { background: var(--well-2); }
+.ask-btn:focus-visible, .ask-cut:focus-visible, .ask-own:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+.ask-btn:disabled { opacity: 0.45; cursor: default; }
+.ask-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--teal) 14%, var(--well)); box-shadow: inset 0 0 0 1.5px var(--teal); }
+.ask-btn.quiet { padding-inline: 8px; background: none; box-shadow: none; color: var(--ink-2); }
+.ask-btn small { display: none; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--ink-2); }
+.ask.open .ask-choices { flex-direction: column; align-items: stretch; }
+.ask.open .ask-btn small { display: block; }
+.ask-btn.hold { min-width: 116px; text-align: center; }
+.ask-btn.hold::before { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--warn) 34%, transparent); transform: scaleX(0); transform-origin: left; }
+.ask-btn.hold.down::before { transform: scaleX(1); transition: transform 1s linear; } /* asks.js HOLD_MS */
+/* the keyboard's and a screen reader's way to allow: there for them, seen once it has the focus */
+.ask-btn.press:not(:focus) { position: absolute; width: 1px; height: 1px; min-height: 0; margin: -1px; padding: 0; clip-path: inset(50%); white-space: nowrap; }
+.ask-btn.press.armed { background: var(--warn); color: light-dark(#fff, #241a08); }
+.ask-body { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 0 14px 12px 54px; }
+.ask-q { width: 100%; }
+.ask-q p { margin: 0 0 6px; font-size: 14px; font-weight: 550; color: var(--ink); overflow-wrap: anywhere; }
+.ask-q p.ask-hint { font-size: 12px; font-weight: 400; color: var(--ink-2); }
+.ask-own { width: 100%; margin-top: 8px; padding: 8px 12px; border: 0; border-radius: 10px; background: var(--well-2); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rim-2);
+  font: 16px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+.ask-say { margin: 0; padding: 0 14px 10px 54px; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.ask-say:empty { display: none; }
+/* prompts held until the question is answered */
+.turn.held .stamp { gap: 4px; }
+.ask-link { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: var(--teal); cursor: pointer; }
+.need-dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--warn); }
+@media (max-width: 599px) {
+  .ask-btn { min-height: 44px; border-radius: 14px; font-size: 15px; }
+  .ask.permission .ask-acts { flex: 1 0 100%; } .ask.permission .ask-acts .ask-btn:not(.press) { flex: 1; text-align: center; }
+  .ask-body { padding-left: 14px; } .ask-say { padding-left: 14px; }
+  .ask-cut { min-height: 30px; align-items: center; }
+}
+/* on the Agent page */
+.agent-log .chat.asks { padding-top: 0; padding-bottom: 0; }
+.gbtn.subs .need-dot { margin-left: 2px; }
+.menu .nbadge.need { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.hud-bar .ask-link { flex: none; font-size: 13px; }

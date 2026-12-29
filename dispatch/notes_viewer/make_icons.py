@@ -1,6 +1,6 @@
 """Make the app icons as PNGs from the icon's SVG (app/icon/): python -m dispatch.notes_viewer.make_icons.
 
-Opaque full-bleed squares (iOS and the launchers mask the corners themselves): the notes site's home-screen and favicon
+Opaque full-bleed squares (iOS and the launchers mask the corners themselves): the companion site's home-screen and favicon
 icons, and the background of the Android app's adaptive icon (app/icon/glass.svg, the glass alone; its well and bars
 are a vector, android/app/src/main/res/drawable/ic_launcher_foreground.xml). The SVGs use blur and grain, which
 QuickLook's renderer (WebKit) draws, so they are rendered with qlmanage and scaled with sips: macOS only.

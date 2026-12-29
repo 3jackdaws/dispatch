@@ -7,22 +7,22 @@
  },
  "groups": [
   {
-   "name": "Launch agents",
+   "name": "App",
    "items": [
     {
-     "group": "Launch agents",
+     "group": "App",
      "name": "local.dispatch-notes",
      "status": "ok",
      "detail": "running, pid 13723"
     },
     {
-     "group": "Launch agents",
+     "group": "App",
      "name": "local.dispatch",
      "status": "ok",
      "detail": "running, pid 13241"
     },
     {
-     "group": "Launch agents",
+     "group": "App",
      "name": "local.dispatch-ui",
      "status": "ok",
      "detail": "running, pid 13245"
@@ -40,15 +40,15 @@
     },
     {
      "group": "Service",
-     "name": "Canary-Qwen (speech to text)",
+     "name": "NVIDIA Canary-Qwen 2.5B (speech to text)",
      "status": "ok",
      "detail": "loaded"
     },
     {
      "group": "Service",
-     "name": "Parakeet (second opinion)",
+     "name": "NVIDIA Parakeet TDT 0.6B v2 (speech backup)",
      "status": "ok",
-     "detail": "loaded"
+     "detail": "loads when an agent asks for a second opinion"
     },
     {
      "group": "Service",
@@ -78,7 +78,7 @@
      "group": "Service",
      "name": "Endpoint Phone",
      "status": "warn",
-     "detail": "no phone page open (open the notes app on the phone)"
+     "detail": "no phone page open (open the companion site on the phone)"
     }
    ]
   },

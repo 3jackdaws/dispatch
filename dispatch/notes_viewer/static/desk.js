@@ -1,115 +1,178 @@
-/* The desktop's tabs, from the Mac itself only (body.on-mac; server.py checks it again on every call): Dispatch's
- * Voice input settings (and speech output), Endpoints, Transcripts, Activity (recent events, the watchdog,
- * the log) and Status (controls, the phone's setup QR code, every service's checks). They were Dispatch's own page
- * (ui.html); here they call the service through /api/desk/<its path> (desk.py), a write with X-Notes-Viewer: 1.
- *   #/voice-input  #/endpoints  #/transcripts  #/activity  #/status
+/* The desktop's tabs, from the Mac itself only (body.on-mac; server.py checks it again on every call): Transcripts, Activity
+ * (recent events, the watchdog, the log), Status (what is being heard, every service's checks, the controls) and Settings,
+ * which has every setting of Dispatch, in groups (GROUPS). They were Dispatch's own page (ui.html); here they call the
+ * service through /api/desk/<its path> (desk.py), a write with X-Notes-Viewer: 1.
+ *   #/transcripts  #/activity  #/status  #/settings  #/settings/<group>
+ * A wide window has the groups beside the one that is open; a narrow one has the list first, and a group as a page of its own.
  * app.js mounts one (deskView.mount) and stops them (deskView.stop) when another section is shown. The page is built
  * once and kept, so a field being typed in or a fold that is open stays as it was between visits.
  */
 (() => {
   "use strict";
 
-  const SECTIONS = { "voice-input": "Voice input", endpoints: "Endpoints", transcripts: "Transcripts", activity: "Activity", status: "Status" };
+  const SECTIONS = { transcripts: "Transcripts", activity: "Activity", status: "Status", settings: "Settings" };
+  // The settings' groups, in the order they are listed: {title, icon, about: the line under it in the list, lede: over its settings}
+  const GROUPS = {
+    listening: { title: "Listening", icon: "mic", about: "Voice input, wake phrases, sending" },
+    endpoints: { title: "Endpoints", icon: "speaker", about: "Mics, speakers, permissions, hold to talk",
+      lede: "Each endpoint is a microphone and a speaker. It listens for its wake phrases, answers on its own speaker, and refuses what its permissions don't allow." },
+    speech: { title: "Speech", icon: "wave", about: "Recognition models, the voice that answers" },
+    voices: { title: "Voices", icon: "person", about: "Whose speech counts",
+      lede: "Speech in a voice that isn't enrolled (a TV, a game, someone else) is left out of a prompt. Nothing changes until a voice is enrolled." },
+    agents: { title: "Agents and home", icon: "agent", about: "Claude Code, the HUD, Home Assistant" },
+    notes: { title: "Companion and phone", icon: "phone", about: "The companion site, its folder, phone setup" },
+  };
+  // The tabs there were before Settings, and the group each is now: old links, and the section a browser remembers
+  const MOVED = { "voice-input": "listening", endpoints: "endpoints", audio: "endpoints" };
+  const movedTo = section => Object.hasOwn(MOVED, section) ? `#/settings/${MOVED[section]}` : null;
+
+  // A setting's row: its name and a short help under it, then its control. tip: more about it, when the name is pointed at;
+  // cls "stack": the control is under the name, as wide as the row
+  const row = (id, name, help, control, { tip = "", cls = "" } = {}) => `<div class="drow set ${cls}">
+          <div class="lab"><label${id ? ` for="${id}"` : ""}${tip ? ` title="${tip}"` : ""}>${name}</label>${help ? `<small>${help}</small>` : ""}</div>
+          <div class="ctl">${control}</div></div>`;
+  const toggle = id => `<label class="switch"><input type="checkbox" role="switch" id="${id}"><span class="track"></span></label>`;
+  const group = (id, html) => `
+      <section class="desk-page" data-group="${id}">
+        <div class="set-head"><h2>${GROUPS[id].title}</h2>${GROUPS[id].lede ? `<p class="lede">${GROUPS[id].lede}</p>` : ""}</div>
+        ${html}
+      </section>`;
+
+  const LISTENING = `
+        <div class="dwell">
+          ${row("vEnabled", "Voice input", `Listens on this Mac's endpoints. What is heard, <b>Listen</b> and <b>Mute mic</b> are on the <a href="#/status">Status</a> page.`, toggle("vEnabled"))}
+        </div>
+
+        <h2 class="section">Wake phrases</h2>
+        <div class="dwell dim">
+          ${row("vWakeOn", "Listen for wake phrases", "All the time, on every endpoint that answers to them", toggle("vWakeOn"))}
+          <div id="wake"></div>
+          <div class="drow"><button id="addWake" class="small" title="Another phrase that starts dictation somewhere">+ Wake phrase</button></div>
+        </div>
+
+        <h2 class="section">Sending</h2>
+        <div class="dwell dim">
+          ${row("vSubmit", "Submit word", "Say it last, to send the prompt", `<input id="vSubmit" type="text" spellcheck="false" style="width:160px">`)}
+          ${row("vAuto", "Auto-submit", "Send without the submit word once you go quiet", `<select id="vAuto">
+              <option value="off">Off</option><option value="smart">Smart</option><option value="2">After 2 s</option>
+              <option value="3">After 3 s</option><option value="5">After 5 s</option><option value="10">After 10 s</option>
+            </select>`, { tip: "Smart waits about 2 s after a finished sentence and 8 s after one that trails off (“and”, “um”). The HUD counts down a second before: keep talking to stop it, or say “hold on”." })}
+          ${row("vSound", "Submit sound", "Played when a prompt is sent", `<select id="vSound"></select><button id="vSoundPlay" class="small" title="Play it" aria-label="Play it">▶</button>`)}
+        </div>
+
+        <h2 class="section">When listening starts</h2>
+        <div class="dwell dim">
+          ${row("vOnWake", "Run command", "A shell command, such as one that cuts off speech", `<input id="vOnWake" type="text" spellcheck="false" placeholder="none" style="width:320px">`,
+            { tip: "Run in the background as soon as listening starts (a wake phrase, Listen, or the dial). Nothing is waited for." })}
+        </div>`;
+
+  // the endpoints, a row each; the editor takes their place while one is edited
+  const ENDPOINTS = `
+        <div id="endpoints" class="dwell eps"></div>
+        <div class="hrow btns" id="epAdd"><button id="addEndpoint" class="primary">Add endpoint</button></div>
+        <div id="epEditor" class="card" hidden>
+          <div class="card-head"><span id="epTitle">Endpoint</span></div>
+          ${row("epEnabled", "Enabled", "Listens and answers", toggle("epEnabled"))}
+          ${row("epName", "Name", "", `<input id="epName" type="text" spellcheck="false" style="width:220px">`)}
+          ${row("epIn", "Microphone", `<span id="epInState">-</span>`, `<select id="epIn"></select>`)}
+          ${row("epTest", "Level", `<span id="epLevelText"></span>`, `<span class="meter" aria-label="input level"><span id="epLevel"></span></span><button id="epTest" class="small">Test mic</button>`)}
+          ${row("epOut", "Speaker", `<span id="epOutState">-</span>`, `<select id="epOut"></select>`)}
+          <div id="epEchoRow">${row("epEcho", "Echo cancellation", `<span id="epEchoText"></span>`, toggle("epEcho"),
+            { tip: "Speech and chimes from this endpoint's speaker are taken out of its microphone before wake phrases, dictation and the speaker check. Leave it off for a speakerphone that does this itself." })}</div>
+          ${row("", "Permissions", "What it may do. Anything else is refused, and said aloud.", `<span id="epPerms" class="perms"></span>
+            <span class="hrow"><span class="msg">Presets:</span><button id="epPrivate" class="small">Private</button><button id="epPublic" class="small">Public</button></span>`, { cls: "stack" })}
+          ${row("", "Wake phrases", "What it answers to, and where each goes from here", `<div id="epPhrases"></div>`, { cls: "stack" })}
+          <div id="holdKey"></div>
+          <div class="hrow btns"><button id="epSave" class="primary">Save endpoint</button><button id="epCancel">Cancel</button><span class="spacer"></span><button id="epDelete" class="danger">Delete</button></div>
+        </div>
+        <div id="epsMsg" class="msg"></div>`;
+
+  const SPEECH = `
+        <h2 class="section">Recognition</h2>
+        <div id="speechModels" class="dwell dim"></div>
+
+        <h2 class="section">Spoken replies</h2>
+        <div class="dwell">
+          ${row("", "Kokoro", "Speaks the replies, on this Mac", `<span id="tReady" class="pill">-</span>`)}
+          ${row("ttsVoice", "Voice", "Blend several with +", `<input id="ttsVoice" type="text" size="32">`)}
+          ${row("ttsSpeed", "Speed", "0.25 to 4", `<input id="ttsSpeed" type="number" step="0.05" min="0.25" max="4" style="width:90px">`)}
+          <div class="drow acts"><button id="saveTts" class="small">Save voice and speed</button><span id="ttsMsg" class="msg"></span></div>
+        </div>`;
+
+  const VOICES = `
+        <h2 class="section">Enrolled</h2>
+        <div class="dwell dim"><div id="voices"></div></div>
+
+        <h2 class="section">Add a recording</h2>
+        <div class="dwell dim">
+          ${row("vEnrollName", "Who, and where", "Each person, on the microphone they use most", `<input id="vEnrollName" type="text" placeholder="Name" spellcheck="false" style="width:120px">
+            <select id="vEnrollEp" title="The microphone to record on" aria-label="The microphone to record on"></select>`)}
+          ${row("vEnroll", "Speech", "12 s, about anything, from the chime to the second one", `<button id="vEnroll" class="small">Record</button>
+            <button id="vTry" class="small" title="Say something for 4 s: whose enrolled voice it matches and how closely. Enrolls nothing.">Try my voice</button>`,
+            { tip: "Records 12 s of speech on the endpoint's microphone (pauses don't count): talk normally after the chime" })}
+          ${row("vEnrollWake", "Wake word", "Said 5 times, with a second's pause after each", `<button id="vEnrollWake" class="small" title="Record the name above saying the wake word 5 times on the chosen microphone, as you would to wake Dispatch">Record wake word</button>
+            <button id="vTryWake" class="small" title="Say the wake word once: how closely it matches the recorded wake words. Enrolls nothing.">Try wake word</button>`,
+            { tip: "A wake phrase is a word or two: judged against speech recordings it scores low. Recorded as the wake word, it's judged against those instead" })}
+          <div id="vEnrollMsg" class="msg"></div>
+        </div>
+
+        <h2 class="section">Voice check</h2>
+        <div class="dwell dim">
+          ${row("vSpkOn", "Only enrolled voices keep a prompt open", "Off, a prompt ends on silence alone, whoever is talking", toggle("vSpkOn"))}
+          ${row("vSpkWake", "Wake phrase in an enrolled voice too", "One in another voice wakes nothing", toggle("vSpkWake"), { tip: "A wake phrase in a voice that isn't enrolled (a TV saying it, say) wakes nothing" })}
+          <details class="more"><summary>Fine-tuning</summary>
+            ${row("vSpkThr", "Match threshold", "0 to 0.9. Lower it if your own speech is cut off, raise it if other voices get in.", `<input id="vSpkThr" type="number" min="0" max="0.9" step="0.05" style="width:80px">`,
+              { tip: "The lowest similarity that counts as an enrolled voice. The Transcripts page shows each phrase's score." })}
+            ${row("vSpkWakeThr", "Wake-word threshold", "0 to 0.95. Used once a wake word is recorded.", `<input id="vSpkWakeThr" type="number" min="0" max="0.95" step="0.05" style="width:80px">`,
+              { tip: "The lowest similarity of a wake phrase with the closest of the wake-word recordings that counts as that voice. The same word in any voice scores higher than speech does, so this is higher than the match threshold. The Transcripts page shows each wake's score (hover its voice)." })}
+          </details>
+          <div id="vSpkInfo" class="msg"></div>
+        </div>`;
+
+  const AGENTS = `
+        <h2 class="section">Claude Code</h2>
+        <div class="dwell">
+          ${row("vWindow", "Keeps context for", "After this long without a prompt, the next one starts afresh", `<input id="vWindow" type="number" min="1" max="1440" style="width:80px"> min`,
+            { tip: "An agent keeps its context while prompts come within this long of each other; after that, the next prompt clears it" })}
+          ${row("vTerminal", "Terminal", "Where a wake phrase opens a new session", `<select id="vTerminal"></select>`)}
+        </div>
+
+        <h2 class="section">HUD</h2>
+        <div class="dwell">
+          ${row("hudOn", "Show the conversation on screen", "At the top right: what you say to an agent, then its replies", toggle("hudOn"))}
+          ${row("hudHeight", "Height", "The tallest it grows, before the oldest messages go off the top", `up to <input id="hudHeight" type="number" min="20" max="100" step="5" style="width:70px"> %`)}
+        </div>
+
+        <h2 class="section">Home Assistant</h2>
+        <div class="dwell">
+          ${row("vHome", "Home control", "What answers a home wake phrase", `<select id="vHome"><option value="agent">Claude agent (house)</option><option value="assist">Home Assistant Assist</option></select>`,
+            { tip: "A Claude Code agent that can only control Home Assistant (it falls back to Assist if it fails), or Home Assistant Assist alone" })}
+          ${row("homeUrl", "Address", "Its token is in ~/.config/ha/token.txt", `<input id="homeUrl" type="text" inputmode="url" size="28" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false">`)}
+          <div class="drow acts"><button id="homeSave" class="small">Save address</button><span id="homeMsg" class="msg"></span></div>
+        </div>`;
+
+  const NOTES = `
+        <h2 class="section">Companion site</h2>
+        <div class="dwell">
+          ${row("notesOn", "On for the phone and the home network", "Off, only this Mac can open it, and it can only be switched on again here. The Android app, the iPhone Shortcut and opening a notification on the phone stop too.", toggle("notesOn"),
+            { tip: "The companion site was called the notes site, or notes viewer, before" })}
+          ${row("", "State", "", `<span id="notesState" class="msg">-</span>`)}
+          ${row("notesSite", "Address", "The https address the phone opens", `<input id="notesSite" type="text" inputmode="url" size="28" placeholder="not set, such as https://notes.example.com" autocomplete="off" spellcheck="false">`,
+            { tip: "The phone gets the app's token for it" })}
+          ${row("notesFolder", "Notes folder", "Wake phrases have their own, under <a href=\"#/settings/listening\">Listening</a>", `<input id="notesFolder" type="text" size="28" placeholder="~/notes" autocomplete="off" spellcheck="false">`,
+            { tip: "The folder the companion site shows. Workers report to its agent." })}
+          ${row("agentFilesOn", "Files from agents on other devices", "The phone can open files your agents work on outside the notes folder too. Off, only this Mac can.", toggle("agentFilesOn"))}
+          <div class="drow acts"><button id="notesSave" class="small">Save</button><button id="notesRestart" class="small">Restart the companion site</button><span id="notesMsg" class="msg"></span></div>
+        </div>
+
+        <h2 class="section">Phone setup</h2>
+        <div class="dwell">
+          ${row("phoneQrShow", "Android app", "Scans this code to set itself up. It holds the companion site's link with its token: show it only to your own phone.", `<button id="phoneQrShow" class="small">Show the QR code</button>`)}
+          <div id="phoneQr"></div>
+        </div>`;
+
   const MARKUP = `
 <div class="desk-grid">
-    <!-- Voice input: what is being said, in a well, with the state and Listen and Mute under it; then the settings, a
-         well each under a heading, speech output (Kokoro's voice and speed) among them -->
-    <section id="settings" class="desk-page" data-tab="voice-input">
-      <div class="live">
-        <div class="cwell"><span class="glyph" data-icon="mic"></span><div id="vText" class="words"></div></div>
-        <div class="cbar">
-          <label class="switch" title="Voice input on this Mac"><input type="checkbox" id="vEnabled"><span class="track"></span><b>Voice input</b></label>
-          <span class="sep"></span>
-          <span id="vPill" class="pill">off</span>
-          <div id="vProgress" class="bar" hidden><div></div></div>
-          <span class="sep"></span>
-          <span class="hrow"><span id="dot" class="dot"></span><span id="summary">connecting...</span></span>
-          <span class="sep"></span>
-          <button id="listen" class="small" disabled>Listen</button>
-          <button id="mute" class="small">Mute mic</button>
-        </div>
-      </div>
-      <div id="perms"></div>
-      <div id="vMsg" class="msg err"></div>
-
-      <h2 class="section">Wake phrases</h2>
-      <div class="dwell dim">
-        <div class="drow"><label class="switch" title="Listen all the time for the wake phrases"><span>Listen for wake phrases</span><input type="checkbox" id="vWakeOn"><span class="track"></span></label></div>
-        <div id="wake"></div>
-        <div class="drow"><button id="addWake" class="small" title="Another phrase that starts dictation somewhere">+ Wake phrase</button></div>
-      </div>
-
-      <h2 class="section">Hold to talk</h2>
-      <div id="holdKey" class="dwell dim"></div>
-
-      <h2 class="section">Sending</h2>
-      <div class="dwell dim">
-        <div class="drow"><label for="vSubmit">Submit word</label>
-          <input id="vSubmit" type="text" spellcheck="false" style="width:160px"></div>
-        <div class="drow"><label for="vAuto" title="Send without the submit word once you go quiet. Smart waits about 2 s after a finished sentence and 8 s after one that trails off (“and”, “um”). The HUD counts down a second before: keep talking to stop it, or say “hold on”.">Auto-submit</label>
-          <select id="vAuto">
-            <option value="off">Off</option><option value="smart">Smart</option><option value="2">After 2 s</option>
-            <option value="3">After 3 s</option><option value="5">After 5 s</option><option value="10">After 10 s</option>
-          </select></div>
-        <div class="drow"><label for="vSound" title="Played when a prompt is sent">Submit sound</label>
-          <span class="hrow"><select id="vSound"></select><button id="vSoundPlay" class="small" title="Play it">▶</button></span></div>
-      </div>
-
-      <h2 class="section">Speech output</h2>
-      <div class="dwell dim">
-        <div class="drow"><label title="Kokoro, on this Mac">Kokoro</label>
-          <span class="hrow"><span id="tReady" class="pill">-</span><span class="msg">Speaking <b id="tSpeaking">-</b></span><span class="msg">Queued <b id="tQueued">-</b></span></span></div>
-        <div class="drow"><label for="ttsVoice">Voice (blend with +)</label><input id="ttsVoice" type="text" size="36"></div>
-        <div class="drow"><label for="ttsSpeed">Speed (0.25 to 4)</label><input id="ttsSpeed" type="number" step="0.05" min="0.25" max="4" style="width:90px"></div>
-        <div class="drow"><span></span><span class="hrow"><button id="saveTts" class="small">Save voice and speed</button><span id="ttsMsg" class="msg"></span></span></div>
-      </div>
-
-      <h2 class="section">Voices</h2>
-      <p class="lede">Once a prompt has started, speech in a voice that isn't enrolled (a TV, a game, someone else) counts
-        as silence: the prompt ends as if you'd stopped, and that speech is left out. Nothing changes until a voice is
-        enrolled. Enroll each person who uses Dispatch, on the microphone they use most.</p>
-      <div class="dwell dim">
-        <div id="voices"></div>
-        <div class="drow"><label for="vSpkOn" title="Off: prompts end on silence alone, whoever is talking">Voice check</label>
-          <label class="switch"><span>Only enrolled voices keep a prompt open</span><input type="checkbox" id="vSpkOn"><span class="track"></span></label></div>
-        <div class="drow"><label for="vSpkWake" title="A wake phrase in a voice that isn't enrolled (a TV saying it, say) wakes nothing">Wake phrase</label>
-          <label class="switch"><span>Must be in an enrolled voice too</span><input type="checkbox" id="vSpkWake"><span class="track"></span></label></div>
-        <div class="drow"><label for="vSpkThr" title="The lowest similarity (0 to 0.9) that counts as an enrolled voice. Lower it if your own speech gets cut off, raise it if other voices get through. The Transcripts tab shows each phrase's score.">Match threshold</label>
-          <span class="hrow"><input id="vSpkThr" type="number" min="0" max="0.9" step="0.05" style="width:80px"> <span id="vSpkInfo" class="msg"></span></span></div>
-        <div class="drow"><label for="vSpkWakeThr" title="With the wake word recorded: the lowest similarity (0 to 0.95) of a wake phrase with the closest of its recordings that counts as that voice. The same word in any voice scores higher than speech does, so this is higher than the match threshold. The Transcripts tab shows each wake's score (hover its voice).">Wake-word threshold</label>
-          <span><input id="vSpkWakeThr" type="number" min="0" max="0.95" step="0.05" style="width:80px"></span></div>
-        <div class="drow"><label for="vEnrollName" title="Records 12 s of speech on the endpoint's microphone (pauses don't count): talk normally after the chime, about anything, until the second chime">Enroll a voice</label>
-          <span class="hrow"><input id="vEnrollName" type="text" placeholder="Name" spellcheck="false" style="width:120px">
-            <select id="vEnrollEp" title="The microphone to record on"></select>
-            <button id="vEnroll" class="small">Record</button>
-            <button id="vTry" class="small" title="Say something for 4 s: whose enrolled voice it matches and how closely. Enrolls nothing.">Try my voice</button></span></div>
-        <div class="drow"><label for="vEnrollWake" title="A wake phrase is a word or two: judged against speech recordings it scores low. Recorded as the wake word (said 5 times, a pause after each), it's judged against those instead">Wake word</label>
-          <span class="hrow"><button id="vEnrollWake" class="small" title="Record the name above saying the wake word 5 times on the chosen microphone, as you would to wake Dispatch, with a second's pause after each">Record wake word</button>
-            <button id="vTryWake" class="small" title="Say the wake word once: how closely it matches the recorded wake words. Enrolls nothing.">Try wake word</button></span></div>
-        <div id="vEnrollMsg" class="msg"></div>
-      </div>
-
-      <h2 class="section">Agents and Claude Code</h2>
-      <div class="dwell dim">
-        <div class="drow"><label for="vWindow" title="An agent keeps its context while prompts come within this long of each other; after that, the next prompt clears it">Keeps context for</label>
-          <span><input id="vWindow" type="number" min="1" max="1440" style="width:80px"> min between prompts</span></div>
-        <div class="drow"><label for="vHome" title="What a home wake phrase asks: a Claude Code agent that can only control Home Assistant (it falls back to Assist if it fails), or Home Assistant Assist alone">Home control</label>
-          <select id="vHome"><option value="agent">Claude agent (house)</option><option value="assist">Home Assistant Assist</option></select></div>
-        <div class="drow"><label for="vTerminal" title="Where wake phrases that open a new Claude Code session open it">Terminal</label>
-          <select id="vTerminal"></select></div>
-        <div class="drow"><label for="hudOn" title="While dictating to an agent, show what's said at the top right of the screen, then the agent's replies">HUD</label>
-          <label class="switch"><span>Show the conversation at the top right of the screen</span><input type="checkbox" id="hudOn"><span class="track"></span></label></div>
-        <div class="drow"><label for="hudHeight" title="The tallest the HUD grows, before the oldest messages go off the top">HUD height</label>
-          <span>up to <input id="hudHeight" type="number" min="20" max="100" step="5" style="width:70px"> % of the screen</span></div>
-      </div>
-
-      <h2 class="section">On wake</h2>
-      <div class="dwell dim">
-        <div class="drow"><label for="vOnWake" title="A shell command run in the background as soon as listening starts (a wake phrase, Listen, or the dial), e.g. to cut off speech. Nothing is waited for.">Run command</label>
-          <input id="vOnWake" type="text" spellcheck="false" placeholder="none" style="width:320px"></div>
-      </div>
-    </section>
-
     <!-- Transcripts: the pickers, then each day under its heading, its phrases in a well (trRender) -->
     <section class="desk-page" data-tab="transcripts">
       <p class="lede">What each endpoint heard and what became of it, newest first. Kept for 30 days.</p>
@@ -128,29 +191,6 @@
       <div class="hrow"><button id="trMore" class="small" hidden>Load older</button></div>
     </section>
 
-    <!-- Endpoints: the endpoints in a well, a row each, and the editor under them -->
-    <section class="desk-page" data-tab="endpoints">
-      <p class="lede">Each endpoint has a microphone and a speaker. It listens for its wake phrases on its own microphone and answers on its own speaker. It may only do what its permissions allow; anything else is refused and said aloud.</p>
-      <div id="endpoints" class="dwell eps"></div>
-      <div class="hrow btns"><button id="addEndpoint" class="primary">Add endpoint</button><span id="epsMsg" class="msg"></span></div>
-      <div id="epEditor" class="card" hidden>
-        <div class="card-head"><span id="epTitle">Endpoint</span></div>
-        <div class="drow"><label for="epName">Name</label><input id="epName" type="text" spellcheck="false" style="width:220px"></div>
-        <div class="drow"><label for="epIn">Microphone</label><span><select id="epIn"></select> <span id="epInState" class="msg">-</span></span></div>
-        <div class="drow"><label for="epOut">Speaker</label><span><select id="epOut"></select> <span id="epOutState" class="msg">-</span></span></div>
-        <div class="drow"><label for="epTest">Level</label>
-          <span><span class="meter" aria-label="input level"><span id="epLevel"></span></span>
-            <span class="hrow"><button id="epTest" class="small">Test mic</button><span id="epLevelText" class="msg"></span></span></span></div>
-        <div class="drow"><label for="epEnabled">Enabled</label>
-          <label class="switch"><span>Listens and answers</span><input type="checkbox" id="epEnabled"><span class="track"></span></label></div>
-        <div class="drow top"><label>Permissions</label>
-          <span><span id="epPerms" class="perms"></span>
-            <span class="hrow"><span class="msg">Presets:</span><button id="epPrivate" class="small">Private</button><button id="epPublic" class="small">Public</button></span></span></div>
-        <div class="drow top"><label>Wake phrases</label><div id="epPhrases"></div></div>
-        <div class="hrow btns"><button id="epSave" class="primary">Save endpoint</button><button id="epCancel">Cancel</button><span class="spacer"></span><button id="epDelete" class="danger">Delete</button></div>
-      </div>
-    </section>
-
     <!-- Activity: recent events, the watchdog and the log, a well each that folds away -->
     <section class="desk-page" data-tab="activity">
       <details class="fold sgroup" data-fold="events"><summary><h3>Recent events</h3></summary>
@@ -161,46 +201,54 @@
       <pre id="log"></pre></details>
     </section>
 
-    <!-- Status: a summary, then the checks by service, a well each (loadStatus); then the controls and the phone's setup -->
+    <!-- Status: a summary, what is being heard, then the checks by service, a well each (loadStatus), and the restarts -->
     <section class="desk-page" data-tab="status">
       <div class="shead">
         <span class="tile big" id="statusTile"></span>
         <div class="sum"><b id="statusHead">Checking&hellip;</b><span id="statusSummary"></span></div>
         <button id="statusRefresh">Refresh</button>
       </div>
-      <div id="statusList" class="sgrid"></div>
-      <div class="sgrid">
-        <section class="sgroup">
-          <h3>Controls</h3>
-          <div class="hrow btns">
-            <button id="stop">Stop speaking</button>
-            <button id="restartAudio">Restart audio</button>
-            <button id="restart" class="danger">Restart service</button>
-          </div>
-        </section>
-        <section class="sgroup">
-          <h3>Folders and addresses</h3>
-          <div class="drow"><label for="notesFolder" title="The folder the notes app shows. Workers report to its agent. Wake phrases have their own folders, on the Voice input page.">Notes folder</label>
-            <input id="notesFolder" type="text" size="28" placeholder="~/notes" autocomplete="off" spellcheck="false"></div>
-          <div class="drow"><label for="notesSite" title="The https address the phone opens the notes app at. The phone gets the app's token for it.">Notes site address</label>
-            <input id="notesSite" type="text" inputmode="url" size="28" placeholder="not set, such as https://notes.example.com" autocomplete="off" spellcheck="false"></div>
-          <div class="drow"><label for="homeUrl" title="Its token is in ~/.config/ha/token.txt">Home Assistant address</label>
-            <input id="homeUrl" type="text" inputmode="url" size="28" placeholder="http://homeassistant.local:8123" autocomplete="off" spellcheck="false"></div>
-          <div class="hrow btns"><button id="placesSave">Save</button> <span id="placesMsg" class="msg"></span></div>
-        </section>
-        <section class="sgroup">
-          <h3>Phone setup</h3>
-          <div class="msg">The Android app (Dispatch on the side button) scans this to set itself up: it holds the notes site's
-            link with its token, so show it only to your own phone.</div>
-          <div class="hrow btns"><button id="phoneQrShow">Show the QR code</button></div>
-          <div id="phoneQr"></div>
-        </section>
+      <div class="permbox"></div>
+      <div class="msg err vmsg"></div>
+      <div id="live" class="live">
+        <div class="cwell"><span class="glyph" data-icon="mic"></span><div id="vText" class="words"></div></div>
+        <div class="cbar">
+          <span id="vPill" class="pill">off</span>
+          <div id="vProgress" class="bar" hidden><div></div></div>
+          <span class="sep"></span>
+          <span class="hrow"><span id="dot" class="dot"></span><span id="summary">connecting...</span></span>
+          <span class="sep"></span>
+          <span>Speaking <b id="tSpeaking">-</b></span><span>Queued <b id="tQueued">-</b></span>
+          <span class="sep"></span>
+          <button id="listen" class="small" disabled>Listen</button>
+          <button id="mute" class="small">Mute mic</button>
+          <button id="stop" class="small">Stop speaking</button>
+        </div>
       </div>
+      <div id="statusList" class="sgrid"></div>
+      <div class="hrow btns">
+        <button id="restartAudio">Restart audio</button>
+        <button id="restart" class="danger">Restart service</button>
+      </div>
+      <p class="lede moved">Settings are on a page of their own: <a href="#/settings/notes">the companion site and phone setup</a>, <a href="#/settings/agents">Home Assistant</a>, and <a href="#/settings">the rest</a>.</p>
     </section>
+
+    <!-- Settings: the groups, and the one that is open -->
+    <div class="settings" data-tab="settings">
+      <nav class="set-nav" aria-label="Settings">${Object.entries(GROUPS).map(([id, g]) => `
+        <a href="#/settings/${id}" data-group="${id}"><span data-icon="${g.icon}"></span><span class="t"><b>${g.title}</b><small>${g.about}</small></span><span class="go" data-icon="right"></span></a>`).join("")}
+      </nav>
+      <div class="set-body">
+      <div class="permbox"></div>
+      <div class="msg err vmsg"></div>${group("listening", LISTENING)}${group("endpoints", ENDPOINTS)}${group("speech", SPEECH)}${group("voices", VOICES)}${group("agents", AGENTS)}${group("notes", NOTES)}
+      </div>
+    </div>
 </div>`;
 
   let root = null; // the tabs' page, built on the first mount (build)
   let shown = null; // the section on screen, or null
+  let open = null; // the settings' group on screen, or null (another section, or their list alone)
+  let last = Object.keys(GROUPS)[0]; // the group seen last: a wide window opens Settings on it
   let timers = [];
   let events = null; // the EventSource, while a tab is shown
 
@@ -217,7 +265,7 @@
 
     function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
     function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
-    // A call to the service, through the notes viewer (desk.py): a body makes it a POST, or method says (DELETE)
+    // A call to the service, through the companion site (desk.py): a body makes it a POST, or method says (DELETE)
     async function api(path, body, method) {
       const opt = { credentials: "same-origin", cache: "no-store" };
       if (body !== undefined || method) {
@@ -231,6 +279,8 @@
       return j;
     }
     function flash(el, text, bad) { el.textContent = text; el.className = "msg" + (bad ? " err" : ""); }
+    // What went wrong with a setting or with listening: over the settings, and on the Status page
+    const say = text => root.querySelectorAll(".vmsg").forEach(m => { m.textContent = text; });
 
     function fillDevices(sel, names, chosen, sysDefault) {
       const want = ["System default", ...names];
@@ -245,18 +295,19 @@
     }
 
     const holdKey = window.holdKey.build($("holdKey"), { api, el, flash, refresh: () => refresh() }); // hold-key.js
+    const speechModels = window.speechModels.build($("speechModels"), { api, el, flash, refresh: () => refresh() }); // speech-models.js
 
     // -- voice input settings: each change is saved and applied at once
 
     const voiceCfg = () => status ? status.config.voice : null;
     async function setVoice(changes) {
-      try { await api("/v1/voice/settings", { voice: changes }); flash($("vMsg"), "", false); }
-      catch (e) { flash($("vMsg"), e.message, true); }
+      try { await api("/v1/voice/settings", { voice: changes }); say(""); }
+      catch (e) { say(e.message); }
       delete $("wake").dataset.key; // show what was kept, also when a change was refused
       await refresh();
     }
     async function setHud(changes) {
-      try { await api("/v1/config", { hud: changes }); } catch (e) { flash($("vMsg"), e.message, true); }
+      try { await api("/v1/config", { hud: changes }); } catch (e) { say(e.message); }
       await refresh();
     }
 
@@ -304,7 +355,7 @@
     function renderVoice() {
       const v = voiceCfg(), hud = status.config.hud, sv = status.voice;
       $("vEnabled").checked = v.enabled;
-      $("settings").classList.toggle("on", v.enabled);
+      root.classList.toggle("voice-off", !v.enabled);
       $("vWakeOn").checked = v.wake;
       if (!editing("vSubmit")) $("vSubmit").value = v.submit_word;
       const auto = $("vAuto");
@@ -343,7 +394,7 @@
       $("mute").textContent = sv.muted ? "Unmute mic" : "Mute mic";
 
       const out = $("vText"), t = transcript;
-      $("settings").querySelector(".live").classList.toggle("listening", ev.state === "listening");
+      $("live").classList.toggle("listening", ev.state === "listening");
       out.classList.toggle("ph", !(t && (t.text || t.partial)));
       if (t && (t.text || t.partial)) {
         out.replaceChildren(t.text + (t.text && t.partial ? " " : ""), el("span", { className: "partial" }, t.partial));
@@ -356,14 +407,14 @@
         out.textContent = v.enabled
           ? `${intro}, talk, then say “${v.submit_word}”${v.auto_submit !== "off" ? " or go quiet (“hold on” to think)" : ""}. ` +
             "Text goes where the wake phrase says. “Scratch that” undoes a phrase, “cancel” all of it."
-          : "Dictate into apps and to Claude Code, transcribed on this Mac with NVIDIA Canary-Qwen 2.5B.";
+          : "Dictate into apps and to Claude Code, transcribed on this Mac with " + ((status.speech || {}).main_name || "a speech model") + ".";
       }
       const p = status.permissions || {};
       const missing = [["microphone", "Microphone", "voice input hears silence"], ["accessibility", "Accessibility", "it can't type into apps"]]
         .filter(([k]) => p[k] === false);
-      $("perms").replaceChildren(...missing.map(([k, name, why]) => el("div", { className: "warnbox" },
+      root.querySelectorAll(".permbox").forEach(box => box.replaceChildren(...missing.map(([k, name, why]) => el("div", { className: "warnbox" },
         `macOS hasn't given this service ${name} access, so ${why}.`,
-        el("button", { className: "small", onclick: () => api("/v1/open-settings", { what: k }) }, "Open Settings"))));
+        el("button", { className: "small", onclick: () => api("/v1/open-settings", { what: k }) }, "Open Settings")))));
     }
 
     // -- audio endpoints: a microphone and a speaker each, and what each may do (the service checks it before anything runs)
@@ -378,13 +429,15 @@
     const stateText = st => `<span class="${st.state === "error" || st.state === "reconnecting" ? "err" : ""}">${esc(st.state)}</span>: ${esc(st.message || "")}`;
 
     function renderEndpoints(list) {
-      const key = JSON.stringify(list.map(e => [e.id, e.name, e.enabled, e.input, e.output, e.state, e.permissions]));
+      const holds = new Map(((status && status.hold_key) || { endpoints: [] }).endpoints.map(h => [h.id, window.holdKey.rowWords(h)]));
+      const key = JSON.stringify(list.map(e => [e.id, e.name, e.enabled, e.input, e.output, e.state, e.permissions, holds.get(e.id)]));
       if (key === epsKey) return;
       epsKey = key;
       const rows = list.map(ep => {
         const bad = ep.enabled && (["reconnecting", "error"].includes(ep.state.input.state) || ep.state.output.state === "error");
         const word = !ep.enabled ? "off" : bad ? (ep.state.input.message || ep.state.output.message || "problem") : "ready";
         const can = CAPS.filter(([k]) => ep.permissions[k]).map(([, n]) => n.split(" (")[0]);
+        const words = [can.length ? can.join(", ") : "nothing", holds.get(ep.id)].filter(Boolean).join(" · ");
         const tile = el("span", { className: "tile big" });
         tile.append(window.agentView.icon(ep.kind === "local" ? "mac" : "mic"));
         return el("div", { className: "ep" + (ep.enabled ? "" : " offline") },
@@ -392,7 +445,7 @@
             el("div", { className: "ep-name" }, el("b", {}, ep.name), el("span", {}, `${ep.input} → ${ep.output}`)),
             el("span", { className: "pill " + (bad ? "bad" : ep.enabled ? "ok" : ""), title: word }, bad ? "problem" : word)),
           el("div", { className: "ep-row" },
-            el("span", { className: "msg", title: "What it may do" }, can.length ? can.join(", ") : "nothing"),
+            el("span", { className: "msg", title: "What it may do" }, words),
             el("label", { className: "switch", title: "Listen on this endpoint" },
               el("input", { type: "checkbox", checked: ep.enabled, onchange: e => saveEndpoint(ep.id, { enabled: e.target.checked }) }),
               el("span", { className: "track" })),
@@ -474,22 +527,31 @@
       return el("div", { className: "phrase-row" }, ...cells);
     }
 
+    // the endpoints, or the editor in their place
+    function showEditor(on) {
+      $("epEditor").hidden = !on;
+      $("endpoints").hidden = $("epAdd").hidden = on;
+    }
+
     function openEditor(id) {
-      const ep = id === "new" ? { name: "", enabled: true, input: "System default", output: "System default", permissions: PRESET.public, wake_phrases: null }
+      const ep = id === "new" ? { name: "", enabled: true, input: "System default", output: "System default", echo_cancel: false, permissions: PRESET.public, wake_phrases: null }
         : status && status.endpoints.find(e => e.id === id);
       if (!ep) return;
       epEdit = id;
-      draft = { name: ep.name, enabled: ep.enabled, input: ep.input, output: ep.output, permissions: { ...ep.permissions },
+      draft = { name: ep.name, enabled: ep.enabled, input: ep.input, output: ep.output, echo_cancel: !!ep.echo_cancel, permissions: { ...ep.permissions },
         wake_phrases: ep.wake_phrases ? ep.wake_phrases.map(w => ({ ...w })) : null };
       $("epTitle").textContent = id === "new" ? "New endpoint" : `Endpoint: ${ep.name}`;
       $("epName").value = draft.name;
       $("epEnabled").checked = draft.enabled;
+      $("epEcho").checked = draft.echo_cancel;
+      $("epEchoRow").hidden = ep.kind === "web"; // the phone's browser has its own
       $("epDelete").hidden = id === "new";
       $("epTest").disabled = id === "new";
       renderPerms();
       renderPhrases();
-      $("epEditor").hidden = false;
-      $("epEditor").scrollIntoView({ block: "nearest", behavior: "smooth" });
+      showEditor(true);
+      flash($("epsMsg"), "");
+      $("epEditor").scrollIntoView({ block: "nearest" });
       $("epName").focus({ preventScroll: true });
       if (status) renderEditor(status);
     }
@@ -497,7 +559,8 @@
     function closeEditor() {
       stopEpLevel();
       epEdit = draft = null;
-      $("epEditor").hidden = true;
+      holdKey.render(null);
+      showEditor(false);
     }
 
     // The editor's device pickers and the states of its devices, on each status. The fields it's typing in aren't touched.
@@ -505,9 +568,13 @@
       if (!epEdit || !draft) return;
       fillDevices($("epIn"), [...s.audio.devices.inputs], draft.input, s.audio.default.input);
       fillDevices($("epOut"), [...s.audio.devices.outputs], draft.output, s.audio.default.output);
+      holdKey.render(s.hold_key, epEdit);
       const ep = s.endpoints.find(e => e.id === epEdit);
       $("epInState").innerHTML = ep ? stateText(ep.state.input) : "-";
       $("epOutState").innerHTML = ep ? stateText(ep.state.output) : "-";
+      const echo = ep && ep.state.echo;
+      $("epEchoText").textContent = echo && echo.state === "error" ? echo.message : "The microphone leaves out what Dispatch plays on this speaker";
+      $("epEchoText").className = echo && echo.state === "error" ? "err" : "";
     }
 
     function stopEpLevel() {
@@ -523,9 +590,11 @@
     $("epPublic").onclick = () => { draft.permissions = { ...PRESET.public }; renderPerms(); renderPhrases(); };
     $("epIn").onchange = e => { draft.input = e.target.value; };
     $("epOut").onchange = e => { draft.output = e.target.value; };
+    $("epEcho").onchange = e => { draft.echo_cancel = e.target.checked; };
     $("epSave").onclick = async () => {
       const body = { name: $("epName").value, enabled: $("epEnabled").checked, input: draft.input, output: draft.output,
         permissions: draft.permissions, wake_phrases: draft.wake_phrases };
+      if (!$("epEchoRow").hidden) body.echo_cancel = draft.echo_cancel;
       try {
         if (epEdit === "new") await api("/v1/endpoints", body); else await api(`/v1/endpoints/${epEdit}`, body);
         closeEditor();
@@ -598,7 +667,7 @@
     $("vSubmit").onchange = e => setVoice({ submit_word: e.target.value });
     $("vAuto").onchange = e => setVoice({ auto_submit: e.target.value });
     $("vSound").onchange = e => { if (e.target.value !== "none") api("/v1/audio/chime", { sound: e.target.value }).catch(() => {}); setVoice({ submit_sound: e.target.value }); };
-    $("vSoundPlay").onclick = () => $("vSound").value !== "none" && api("/v1/audio/chime", { sound: $("vSound").value }).catch(e => flash($("vMsg"), e.message, true));
+    $("vSoundPlay").onclick = () => $("vSound").value !== "none" && api("/v1/audio/chime", { sound: $("vSound").value }).catch(e => say(e.message));
     $("vWindow").onchange = e => setVoice({ agent_window: Number(e.target.value) || 30 });
     $("vTerminal").onchange = e => setVoice({ terminal: e.target.value || null });
     $("vHome").onchange = e => setVoice({ home_mode: e.target.value });
@@ -619,6 +688,34 @@
       try { voices = await api("/v1/voices"); } catch (e) { return; }
       if (status) renderVoices(voiceCfg());
     }
+    // The enrolled voices, a row each, with its recordings in a fold: where and when, how well it matches the voice's other
+    // recordings, and what was said in it
+    const openVoices = new Set(); // the names whose recordings are shown
+    function voiceRows(when, plural) {
+      const rows = [];
+      for (const x of voices.voices) {
+        rows.push(el("div", { className: "drow vrow" },
+          el("b", {}, x.name),
+          el("span", { className: "msg" }, `${x.seconds || "?"} s recorded, ${plural(x.samples, "sample")}`),
+          el("span", { className: "spacer" }),
+          el("button", { className: "small", title: "Record more of this voice (adds a recording to it)", onclick: () => { $("vEnrollName").value = x.name; enroll(); } }, "+ More"),
+          el("button", { className: "small", title: "Forget this voice", onclick: () => forgetVoice(x.name) }, "✕")));
+        const kept = el("details", { className: "more", open: openVoices.has(x.name), ontoggle: e => { if (e.target.open) openVoices.add(x.name); else openVoices.delete(x.name); } },
+          el("summary", {}, plural(x.enrollments.length, "recording")));
+        for (const e of x.enrollments) {
+          const where = e.endpoint ? `${e.endpoint}${e.mic && e.mic !== e.endpoint ? ` (${e.mic})` : ""}` : "mic not kept";
+          const fit = e.fit == null ? "" : el("span", { className: e.fit < 0.5 ? "low" : "", title: "Similarity with the closest of this voice's other recordings: a low one sounds unlike the rest (another mic, far away, or someone else)" }, ` · matches the others ${e.fit}`);
+          kept.append(el("div", { className: "vrec" },
+            el("span", { className: "when" }, `${e.id}. ${when(e.added)}`),
+            el("div", { className: "what" }, el("div", {}, `${e.kind === "wake" ? "wake word · " : ""}${where} · ${e.seconds || "?"} s · ${plural(e.samples, e.kind === "wake" ? "saying" : "sample")}`, fit),
+              el("div", { className: "said" }, e.text ? `“${e.text}”` : e.text === "" ? "(no words heard)" : "")),
+            el("button", { className: "small", title: "Forget this recording", onclick: () => forgetVoice(x.name, e.id) }, "✕")));
+        }
+        rows.push(kept);
+      }
+      if (!rows.length) rows.push(el("div", { className: "drow msg" }, "No voice enrolled: the voice check is off."));
+      return rows;
+    }
     function renderVoices(v) {
       loadVoices(false);
       $("vSpkOn").checked = v.speaker_check;
@@ -636,27 +733,11 @@
         : lat ? `${lat.median_ms} ms a check (95%: ${lat.p95_ms} ms)` : "";
       const when = t => t ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "earlier";
       const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-      const rows = [];
-      for (const x of voices.voices) {
-        rows.push(el("div", { className: "drow vrow" },
-          el("b", {}, x.name),
-          el("span", { className: "msg" }, `${x.seconds || "?"} s recorded, ${plural(x.samples, "sample")}, ${plural(x.enrollments.length, "recording")}`),
-          el("span", { className: "spacer" }),
-          el("button", { className: "small", title: "Record more of this voice (adds a recording to it)", onclick: () => { $("vEnrollName").value = x.name; enroll(); } }, "+ More"),
-          el("button", { className: "small", title: "Forget this voice", onclick: () => forgetVoice(x.name) }, "✕")));
-        // each recording: where and when, how well it matches the voice's other recordings, and what was said in it
-        for (const e of x.enrollments) {
-          const where = e.endpoint ? `${e.endpoint}${e.mic && e.mic !== e.endpoint ? ` (${e.mic})` : ""}` : "mic not kept";
-          const fit = e.fit == null ? "" : el("span", { className: e.fit < 0.5 ? "low" : "", title: "Similarity with the closest of this voice's other recordings: a low one sounds unlike the rest (another mic, far away, or someone else)" }, ` · matches the others ${e.fit}`);
-          rows.push(el("div", { className: "vrec" },
-            el("span", { className: "when" }, `${e.id}. ${when(e.added)}`),
-            el("div", { className: "what" }, el("div", {}, `${e.kind === "wake" ? "wake word · " : ""}${where} · ${e.seconds || "?"} s · ${plural(e.samples, e.kind === "wake" ? "saying" : "sample")}`, fit),
-              el("div", { className: "said" }, e.text ? `“${e.text}”` : e.text === "" ? "(no words heard)" : "")),
-            el("button", { className: "small", title: "Forget this recording", onclick: () => forgetVoice(x.name, e.id) }, "✕")));
-        }
+      const list = JSON.stringify(voices.voices);
+      if ($("voices").dataset.key !== list) {
+        $("voices").dataset.key = list;
+        $("voices").replaceChildren(...voiceRows(when, plural));
       }
-      if (!rows.length) rows.push(el("div", { className: "drow msg" }, "No voice enrolled: the voice check is off."));
-      $("voices").replaceChildren(...rows);
       const e = voices.enrollment, msg = $("vEnrollMsg");
       const recording = e && e.state === "recording";
       const wake = e && e.kind === "wake";
@@ -708,7 +789,7 @@
     $("vEnrollWake").onclick = () => recordingNow() ? cancelRecording() : enroll(true);
     $("vTryWake").onclick = () => recordingNow() ? cancelRecording() : tryVoice(true);
 
-    $("listen").onclick = () => api("/v1/voice/command", { cmd: "toggle" }).catch(e => flash($("vMsg"), e.message, true));
+    $("listen").onclick = () => api("/v1/voice/command", { cmd: "toggle" }).catch(e => say(e.message));
 
     // -- status
 
@@ -726,7 +807,7 @@
       $("dot").className = "dot " + dot;
       $("summary").textContent = summary;
       renderVoice();
-      holdKey.render(s.hold_key);
+      speechModels.render(s.speech);
       $("tReady").textContent = s.tts.ready ? "ready" : (s.tts.load_error ? "failed: " + s.tts.load_error : "loading");
       $("tReady").className = "pill " + (s.tts.ready ? "ok" : s.tts.load_error ? "bad" : "");
       $("tSpeaking").textContent = s.tts.speaking ? "yes" : "no";
@@ -776,7 +857,7 @@
         }
         if (e.event === "audio" || e.channel === "audio") { addEvent(`${t} audio: ${e.event === "input" || e.event === "output" ? e.event + " " + e.state + " " + (e.message || "") : e.event}`); refresh(); return; }
         addEvent(`${t} ${e.event}: ${e.text || e.message || e.name || e.app || ""}`);
-        if (e.event === "error") flash($("vMsg"), e.message || "", true);
+        if (e.event === "error") say(e.message || "");
         if (e.event === "error" || e.event === "submitted" || e.event === "agent") refresh();
       };
       events.onerror = () => {}; // EventSource reconnects by itself
@@ -810,7 +891,7 @@
       try {
         const r = await api("/v1/watchdog?limit=200");
         const st = r.state;
-        const lines = !st ? ["not reporting yet (make watchdog-install)"] : [
+        const lines = !st ? ["not reporting yet (make watchdog-restart)"] : [
           `checked ${watchdogAgo(r.now - st.checked)} ago${st.dry_run ? " (dry run)" : ""}`,
           ...Object.entries(st.jobs || {}).map(([label, j]) => {
             const n = (r.restarts || {})[label] || {};
@@ -884,28 +965,29 @@
       return null;
     }
     const TR_PROMPT = { sent: "sent", dropped: "not sent", cancelled: "cancelled", scratched: "dropped", answered: "answer", rejected: "not sent" };
-    // Parakeet's view of a phrase (parakeet.py), from the record's check. A check that was skipped or failed has none.
-    function trBadge(agreement, silent, n = 1) {
-      if (silent) return `<span class="pill bad">${n > 1 ? n + " × " : ""}Parakeet heard nothing</span>`;
+    // A second model's view of what was heard, when an agent asked for it (or, before that, of every phrase), from the
+    // records' checks. Without one there is no badge: only one model heard it. by: who heard it (speech_models.names).
+    function trBadge(agreement, silent, by, n = 1) {
+      if (silent) return `<span class="pill bad">${n > 1 ? n + " × " : ""}${esc(by.second)} heard nothing</span>`;
       if (agreement == null) return "";
       const tone = agreement < 0.5 ? "bad" : agreement < 0.8 ? "warn" : "ok";
       return `<span class="pill ${tone}">agree ${Math.round(agreement * 100)}%</span>`;
     }
-    function trCheckBadge(c, text) {
+    function trCheckBadge(c, text, by) {
       if (!c || c.text === undefined) return "";
-      if (c.heard_nothing) return text && text.trim() ? trBadge(null, true) : "";
-      return trBadge(c.agreement, false);
+      if (c.heard_nothing) return text && text.trim() ? trBadge(null, true, by) : "";
+      return trBadge(c.agreement, false, by);
     }
-    // What was heard: with a check, both models' texts on labelled lines (Canary-Qwen's is the one that's used), the
-    // words they don't share highlighted, and Parakeet's confidence; without one, just the text
-    // The two texts word by word, from the alignment (check.align): [canary line, parakeet line]. A word the models share
+    // What was heard: with a check, both models' texts on labelled lines (the main model's is the one that's used), the
+    // words they don't share highlighted, and the second one's confidence; without one, just the text
+    // The two texts word by word, from the alignment (check.align): [main line, second line]. A word the models share
     // is plain; a near-miss is lightly marked, its tooltip the other model's word; a word only one of them wrote, or a pair
     // that differs, is marked strongly. Each word is dimmed the less sure or the quieter it was (trSignal). marks: false
     // leaves the differences unmarked (a group's texts), only dimmed.
-    function trLines(cols, marks = true) {
+    function trLines(cols, by, marks = true) {
       const side = who => cols.filter(c => c[who] != null).map(c => {
         const w = c[who], st = marks ? c[3] : "same", q = trSignal(c[4], who);
-        const tip = [st === "near" ? (who ? "Canary: " : "Parakeet: ") + (c[1 - who] || "") : "", q ? q.title : ""].filter(Boolean).join(" · ");
+        const tip = [st === "near" ? `${who ? by.main : by.second}: ` + (c[1 - who] || "") : "", q ? q.title : ""].filter(Boolean).join(" · ");
         const at = (tip ? ` title="${esc(tip)}"` : "") + (q ? q.style : "");
         if (st === "same") return q ? `<span class="wq"${at}>${esc(w)}</span>` : esc(w);
         if (st === "near") return `<span class="near${q ? " wq" : ""}"${at}>${esc(w)}</span>`;
@@ -913,7 +995,8 @@
       }).join(" ");
       return [side(0), side(1)];
     }
-    function trSaid(text, c) {
+    const trBy = r => r.by || { main: "Canary", second: "Parakeet" };
+    function trSaid(text, c, by) {
       if (!c || c.text === undefined) return `<div class="said">${esc(text) || "<i>no words</i>"}</div>`;
       const cols = c.alignment || [];
       const conf = c.mean_confidence == null ? "" : `confidence ${c.mean_confidence.toFixed(2)}, lowest ${c.min_confidence.toFixed(2)}`;
@@ -921,28 +1004,29 @@
       const sents = c.sentences || [];
       if (sents.length > 1) { // each sentence with its own score (a weak one coloured); the model's timing once below
         return sents.map(s => {
-          const [a, b] = trLines(cols.slice(s.from, s.to));
-          return `<div class="said two"><span class="who">Canary</span><span>${a || "<i>nothing</i>"}<span class="pct${s.agreement < 0.5 ? " weak" : ""}">${Math.round(s.agreement * 100)}%</span></span>
-            <span class="who">Parakeet</span><span class="pk">${b || "<i>nothing</i>"}</span></div>`;
+          const [a, b] = trLines(cols.slice(s.from, s.to), by);
+          return `<div class="said two"><span class="who">${esc(by.main)}</span><span>${a || "<i>nothing</i>"}<span class="pct${s.agreement < 0.5 ? " weak" : ""}">${Math.round(s.agreement * 100)}%</span></span>
+            <span class="who">${esc(by.second)}</span><span class="pk">${b || "<i>nothing</i>"}</span></div>`;
         }).join("") + (meta ? `<div class="said"><span class="meta">${esc(meta)}</span></div>` : "");
       }
-      const [a, b] = trLines(cols);
-      return `<div class="said two"><span class="who">Canary</span><span>${a || esc(text) || "<i>no words</i>"}</span>
-        <span class="who">Parakeet</span><span class="pk">${b || "<i>nothing</i>"}${meta ? `<span class="meta">${esc(meta)}</span>` : ""}</span></div>`;
+      const [a, b] = trLines(cols, by);
+      return `<div class="said two"><span class="who">${esc(by.main)}</span><span>${a || esc(text) || "<i>no words</i>"}</span>
+        <span class="who">${esc(by.second)}</span><span class="pk">${b || "<i>nothing</i>"}${meta ? `<span class="meta">${esc(meta)}</span>` : ""}</span></div>`;
     }
-    // A group's texts: Canary-Qwen's joined, and Parakeet's joined from its parts' checks (when any part has one), each
+    // A group's texts: the main model's joined, and the second's joined from its parts' checks (when any part has one), each
     // part's words dimmed by their confidence and volume where its check has them (trLines)
     function trGroupSaid(g) {
       const checked = g.parts.filter(p => p.check && p.check.text !== undefined);
+      const by = trBy(g);
       if (!checked.length) return trSaid(g.text);
       const part = (p, who) => {
         const cols = (p.check && p.check.alignment) || [];
-        return cols.some(c => c[4]) ? trLines(cols, false)[who] : esc(who ? p.check.text : p.text);
+        return cols.some(c => c[4]) ? trLines(cols, by, false)[who] : esc(who ? p.check.text : p.text);
       };
       const said = g.parts.filter(p => p.text).map(p => part(p, 0)).join(" ");
       const pk = checked.filter(p => p.check.text).map(p => part(p, 1)).join(" ");
-      return `<div class="said two"><span class="who">Canary</span><span>${said || "<i>no words</i>"}</span>
-        <span class="who">Parakeet</span><span class="pk">${pk || "<i>nothing</i>"}</span></div>`;
+      return `<div class="said two"><span class="who">${esc(by.main)}</span><span>${said || "<i>no words</i>"}</span>
+        <span class="who">${esc(by.second)}</span><span class="pk">${pk || "<i>nothing</i>"}</span></div>`;
     }
     function trRow(r) {
       const [label, tone] = TR_OUTCOMES[r.outcome] || [r.outcome, ""];
@@ -953,8 +1037,8 @@
       return `<li class="tr-row${quiet}">
         <div class="top"><time>${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
           <span class="pill">${esc(r.endpoint_name)}</span><span class="pill">${esc(trTarget(r.action))}</span>${heard}
-          <span class="pill ${tone}">${esc(label)}</span>${trVoice(r.speaker)}${trIgnored(r)}${trCheckBadge(r.check, r.text)}${secs ? `<span>${secs}</span>` : ""}</div>
-        ${trSaid(r.text, r.check)}
+          <span class="pill ${tone}">${esc(label)}</span>${trVoice(r.speaker)}${trIgnored(r)}${trCheckBadge(r.check, r.text, trBy(r))}${secs ? `<span>${secs}</span>` : ""}</div>
+        ${trSaid(r.text, r.check, trBy(r))}
         ${r.prompt && TR_PROMPT[r.outcome] ? `<div class="sent">${TR_PROMPT[r.outcome]}: ${esc(r.prompt)}</div>` : ""}
         ${r.reason ? `<div class="why">${esc(r.reason)}</div>` : ""}${trHaiku(r)}
       </li>`;
@@ -993,9 +1077,9 @@
       const ended = g.parts.filter(p => p.prompt && TR_PROMPT[p.outcome]).pop();
       const why = g.parts.map(p => p.reason).filter(Boolean).pop();
       const quiet = Object.keys(g.outcomes).every(o => o === "ignored") ? " quiet" : "";
-      // the agreement over the whole group, how many parts disagree badly on their own, and how many Parakeet heard nothing in
-      const checks = (g.agreement != null ? trBadge(g.agreement, false) : "")
-        + (g.weak ? `<span class="pill warn">${g.weak} × differs</span>` : "") + (g.silent ? trBadge(null, true, g.silent) : "");
+      // the agreement over the whole group, how many parts disagree badly on their own, and how many the second model heard nothing in
+      const checks = (g.agreement != null ? trBadge(g.agreement, false, trBy(g)) : "")
+        + (g.weak ? `<span class="pill warn">${g.weak} × differs</span>` : "") + (g.silent ? trBadge(null, true, trBy(g), g.silent) : "");
       return `<li class="tr-row${quiet}">
         <div class="top"><time>${time(g.start)}${span}</time>
           <span class="pill">${esc(g.endpoint_name)}</span><span class="pill">${g.targets.map(a => esc(trTarget(a))).join(", ")}</span>${heard}<span class="pill ${tone}">${esc(label)}</span>${trGroupVoices(g)}${g.parts.map(trIgnored).join("")}${checks}</div>
@@ -1057,9 +1141,9 @@
     $("trMore").onclick = () => loadTranscripts(true);
 
     // Status tab: the checks of every service (GET /v1/status), refreshed every few seconds while the tab is shown, by
-    // service (serviceOf, below)
+    // service (serviceOf, below). The companion site's state among the settings comes from them too
     async function loadStatus() {
-      if (shown !== "status") return;
+      if (shown !== "status" && open !== "notes") return;
       const AV = window.agentView;
       try {
         const st = await api("/v1/status");
@@ -1070,6 +1154,7 @@
         tile.replaceChildren(AV.icon(worst === "ok" ? "check" : "alert"));
         const look = c.warn + c.down;
         $("statusHead").textContent = statusHeadline(c);
+        $("notesState").textContent = notesState(st.groups);
         $("statusSummary").textContent = [look ? `${look} ${look === 1 ? "thing needs" : "things need"} a look` : `${c.ok} checks ok`,
           `checked ${new Date(st.generated * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`].join(" · ");
         const by = new Map([...SERVICES, OTHER].map(s => [s, []]));
@@ -1081,7 +1166,7 @@
         }
         $("statusList").replaceChildren(...[...by].filter(([, items]) => items.length).map(([svc, items]) =>
           el("section", { className: "sgroup" },
-            el("h3", {}, svc),
+            el("h3", {}, svc, ...(SERVICE_GROUP[svc] ? [el("a", { href: `#/settings/${SERVICE_GROUP[svc]}`, title: `Settings, ${GROUPS[SERVICE_GROUP[svc]].title}` }, "Settings")] : [])),
             ...items.flatMap(it => [
               el("div", { className: "srow" },
                 el("span", { className: `dot ${STATUS_DOT[it.status] || "bad"}`, title: it.status }),
@@ -1097,27 +1182,48 @@
     }
     $("statusRefresh").onclick = loadStatus;
 
-    // Phone setup: the notes site's link as a QR code (GET /v1/phone-setup, this Mac only), drawn here (vendor/qrcode.js)
+    // Phone setup: the companion site's link as a QR code (GET /v1/phone-setup, this Mac only), drawn here (vendor/qrcode.js)
     const hideQr = () => { $("phoneQr").replaceChildren(); $("phoneQrShow").textContent = "Show the QR code"; };
-    // Folders and addresses: a field is filled in when its saved value changes, so not over what is being typed
+    // Companion site and Home Assistant: a field is filled in when its saved value changes, so not over what is being typed
     function showPlaces(config) {
       for (const [id, group, key] of PLACES) {
         const value = (config[group] || {})[key] || "";
         if (value !== shownPlaces[id]) shownPlaces[id] = $(id).value = value;
       }
+      if (!notesBusy) $("notesOn").checked = (config.notes || {}).site_on !== false;
+      if (!notesBusy) $("agentFilesOn").checked = (config.notes || {}).agent_files_everywhere !== false;
     }
-    $("placesSave").onclick = async () => {
-      const folder = shownPlaces.notesFolder, changes = {};
-      for (const [id, group, key] of PLACES) (changes[group] ||= {})[key] = $(id).value;
+    let notesBusy = false; // a change of the switch is on its way
+    async function savePlaces(ids, msg, extra) {
+      const changes = {};
+      for (const [id, group, key] of PLACES) if (ids.includes(id)) (changes[group] ||= {})[key] = $(id).value;
+      if (extra) changes.notes = { ...changes.notes, ...extra };
       try {
         const saved = await api("/v1/config", changes);
-        for (const [id] of PLACES) delete shownPlaces[id]; // as they were saved, tidied
+        for (const id of ids) delete shownPlaces[id]; // as they were saved, tidied
         showPlaces(saved.config);
-        hideQr(); // it was for the old address
-        flash($("placesMsg"), folder === shownPlaces.notesFolder ? "saved, and in use now"
-          : "saved. For the new notes folder, run make notes-restart in Dispatch's folder");
-      } catch (e) { flash($("placesMsg"), e.message, true); }
-      loadStatus();
+        flash(msg, saved.notes_restarts ? "saved: the companion site restarts, which takes a few seconds" : "saved, and in use now");
+      } catch (e) { flash(msg, e.message, true); }
+      setTimeout(loadStatus, 3000);
+    }
+    $("notesSave").onclick = () => { hideQr(); return savePlaces(["notesFolder", "notesSite"], $("notesMsg")); }; // the code was for the old address
+    $("homeSave").onclick = () => savePlaces(["homeUrl"], $("homeMsg"));
+    $("notesOn").onchange = async () => {
+      notesBusy = true;
+      await savePlaces([], $("notesMsg"), { site_on: $("notesOn").checked });
+      notesBusy = false;
+      refresh(); // what is saved, if it failed
+    };
+    $("agentFilesOn").onchange = async () => {
+      notesBusy = true;
+      await savePlaces([], $("notesMsg"), { agent_files_everywhere: $("agentFilesOn").checked });
+      notesBusy = false;
+      refresh();
+    };
+    $("notesRestart").onclick = async () => {
+      try { await api("/v1/notes/restart", {}); flash($("notesMsg"), "restarting: a few seconds"); }
+      catch (e) { flash($("notesMsg"), e.message, true); }
+      setTimeout(loadStatus, 3000);
     };
     $("phoneQrShow").onclick = async () => {
       const box = $("phoneQr");
@@ -1132,36 +1238,50 @@
       $("phoneQrShow").textContent = "Hide the QR code";
     };
     return {
-      show(section) {
-        root.querySelectorAll(".desk-page").forEach(sec => { sec.hidden = sec.dataset.tab !== section; });
+      show(section, group, list) {
+        root.querySelectorAll("[data-tab]").forEach(sec => { sec.hidden = sec.dataset.tab !== section; });
+        root.querySelectorAll(".desk-page[data-group]").forEach(sec => { sec.hidden = sec.dataset.group !== group; });
+        root.querySelector(".settings").classList.toggle("index", list);
+        root.querySelectorAll(".set-nav a").forEach(a => {
+          a.classList.toggle("on", a.dataset.group === group);
+          if (a.dataset.group === group) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+        });
         startEvents();
         refresh(); refreshLog(); refreshWatchdog();
         timers = [setInterval(refresh, 2000), setInterval(refreshLog, 2000), setInterval(refreshWatchdog, 5000),
                   setInterval(loadStatus, 5000)];
         if (section === "transcripts") loadTranscripts(false);
-        if (section === "status") loadStatus();
+        if (section === "status" || group === "notes") loadStatus();
       },
       hide() { holdKey.stop(); stopEpLevel(); clearTimeout(voicesTimer); },
     };
   }
 
-  let page = null; // what build() gives: show(section) and hide()
+  let page = null; // what build() gives: show(section, the settings' group, whether only their list is shown) and hide()
 
   // The service groups its checks by where they are checked; the Status tab shows them by service: Dispatch itself, its
-  // speech in and out, its endpoints, the notes viewer and home control. A group this doesn't know goes under Other,
+  // speech in and out, its endpoints, the companion site and home control. A group this doesn't know goes under Other,
   // its checks named with the group's name ("GPU · Metal memory"), so nothing is left under a heading of its own.
-  const SERVICES = ["Dispatch", "Speech in and out", "Audio endpoints", "Notes viewer", "Home control"];
+  const SERVICES = ["Dispatch", "Speech in and out", "Audio endpoints", "Companion site", "Home control"];
   const OTHER = "Other";
+  const SERVICE_GROUP = { "Speech in and out": "speech", "Audio endpoints": "endpoints", "Companion site": "notes", "Home control": "agents" }; // where its settings are
   const STATUS_DOT = { ok: "ok", warn: "warn", down: "bad" };
-  // [service, the check's name there] for item in the service's group
+  // [service, the check's name there] for item in the service's group. "Notes viewer" is what the service still calls the
+  // companion site's group (its name before): a key, never shown
   function serviceOf(group, item) {
     if (/^Endpoint /.test(item.name)) return ["Audio endpoints", item.name.replace(/^Endpoint /, "")];
-    if (group === "Service" && /speech|voice|VAD|Kokoro|Parakeet|Canary/i.test(item.name)) return ["Speech in and out", item.name];
-    if (group === "Launch agents" && item.name === "local.dispatch-notes") return ["Notes viewer", item.name];
-    if (["Launch agents", "Watchdog", "Service", "Logs"].includes(group)) return ["Dispatch", item.name];
-    if (group === "Notes viewer") return ["Notes viewer", item.name];
+    if (group === "Service" && /speech|voice|VAD|Kokoro/i.test(item.name)) return ["Speech in and out", item.name];
+    if (group === "App" && item.name === "local.dispatch-notes") return ["Companion site", item.name];
+    if (["App", "Watchdog", "Service", "Logs"].includes(group)) return ["Dispatch", item.name];
+    if (group === "Notes viewer") return ["Companion site", item.name];
     if (["House agent", "Home Assistant"].includes(group)) return ["Home control", item.name];
     return [OTHER, group && group !== item.name ? `${group} · ${item.name}` : item.name];
+  }
+  // The companion site's state in a line, from its checks: the public address's when it has one, else this Mac's own
+  function notesState(groups) {
+    const items = groups.filter(g => g.name === "Notes viewer").flatMap(g => g.items);
+    const it = items.find(i => /^Public/.test(i.name)) || items.find(i => /^On this Mac/.test(i.name));
+    return it ? `${it.detail}${/^Public/.test(it.name) ? "" : ", with no public address"} · port 8890` : "not known";
   }
   // The headline over the checks, from their counts {ok, warn, down}: what is down, else what warns, else all is well
   function statusHeadline(c) {
@@ -1189,22 +1309,32 @@
     const j = r.haiku;
     if (!j) return null;
     const one = a => `${a.verdict || a.error || "no answer"} (${a.s} s${a.late ? ", too late" : ""})`;
-    return { said: `Haiku: first sentence ${one(j.sentence)}, whole prompt ${one(j.full)}`, would: !!j.would_drop && r.outcome !== "rejected" };
+    // until second opinions were on request, it had the second model's text too
+    const old = j.heard_by === "main" ? "" : " (with a second model's text)";
+    return { said: `Haiku: first sentence ${one(j.sentence)}, whole prompt ${one(j.full)}${old}`, would: !!j.would_drop && r.outcome !== "rejected" };
   }
 
   window.deskView = {
     SECTIONS,
+    GROUPS,
+    MARKUP,
+    movedTo,
     serviceOf,
     statusHeadline,
+    notesState,
     trSignal,
     haikuWords,
-    // Shows section (one of SECTIONS) in app
-    mount(section, app) {
+    // Shows section (one of SECTIONS) in app. group: the settings' group; without one, a wide window (wide) shows the one
+    // seen last, and a narrow one the list of them
+    mount(section, app, group, wide) {
       if (!root) page = build();
       stop();
       shown = section;
+      open = section !== "settings" ? null : Object.hasOwn(GROUPS, group || "") ? group : wide ? last : null;
+      if (open) last = open;
       app.replaceChildren(root);
-      page.show(section);
+      page.show(section, open, section === "settings" && !open);
+      if (section === "settings") app.scrollTop = 0;
     },
     stop,
   };
@@ -1212,7 +1342,7 @@
   // Stops the polling and the events: another section is shown
   function stop() {
     if (page && shown) page.hide();
-    shown = null;
+    shown = open = null;
     timers.forEach(clearInterval);
     timers = [];
     if (events) events.close();

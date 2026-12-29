@@ -12,11 +12,12 @@
 
   // Where a prompt came from. Dispatch tells Claude in the UserPromptSubmit hook's context (prompt_meta.py), which the
   // transcript has after the prompt and agent.messages passes on as a "context" message:
-  // "Dispatch: from Office · heard 4c26f5 · 94% agree" ("· unchecked": spoken, but Parakeet didn't check it in time).
+  // "Dispatch: from Office · heard 4c26f5 · 94% agree" ("94% agree": from when a second
+  // model heard every prompt; now it is "unchecked", and "· second opinion: ..." says how Claude can ask for one).
   // Older prompts had it typed in: "[from Office] what time is it [heard 4c26f5: 94% agree]".
-  const CONTEXT = /^Dispatch: from (.+?)(?: · (?:heard [0-9a-f]+ · )?(?:(\d+)% agree|(unchecked))(?: · check: (.+))?)?$/
+  const CONTEXT = /^Dispatch: from (.+?)(?: · (?:heard [0-9a-f]+ · )?(?:(\d+)% agree|(unchecked))(?: · check: (.+?))?(?: · second opinion: .+)?)?$/
   const FROM = /^\s*\[from ([^\]]+)\]\s*/
-  const HEARD = /\s*\[heard (?:[0-9a-f]+: (?:(\d+)% agree|unchecked)(?:, check: ([^\]]+))?|unchecked)\]\s*$/
+  const HEARD = /\s*\[heard (?:[0-9a-f]+: (?:(\d+)% agree|unchecked)(?:, check: ([^\]]+?))?(?:, second opinion on request)?|unchecked)\]\s*$/
 
   // A prompt to look at before acting ends with why: "· check: wake word mid-sentence" (rules.py).
   // A context line -> {endpoint, agree (percent or null), spoken, check (if marked)}, or null
@@ -55,11 +56,11 @@
     return out
   }
 
-  // The caption under a prompt's bubble: "Office · 96% agree", "Office · unchecked", "Office" (typed on an
-  // endpoint's page); "" when Dispatch didn't send it (typed at the keyboard)
+  // The caption under a prompt's bubble: "Office", "Office · check: wake word missing", "Office · 96% agree" (an older
+  // prompt, see above); "" when Dispatch didn't send it (typed at the keyboard)
   function fromCaption (from) {
     if (!from || !from.endpoint) return ''
-    return [from.endpoint, from.agree != null ? `${from.agree}% agree` : from.spoken ? 'unchecked' : null, from.check && `check: ${from.check}`]
+    return [from.endpoint, from.agree != null ? `${from.agree}% agree` : null, from.check && `check: ${from.check}`]
       .filter(Boolean).join(' · ')
   }
 
@@ -102,7 +103,8 @@
       case 'submitted':
         return state === 'listening' ? { ...hud, state: 'sending', text: ev.text, partial: '' } : hud
       case 'agent':
-        return state === 'sending' && ev.did === 'send' ? { ...hud, state: 'sent' } : hud
+        if (state === 'sending' && ev.did === 'hold') return { ...hud, held: true }
+        return state === 'sending' && (ev.did === 'send' || ev.did === 'answer') ? { ...hud, state: 'sent' } : hud
       case 'command':
         return hudCommand(hud, ev, closed)
       case 'agent-transcript': { // what the Agent tab shows from here on, less the prompt the HUD already has
@@ -195,8 +197,17 @@
   const COMMAND_LINGER = { done: 8000, failed: 15000 }
   const CARD_LINGER = { set: 6000, cancelled: 5000, rang: 20000, ran: 15000, missed: 15000, refused: 10000 }
 
+  // The HUD for the questions that are open (the service's asks events, asks.js): they show in the conversation that is
+  // up, and with none up, in one of their own (state "asks"), which goes when they are answered.
+  function hudAsks (hud, asks, dir) {
+    if (hud && hud.state === 'asks') return asks.length ? hud : null
+    if (hud || !asks.length) return hud
+    return { state: 'asks', where: dir.replace(/\/+$/, '').split('/').pop(), dir, text: '', partial: '', replies: [], earlier: [], cards: [] }
+  }
+
   // How long the HUD stays up as it is, in ms (null: until something changes): long enough to read the reply.
   function hudLinger (hud) {
+    if (hud.state === 'asks') return null
     if (hud.state === 'listening') return null
     if (hud.state === 'command') return COMMAND_LINGER[hud.command.state] || 10 * 60 * 1000 // (a safety net: no outcome came)
     const cards = hud.cards || []
@@ -226,6 +237,8 @@
         failed ? [c.detail] : [c.detail || (c.said && `“${c.said}”`), hud.where, opts.place],
         { tone: failed ? 'bad' : busy ? '' : 'ok', live: failed ? '' : busy ? 'spin' : 'ok' })
     }
+    if (hud.state === 'sending' && hud.held) return bar('go', 'Held until you answer', [`for ${hud.where}`])
+    if (hud.state === 'asks') return bar('worker', null, [], { tone: 'need' })
     if (hud.state === 'sending') return bar('go', 'Sending', [`to ${hud.where}`, opts.place], { live: 'spin' })
     if (hud.state === 'failed') return bar('x', 'Not sent', [hud.message], { tone: 'bad' })
     if (hud.state === 'notice') {
@@ -271,15 +284,17 @@
     return out
   }
 
-  // The earlier prompts and replies as the one-liners above the well, the last n: [{who, text}] (a worker's report as
-  // "worker"; tool calls left out)
+  // The earlier prompts and replies as the one-liners above the well, the last n: [{who, text}] (a worker's report by
+  // its title and how it went; tool calls left out)
   function hudEarlier (earlier, where, n = 4) {
     const plain = s => String(s || '').replace(/[`*_#>]+/g, '').replace(/\s+/g, ' ').trim()
     return earlier.map(m => {
       if (m.role === 'assistant') return { who: where, text: plain(m.text) }
       if (m.role !== 'user') return null
-      const r = workerReport(m.text)
-      return r ? { who: 'worker', text: `${r.title || r.id} ${r.status}` } : { who: 'You', text: plain(promptTags(m.text).text) }
+      const r = workerReport(m.text), s = scheduledRequest(m.text)
+      return r ? { who: `Worker report: ${r.title || r.id}`, text: r.status }
+        : s ? { who: 'Scheduled request', text: clip(plain(s.request), 90) }
+          : { who: 'You', text: plain(promptTags(m.text).text) }
     }).filter(x => x && x.text).slice(-n)
   }
 
@@ -433,16 +448,34 @@
   // A worker's report as the supervisor pastes it into the agent's session (work.report_text):
   // [from X] [worker <id> "<title>" done|failed[ (follow-up)]] <result> (Task: … Full result: dispatch work show <id>)
   // -> {id, title, status: 'done' | 'failed' | 'follow-up', failed, from, result, text}, or null for any other prompt
-  const REPORT = /^(?:\[from ([^\]]*)\]\s*)?\[worker (\S+?)(?: "(.*)")? (done|failed)( \(follow-up\))?\]\s*([\s\S]*)$/
+  const REPORT = /^(?:\[from ([^\]]*)\]\s*)?\[worker (\S+?)(?: "(.*?)")? (done|failed)( \(follow-up\))?\]\s*([\s\S]*)$/
   function workerReport (text) {
     const m = REPORT.exec(String(text || ''))
-    if (!m) return null
+    if (!m || !/Full result: [^\n)]*\)\s*$/.test(m[6])) return null
     const [, from, id, title, status, followUp, rest] = m
     const tail = rest.lastIndexOf(' (Task: ')
     return {
       id, title: title || '', from: from || '', status: status === 'failed' ? 'failed' : followUp ? 'follow-up' : 'done',
       failed: status === 'failed', result: (tail >= 0 ? rest.slice(0, tail) : rest).trim(), text: String(text)
     }
+  }
+
+  // A scheduled request as the agent words one for itself (dispatch schedule): "Scheduled by Ian: check the log"
+  // -> {by, request}, or null for any other prompt (pasted.py)
+  const SCHEDULED = /^(?:\[from [^\]]*\]\s*)?Scheduled by ([^:\n]{1,60}):\s*(\S[\s\S]*)$/
+  function scheduledRequest (text) {
+    const m = SCHEDULED.exec(String(text || ''))
+    return m && { by: m[1].trim(), request: m[2].trim() }
+  }
+
+  // A prompt in the HUD's well or on a schedule card: a scheduled request in a line, any other as it is
+  const wellText = text => {
+    const s = scheduledRequest(text)
+    return s ? `Scheduled request: ${clip(s.request, 90)}` : text
+  }
+  const cardPrompt = text => {
+    const s = scheduledRequest(text)
+    return s ? clip(s.request, 90) : text
   }
 
   // Messages and schedule cards in time order: a card (at, epoch seconds) goes before the first message after it;
@@ -480,7 +513,7 @@
     const [icon, kind] = KIND[e.kind] || ['•', e.kind || 'Schedule']
     const state = ev.event
     const live = state === 'set' || (e.rule && state !== 'cancelled')
-    const title = e.label || (e.kind === 'action' ? e.prompt : null) || kind
+    const title = e.label || (e.kind === 'action' ? cardPrompt(e.prompt) : null) || kind
     const facts = [kind, e.endpoint_name || e.endpoint, e.rule ? `repeats ${e.rule.text || ''}`.trim() : null,
       live ? `next ${clock(e.next_due)}` : null, ev.late >= 60 ? `missed by ${ago(ev.late)}` : null].filter(Boolean)
     const body = [
@@ -490,7 +523,7 @@
         el('span', { className: `sched-state ${state}` }, STATE[state] || state)),
       el('div', { className: 'sched-meta' }, facts.join(' · '))
     ]
-    if (e.kind === 'action') body.push(el('div', { className: 'sched-prompt' }, `→ ${e.target || '?'}${e.label ? ': ' + (e.prompt || '') : ''}`))
+    if (e.kind === 'action') body.push(el('div', { className: 'sched-prompt' }, `→ ${e.target || '?'}${e.label ? ': ' + cardPrompt(e.prompt || '') : ''}`))
     if (ev.result) body.push(el('div', { className: 'sched-meta' }, ev.result))
     if (live) {
       const count = el('span', { className: 'sched-left', title: clock(e.next_due) }, left(e.next_due - Date.now() / 1000))
@@ -549,15 +582,15 @@
         : w.delivered === false ? 'report not delivered' : w.doing || ''
     return {
       kind: 'worker', running, dot: running ? 'warn' : WORKER_OK.includes(w.status) ? 'ok' : 'bad',
-      title: w.title || w.label || clip(w.prompt, 60), tip: w.prompt || '', meta, doing
+      title: w.title || w.label || clip(w.prompt, 60), tip: w.prompt || '', meta, doing, ...(w.needs ? { needs: true } : {})
     }
   }
 
   // A card from its facts (the HUD's: it takes no clicks)
   function entryCard (f) {
-    return el('li', { className: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? '' : ' finished'}`, title: f.tip },
+    return el('li', { className: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? '' : ' finished'}${f.needs ? ' needs' : ''}`, title: f.tip },
       el('div', { className: 'top' }, el('span', { className: 'dot ' + f.dot }), el('span', { className: 'title' }, f.title),
-        ...(f.kind === 'worker' ? [el('span', { className: 'tag' }, 'worker')] : [])),
+        ...(f.needs ? [el('span', { className: 'pill need' }, 'needs you')] : f.kind === 'worker' ? [el('span', { className: 'tag' }, 'worker')] : [])),
       el('div', { className: 'meta' }, f.meta),
       el('div', { className: 'doing' }, f.doing))
   }
@@ -577,7 +610,7 @@
     entryCard(kind === 'worker' ? workerFacts(entry) : subagentFacts(entry)))
 
   Object.assign(exports, {
-    markdown, hudUpdate, hudThinking, hudLinger, workerReport, message, merge,
+    markdown, hudUpdate, hudAsks, hudThinking, hudLinger, workerReport, scheduledRequest, wellText, cardPrompt, message, merge,
     promptFrom, promptTags, withFrom, fromCaption,
     scheduleCard, tick, subagentFacts, workerFacts, hudEntries, entryItems,
     elapsed, sameDir, left, hudBar, cardIcon, cardTone, toolIcon, hudSteps, hudEarlier, meterLevel

@@ -83,6 +83,7 @@
       kind: 'worker', running, dot: running ? 'warn' : WORKER_OK.includes(w.status) ? 'ok' : 'bad',
       title: w.title || w.label || clip(w.prompt, 60) || w.id, tip: w.prompt || '', meta, doing,
       dismissable: WORKER_DISMISSABLE.includes(w.status),
+      ...(w.needs ? { needs: true } : {}), // it asks something (asks.js)
     };
   }
 
@@ -104,17 +105,44 @@
 
   // A worker's report as the supervisor pastes it into the agent's session (work.report_text):
   // [from X] [worker <id> "<title>" done|failed[ (follow-up)]] <result> (Task: … Full result: dispatch work show <id>)
-  // -> {id, title, status, failed, from, result, text}, or null for any other prompt (agent_view.worker_report)
-  const REPORT = /^(?:\[from ([^\]]*)\]\s*)?\[worker (\S+?)(?: "(.*)")? (done|failed)( \(follow-up\))?\]\s*([\s\S]*)$/;
+  // -> {id, title, status, failed, from, result, text}, or null for any other prompt (pasted.split)
+  const REPORT = /^(?:\[from ([^\]]*)\]\s*)?\[worker (\S+?)(?: "(.*?)")? (done|failed)( \(follow-up\))?\]\s*([\s\S]*)$/;
   function workerReport(text) {
     const m = REPORT.exec(String(text || ''));
-    if (!m) return null;
+    if (!m || !/Full result: [^\n)]*\)\s*$/.test(m[6])) return null;
     const [, from, id, title, status, followUp, rest] = m;
     const tail = rest.lastIndexOf(' (Task: ');
     return {
       id, title: title || '', from: from || '', status: status === 'failed' ? 'failed' : followUp ? 'follow-up' : 'done',
       failed: status === 'failed', result: (tail >= 0 ? rest.slice(0, tail) : rest).trim(), text: String(text),
     };
+  }
+
+  // A scheduled request's text in short: {title, about, more}. The title is its label or the start of its text (the first
+  // sentence, when that is short), about what comes next, a line or two; more: that isn't all of it, so the full text goes
+  // behind a dropdown. "Scheduled by Ian:", as the agent starts one, is left out.
+  const TITLE_MAX = 70;
+  const ABOUT_MAX = 75;
+  const wordEnd = (s, n) => { // where to cut s to at most n characters, the … after it among them
+    const space = s.lastIndexOf(' ', n - 1);
+    return space > n / 2 ? space : n - 1;
+  };
+  function requestFacts(text, label = '') {
+    const all = String(text || '').replace(/^\s*(?:\[from [^\]]*\]\s*)?Scheduled by [^:\n]{1,60}:\s*(?=\S)/, '').replace(/\s+/g, ' ').trim();
+    let title = String(label || '').trim();
+    let rest = all;
+    if (!title) {
+      const first = /^(.{8,70}?)(?:[.!?](?= ["'(]?[A-Z0-9])|[:;](?= ))/.exec(all);
+      if (all.length <= TITLE_MAX) [title, rest] = [all, ''];
+      else if (first) [title, rest] = [first[0].replace(/[.:;]$/, ''), all.slice(first[0].length).trim()];
+      else {
+        const at = wordEnd(all, TITLE_MAX);
+        [title, rest] = [`${all.slice(0, at)}…`, `…${all.slice(at).trim()}`];
+      }
+    }
+    const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+    const more = rest.length > ABOUT_MAX;
+    return { title: capital(title), about: capital(more ? `${rest.slice(0, wordEnd(rest, ABOUT_MAX))}…` : rest), more };
   }
 
   // ---- drawn -------------------------------------------------------------------------------------------------
@@ -132,6 +160,7 @@
     mic: '<path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     tool: '<circle cx="12" cy="12" r="3"/>',
     check: '<path d="m5 12 5 5 9-10"/>',
+    ask: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 16.8v.2"/>',
     alert: '<path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.5"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     right: '<path d="m9 6 6 6-6 6"/>',
@@ -143,6 +172,8 @@
     mac: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
     home: '<path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10"/>',
     phone: '<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/>',
+    wave: '<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>',
+    person: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
     speaker: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
     stop: '<path d="M9 6v12M15 6v12"/>',
     restart: '<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v4h4"/>',
@@ -226,36 +257,52 @@
       tile(TOOL_ICON[toolParts(now.text).tool] || 'tool', busy), what(now));
   }
 
-  // A worker's report to the agent: one line until tapped, then all of it; its title opens the worker's transcript
-  // (workerLink(id) gives the link, or nothing where it can't open); it stays open as the conversation is redrawn
-  function reportNode(t, when, workerLink, opened) {
-    const r = t.report;
-    const key = `report|${r.id}|${t.time}`;
-    const name = r.title || r.id;
-    const href = workerLink && workerLink(r.id);
-    const title = href
-      ? h('a', { class: 'name', href, onclick: (e) => e.stopPropagation() }, name)
-      : h('span', { class: 'name' }, name);
-    const failed = r.status === 'failed';
-    return h('div', { class: 'turn report' },
-      h('details', { class: `report-card${failed ? ' failed' : ''}`, open: opened.has(key), ontoggle: toggles(key, opened) },
-        h('summary', null,
-          h('span', { class: 'tile wk' }, icon('worker')),
-          h('span', { class: 'rmain' },
-            h('span', { class: 'rtop' }, title, h('span', { class: `pill ${failed ? 'bad' : 'ok'}` }, r.status)),
-            h('span', { class: 'clip' }, r.result)),
-          icon('down')),
-        h('div', { class: 'report-full' }, t.text)),
+  // A prompt that isn't the user's own words, as a small card: what it is, its title and how it went; all of its text
+  // opens under it, and stays open as the conversation is redrawn
+  // (text is empty when the card says it all already: nothing opens)
+  function promptCard({ key, glyph, label, title, pill, about, failed, text }, when, opened) {
+    const head = [h('span', { class: 'tile wk' }, icon(glyph)),
+      h('span', { class: 'rmain' }, h('span', { class: 'rlabel' }, label), h('span', { class: 'rtop' }, title, pill),
+        about ? h('span', { class: 'rabout' }, about) : null)];
+    const cls = `report-card${failed ? ' failed' : ''}`;
+    return h('div', { class: `turn report${about ? ' long' : ''}` },
+      text ? h('details', { class: cls, open: opened.has(key), ontoggle: toggles(key, opened) },
+        h('summary', null, ...head, icon('down')), h('div', { class: 'report-full' }, text))
+        : h('div', { class: `${cls} whole` }, h('div', { class: 'rhead' }, ...head)),
       when);
   }
 
-  // One turn of a conversation: {role, text, time, endpoint?, tools, calls?, report?}. A prompt says where it came from
+  // A worker's report to the agent; its title opens the worker's transcript (workerLink(id) gives the link, or nothing
+  // where it can't open)
+  function reportNode(t, when, workerLink, opened) {
+    const r = t.report;
+    const name = r.title || r.id;
+    const href = workerLink && workerLink(r.id);
+    const failed = r.status === 'failed';
+    return promptCard({
+      key: `report|${r.id}|${r.status}|${t.time}`, glyph: failed ? 'alert' : 'worker', label: 'Worker report', failed, text: t.text,
+      title: href ? h('a', { class: 'name', href, onclick: (e) => e.stopPropagation() }, name) : h('span', { class: 'name' }, name),
+      pill: h('span', { class: `pill ${failed ? 'bad' : 'ok'}` }, r.status),
+    }, when, opened);
+  }
+
+  // A scheduled request (dispatch schedule) the agent was given when it was due
+  function scheduledNode(t, when, opened) {
+    const f = requestFacts(t.scheduled.request);
+    return promptCard({
+      key: `scheduled|${t.time}|${clip(t.text, 80)}`, glyph: 'clock', label: 'Scheduled request', about: f.about,
+      title: h('span', { class: 'name' }, f.title), text: f.more ? t.text : '',
+    }, when, opened);
+  }
+
+  // One turn of a conversation: {role, text, time, endpoint?, tools, calls?, report?, scheduled?}. A prompt says where it came from
   // under it; a reply is its steps, then what it said, then when and how many steps. opts: markdown(text) -> Node,
   // clock(time) -> its stamp, workerLink(id) -> a worker's transcript, opened
   function turnNode(t, opts) {
     const opened = opts.opened || new Set();
     const clock = t.time ? opts.clock(t.time) : '';
     if (t.role === 'user' && t.report) return reportNode(t, clock ? h('div', { class: 'stamp' }, clock) : null, opts.workerLink, opened);
+    if (t.role === 'user' && t.scheduled) return scheduledNode(t, clock ? h('div', { class: 'stamp' }, clock) : null, opened);
     if (t.role === 'user') {
       const src = [t.endpoint, clock].filter(Boolean).join(' · ');
       return h('div', { class: 'turn user' }, h('div', { class: 'bubble' }, t.text),
@@ -285,6 +332,20 @@
         busy ? null : failed ? h('span', { class: 'pill bad' }, 'failed') : h('span', { class: 'okmark', title: 'done' }, icon('check'))));
   }
 
+  // Prompts that wait until the question is answered: those Dispatch holds ({text, at}), then the ones just sent from here that it
+  // doesn't list yet (each of its texts stands for one of them)
+  function heldNodes(held, sent) {
+    const left = held.map((p) => plain(p.text));
+    const mine = sent.filter((p) => {
+      const at = left.findIndex((t) => t.includes(plain(p.text)));
+      if (at >= 0) left.splice(at, 1);
+      return at < 0;
+    });
+    const words = (text) => String(text).replace(/^\s*\[from [^\]]+\]\s*/, '').replace(/\s*\[heard [^\]]+\]\s*$/, '');
+    return [...held.map((p) => words(p.text)), ...mine.map((p) => p.text)].map((text) => h('div', { class: 'turn user pending held' },
+      h('div', { class: 'bubble' }, clip(text, 400)), h('div', { class: 'stamp' }, icon('stop'), 'held until you answer')));
+  }
+
   // The turns with the commands among them by time, as {turn} and {command}; one still under way is last
   function withCommands(turns, commands = []) {
     const busy = (c) => c.state === 'running' || c.state === 'waiting';
@@ -308,11 +369,12 @@
   // when done, a pill when it failed), its meta line and what it is doing. open (optional) makes it a button; extra is
   // drawn under it (a sub-agent's report)
   function entryCard(f, open, extra) {
-    const state = f.running ? h('span', { class: 'spin', title: 'running' })
+    const state = f.needs ? h('span', { class: 'pill need' }, 'needs you')
+      : f.running ? h('span', { class: 'spin', title: 'running' })
       : f.dot === 'ok' ? h('span', { class: 'okmark', title: 'done' }, icon('check'))
         : h('span', { class: 'pill bad' }, 'failed');
     return h('li', {
-      class: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? ' run' : ' finished'}${open ? ' clickable' : ''}`,
+      class: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? ' run' : ' finished'}${f.needs ? ' needs' : ''}${open ? ' clickable' : ''}`,
       title: f.tip || null, role: open ? 'button' : null, tabindex: open ? '0' : null, onclick: open || null,
       onkeydown: open ? (e) => { if (e.key === 'Enter') open(e); } : null,
     },
@@ -368,7 +430,7 @@
 
   Object.assign(exports, {
     sentNow, stillWaiting,
-    h, sameDir, elapsed, clip, subagentFacts, workerFacts, runningCount, grouped, workerReport,
-    toolCall, toolRun, stepLine, reportNode, turnNode, commandNode, withCommands, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
+    h, sameDir, elapsed, clip, subagentFacts, workerFacts, runningCount, grouped, workerReport, requestFacts,
+    toolCall, toolRun, stepLine, reportNode, scheduledNode, turnNode, commandNode, withCommands, heldNodes, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
   });
 })(typeof module !== 'undefined' ? module.exports : (window.agentView = {}));

@@ -19,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dispatch import echo, prompt_meta, rules  # noqa: E402
 from dispatch.tts import SR, TTS, Job  # noqa: E402
 from dispatch.voice.dictation import Commands, Dictation, wake_phrase  # noqa: E402
-from test_false_wake import Checker  # noqa: E402
 from test_wake_window import Speech, TaggedTarget, hear, make_vi, states  # noqa: E402
 
 
@@ -95,14 +94,12 @@ class Heard(unittest.TestCase):
         vi.target = TaggedTarget()
         vi.target.enter = lambda: self.entered.append(vi.target.text)
         vi.dictation = Dictation(vi.target)
-        vi.checker = None
         self.saying = []
         vi.spoken = lambda at: self.saying
 
     def hear(self, text, said=None):
         if said is not None:
             self.saying = [said]
-        self.vi.checker = Checker(text)
         hear(self.vi, Speech.blocks(text) + Speech.silence())
 
     def silent(self):
@@ -115,7 +112,7 @@ class Heard(unittest.TestCase):
         [r] = self.kept
         self.assertEqual((r["outcome"], r["wake"], r["reason"]), ("rejected", "computer", rules.OWN_VOICE))
         self.assertIn("other computer", r["text"])
-        self.assertIn("text", r["check"])  # Parakeet's text too
+        self.assertNotIn("check", r)  # nothing had another model hear it
 
     def test_without_the_rules_it_woke(self):
         self.vi.false_wake_rules = False

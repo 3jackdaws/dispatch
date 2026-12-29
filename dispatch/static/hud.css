@@ -121,7 +121,7 @@ body:is(.failed, .command-failed) #bar .part { white-space: normal; }
 
 /* What's under it: the newest always shows, when it's all too tall the oldest go off the top */
 #body { flex: 0 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 6px 4px 4px; }
-#body:has(#log:empty):has(#tiles:empty) { display: none; }
+#body:has(#log:empty):has(#tiles:empty):has(#asks:empty) { display: none; }
 #log { flex: none; gap: 4px; }
 #log:empty { display: none; }
 #log li { max-width: none; }
@@ -195,6 +195,8 @@ li.step.command-step .l b { color: var(--on-slab); font-weight: 600; }
 /* a worker's report: a step with the worker's tile, its title and how it went */
 #log li.step.report { border: 1px dashed var(--line); background: var(--panel); }
 li.step.report .l b { color: var(--on-slab); font-weight: 600; }
+#log li.step.report.failed { border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+li.step.report.failed .t { color: var(--bad); }
 
 /* the sub-agents and workers: tiles side by side */
 #tiles { flex: none; list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px;
@@ -213,3 +215,21 @@ li.step.report .l b { color: var(--on-slab); font-weight: 600; }
 #tiles li.subagent .doing { margin-top: 6px; font: 11px/1.35 var(--mono); color: var(--on-slab-2); -webkit-line-clamp: 2;
   display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
 #tiles li.subagent .doing:empty { display: none; }
+
+/* what a session asks (asks.css), on the glass */
+#glyph.need { color: var(--warn); }
+#asks { flex: none; padding: 0 2px;
+  --well: rgba(255, 255, 255, 0.1); --well-2: rgba(255, 255, 255, 0.17); --rim: rgba(255, 255, 255, 0.1); --rim-2: rgba(255, 255, 255, 0.2);
+  --code: rgba(0, 0, 0, 0.28); --code-ink: var(--on-slab); --muted: var(--on-slab-2); }
+#asks .ask { margin: 8px 0 4px; cursor: default; }
+#asks .report-card { border-radius: 16px; background: var(--tile); }
+#asks .rhead { display: flex; align-items: center; gap: 8px 10px; padding: 10px 12px 10px 10px; }
+#asks .tile { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; }
+#asks .rmain { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#asks .rlabel, #asks .rabout { font-size: 12px; color: var(--on-slab-2); }
+#asks .ask-full { max-height: 180px; }
+#asks .ask-body { padding: 0 12px 12px 50px; } #asks .ask-say { padding: 0 12px 10px 50px; }
+#asks .ask-btn { min-height: 30px; border-radius: 10px; font-size: 13px; }
+#asks .ask-acts { flex: none; } #asks .ask.permission .ask-acts .ask-btn:not(.press) { flex: none; }
+#tiles li.subagent .pill.need { margin-left: auto; text-transform: none; letter-spacing: 0; }
+#body:has(#asks:not(:empty)) { overflow-y: auto; } /* more than fits: it scrolls while the mouse is over a card */

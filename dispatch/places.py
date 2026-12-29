@@ -1,14 +1,18 @@
 """The folders and addresses a user sets ("notes" and "home" in config.json), read here by everything that needs them. Each
 is empty until it's set, and then has the default given here. Stdlib only.
 
-folder: the notes folder (~/notes), for the notes viewer, the reports of workers and a new user's wake phrase.
-site: the public address of the notes viewer (notes_viewer/), which the phone opens, empty until it's set. The site's token
+folder: the notes folder (~/notes), for the companion site, the reports of workers and a new user's wake phrase.
+site: the public address of the companion site (notes_viewer/), which the phone opens, empty until it's set. The site's token
 goes to that address, so only a plain https one counts.
-token_file: where the token is kept, for the notes viewer (which makes it), the service, the app, the Shortcut builder and
+agent_files_everywhere: whether the companion site gives the files agents work on outside the notes folder (notes_viewer/agent_files.py)
+to anyone but this Mac. On unless it is switched off.
+site_on: whether the companion site answers anyone but this Mac: the phone, the home network, the public address. On unless
+it is switched off.
+token_file: where the token is kept, for the companion site (which makes it), the service, the app, the Shortcut builder and
 the Makefile (python -m dispatch.places prints the path).
 home url: Home Assistant's address, for Assist, the house agent and the status check.
 
-The notes viewer reads its folder and the token's file when it starts, the service and the app the token's file.
+The companion site reads its folder and the token's file when it starts, the service and the app the token's file.
 """
 import json
 import os
@@ -19,15 +23,15 @@ from urllib.parse import urlsplit
 from . import config
 
 EXAMPLE = "https://notes.example.com"
-UNSET = f"the notes site's address isn't set: set it on the Status tab, such as {EXAMPLE}"
+UNSET = f"the companion site's address isn't set: set it in Settings, Companion and phone, such as {EXAMPLE}"
 HOME_URL = "http://homeassistant.local:8123"  # where a Home Assistant is unless told otherwise
 CODE = Path(__file__).resolve().parents[1]  # the checkout, or its copy in Dispatch.app
 HOST = re.compile(r"(?!-)[a-z0-9-]+(\.[a-z0-9-]+)*")
 
 
 def clean_site(text):
-    """The notes site's address as typed -> "https://host" or "https://host:port", or "" for none (see _origin)."""
-    return _origin(text, "the notes site's address", EXAMPLE, {"https": 443})
+    """The companion site's address as typed -> "https://host" or "https://host:port", or "" for none (see _origin)."""
+    return _origin(text, "the companion site's address", EXAMPLE, {"https": 443})
 
 
 def clean_home(text):
@@ -69,6 +73,57 @@ def site(settings=None):
     """The address in settings (the whole config; None reads the file), "" when it isn't set. ValueError when it is set to
     something that can't be used (an edit by hand)."""
     return clean_site(_group("notes", settings).get("site"))
+
+
+def clean_agent_files(value):
+    if not isinstance(value, bool):
+        raise ValueError("files from agents are either open on other devices (true) or not (false)")
+    return value
+
+
+def clean_on(value):
+    if not isinstance(value, bool):
+        raise ValueError("the companion site is either on (true) or off (false)")
+    return value
+
+
+_site_on = {"stamp": None, "on": False}  # as the file had it when it was last read
+
+
+def site_on(settings=None):
+    """Whether the companion site is on. None reads the file when it has changed, so this can be asked for every request. Only
+    true, or nothing set, is on: a file that can't be read leaves it as it was, and off at the start."""
+    if settings is not None:
+        return _group("notes", settings).get("site_on", True) is True
+    return _switch(_site_on, site_on)
+
+
+_agent_files = {"stamp": None, "on": False}
+
+
+def agent_files_everywhere(settings=None):
+    """Whether other devices get the files agents work on outside the notes folder too; read as site_on is."""
+    if settings is not None:
+        return _group("notes", settings).get("agent_files_everywhere", True) is True
+    return _switch(_agent_files, agent_files_everywhere)
+
+
+def _switch(kept, read):
+    """A switch as the settings file has it now: read(settings), asked again when the file has changed. kept: its last value."""
+    try:
+        st = os.stat(config.PATH)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return kept["on"]
+    stamp = (config.PATH, st.st_mtime_ns, st.st_size, st.st_ino)
+    if stamp != kept["stamp"]:
+        try:
+            with open(config.PATH, encoding="utf-8") as f:
+                kept.update(stamp=stamp, on=read(json.load(f)))
+        except (OSError, ValueError, AttributeError):
+            pass
+    return kept["on"]
 
 
 def home_url(settings=None):

@@ -1,14 +1,19 @@
-# Notes viewer security
+# Companion site security
 
 - **Token**: `notes-viewer.token` (gitignored, created with mode 600 on first run; the `notes` `token_file` setting moves it, see the README's Config).
   It is compared in constant time and accepted as `?token=` or as the cookie `nv_auth` (and, on the iPhone Shortcut's
-  route only, as `Authorization: Bearer`, see below). Anyone with it can read the notes folder.
+  route only, as `Authorization: Bearer`, see below). Anyone with it can read the notes folder, and the files agents work on (below, "Files from agents") unless that is switched off.
+- **The switch**: with the `notes` `site_on` setting off, the server listens on 127.0.0.1 only and answers only the Mac itself (below, "From the
+  Mac itself"), with 403 to anything else, whatever its token, path or method, before anything else is looked at. Both are needed: a
+  tunnel's connector on this Mac connects from loopback. The setting is read for each request; one that isn't `true` counts as off, and a
+  settings file that can't be read leaves it as it was (off, at the start). Anyone with the token can switch it off
+  (`POST /api/voice/site`, exactly `{"on": false}`); only the Mac's own page can switch it on.
 - **Read-only, except the controls**: GET and HEAD only. The exceptions are POST on `/api/voice/...`, the voice
   controls and the text box, and POST and DELETE on `/api/desk/...` (the Mac's tabs, below), which also require the
   header `X-Notes-Viewer: 1` (the Shortcut's route instead takes the token only as a Bearer header). A cross-site form
   cannot send that header, and a cross-site fetch would need a CORS preflight this server never answers. The notes folder itself is
   never written.
-- **Voice controls are an allowlist**: `service/start|stop|restart`, and `endpoints/<id>` with only `enabled`, `input`
+- **Voice controls are an allowlist**: `service/start|stop|restart`, `site` (off only), and `endpoints/<id>` with only `enabled`, `input`
   and `output` (the id must be a slug). The voice service's own paths are never passed through. The GETs are
   `/api/voice/status` and `/api/voice/events` (transcript events only).
 - **The whole folder**: `GET /api/tree` (token-gated) returns every folder's listing and the text of the markdown and text
@@ -55,17 +60,23 @@
   counted, not shown), the session's sub-agents, and whether the agent is working.
 - **Typed prompts** (the text box under the agent's conversation): `POST /api/voice/prompt` with exactly
   `{"text": ...}`, a control like the others (token and `X-Notes-Viewer: 1`). The text is at most 2000 characters
-  (checked here and again by Dispatch) and the body at most 16 KB. The request picks nothing else: the notes viewer
+  (checked here and again by Dispatch) and the body at most 16 KB. The request picks nothing else: the companion site
   fixes the endpoint (`phone`, or `NOTES_VIEWER_PHONE_ENDPOINT`) and passes the notes folder as `expect`, and Dispatch
   sends only to that endpoint's hold-to-talk agent action (`endpoints.talk_target`), only if the endpoint is a web
   endpoint, isn't muted and has the agent permission, and only if that agent runs in the notes folder. So typing
   reaches the same agent session that holding the phone's mic button reaches, never another session, folder, endpoint,
   the terminal or the house agent; a phone whose endpoint can't use the agent by voice can't by typing either. The
   prompt is sent from Phone (the hook context says so), the agent's reply is spoken on the phone as for a voice prompt, and Dispatch records
-  it in the phone's transcripts as typed (with its text). The notes viewer logs each one with the client address, its
+  it in the phone's transcripts as typed (with its text). The companion site logs each one with the client address, its
   length and the status, not the text. `GET /api/voice/prompt` returns only `{allowed, reason, session}` (whether the
   box can send, and the agent's current session id). Why only the notes agent: the app shows the notes agent's
   conversation, and an arbitrary target would let the token (anyone holding it) drive any agent Dispatch runs.
+- **Slash commands** are typed prompts, under the same checks, and Dispatch decides what each may do (`voice/slash_commands.py`), not the
+  page. From a phone: the session commands (as the words "clear context" already did), and skills and custom commands (which went
+  through as text before). `/work` and `/timer` are refused there: a phone can ask the agent for a worker or a timer, but not
+  start one or add to the schedule by itself. Claude Code's other commands (`/login`, `/exit`, `/config`), sent as text before, are
+  refused everywhere. `GET /api/voice/slash` gives the names and descriptions of what may be typed, and only to a device that may type;
+  `?dir=` is the Mac's own.
 - **Workers** (the cards in the Agent page's Sub-agents panel): only the `dispatch work` workers whose report goes to the notes
   folder, the same agent the text box reaches. `GET /api/voice/workers` lists them and `GET /api/voice/workers/<id>`
   reads one's transcript, each with only what the page shows (title, label, state, latest activity, times, error, and
@@ -79,6 +90,13 @@
   `POST /api/voice/workers/<id>/dismiss` with `{}` takes a finished worker off the lists and closes its session (a swipe
   or the X on its card), under the same conditions, and is a 409 for a running one. Cancelling a worker is not offered
   here.
+- **Permissions and questions** (the amber cards): `GET /api/agent` and `GET /api/voice/workers/<id>` show what the notes agent and its
+  workers ask, with the whole command. `POST /api/voice/asks/<id>` with exactly `{"allow": true|false}` or `{"answers": {...}}` (body at most 16 KB) is a
+  control like the typed prompt (token and `X-Notes-Viewer: 1`), passed on only while the text box may send and only for a question of the notes
+  agent or a worker of its. Dispatch checks the phone's endpoint again, and takes one answer, only for that question and only while it is open.
+  **This is more than typing gave**: until now a phone could only prompt the agent, and a command that Claude Code asks about waited for the Mac.
+  Now whoever holds the token (or the phone, unlocked) can allow that command. To take it away, take the *agent* permission from the phone's
+  endpoint, which also stops typing and talking to the agent there. A notification says only that there is a question, never the command.
 - **The phone endpoint** uses three more routes, all token-checked and relayed by `notes_viewer/voice_control.py`,
   which checks the endpoint id and the session id before any call: `GET /api/voice/web/<id>/events` (the session's
   stream), `POST /api/voice/web/<id>/audio?session=` (raw PCM, at most 16 KB, with the same header rule as the other
@@ -89,14 +107,14 @@
 - **The Android app** (`android/`, the phone's side-button assistant) is the phone endpoint's page in another form: it
   uses the same three routes as above, with the token as the `nv_auth` cookie and `X-Notes-Viewer: 1` on its POSTs, so
   it gets nothing the page doesn't. To show the reply as text it also reads `GET /api/agent` (above: the notes agent's
-  current session only), as the notes app's Agent page does. Its APK is served at `GET /download/dispatch-assistant.apk`, token-gated, one fixed
+  current session only), as the companion site's Agent page does. Its APK is served at `GET /download/dispatch-assistant.apk`, token-gated, one fixed
   file (`~/.config/dispatch/android/dispatch-assistant.apk`, `NOTES_VIEWER_APK` moves it) that `make android` puts
   there: nothing in the request names a path. The app has no site built in. It takes the address and the token from the
   setup link (https only), shows the address and asks before it saves or sends anything, keeps both in its private
   storage, and then refuses a link to any other site until that one is forgotten in the app. It follows no redirects, so
-  the token stays with that site. The setup QR code (the link with the token) is on the Mac's Status tab
+  the token stays with that site. The setup QR code (the link with the token) is in the Mac's Settings, Companion and phone
   (`GET /v1/phone-setup` on 127.0.0.1:8881, which answers only a loopback client addressing a loopback host name, so a
-  rebound DNS name can't read it; the notes viewer relays it to the Mac itself only). The link's address is the `notes`
+  rebound DNS name can't read it; the companion site relays it to the Mac itself only). The link's address is the `notes`
   `site` setting, which has no default: until it is set to a plain https address, no link is made.
 - **The iPhone Shortcut** (`iphone/`, the Action button: Record Audio, then Get Contents of URL) uses one route,
   `POST /api/voice/shortcut`, with the recording as the body. The token comes only in `Authorization: Bearer <token>`
@@ -106,23 +124,23 @@
   body at most 8 MB; only m4a/MP4 (`ftyp`), CAF and WAV, by their first bytes (anything else is a 415 before any
   decoding); decoded with `/usr/bin/afconvert` in a fresh temporary folder (30 s at most) to 16 kHz mono, and at most
   2 minutes of it; one recording at a time and at most 20 in 10 minutes (429). The request picks nothing else: the
-  notes viewer fixes the endpoint (`iphone`, or `NOTES_VIEWER_SHORTCUT_ENDPOINT`) and passes the notes folder as
+  companion site fixes the endpoint (`iphone`, or `NOTES_VIEWER_SHORTCUT_ENDPOINT`) and passes the notes folder as
   `expect`, and Dispatch (`POST /v1/web/iphone/recording`) checks it as for a typed prompt (a web endpoint, not muted,
   with the agent permission, its talk action the notes folder's agent), refuses it while a page has that endpoint's
-  session, and feeds it to the endpoint's pipeline as a held talk button (the voice gate off, the Parakeet check on). So
+  session, and feeds it to the endpoint's pipeline as a held talk button (the voice gate off). So
   it reaches the same agent as the text box, sent from iPhone. The answer is plain text: what the agent said on
   the iPhone endpoint (`GET /v1/web/iphone/said`: the text of speech sent to that endpoint, kept 10 minutes) and its
   written reply after that prompt, read from the notes agent's current session as `GET /api/agent` reads it. It waits
   up to 55 s (`NOTES_VIEWER_SHORTCUT_WAIT`) and then answers with what is there; `?wait=<seconds>` waits less, and
   `?wait=0` answers (202, "Sent: …") as soon as the prompt is sent. The Shortcut uses `?wait=0` and then opens
-  the notes site's `/#/agent` in Safari, which needs Safari's own `nv_auth` cookie: the URL it opens carries no
+  the companion site's `/#/agent` in Safari, which needs Safari's own `nv_auth` cookie: the URL it opens carries no
   token. Each request is logged with the client
   address, the body's size, the time, the status and the lengths of what was heard and replied, not the text. The
   signed Shortcut holds the token, so it is a secret like the token file: `make shortcut` writes it to
   `~/.config/dispatch/iphone/Dispatch.shortcut` (mode 600, outside the repo; `NOTES_VIEWER_SHORTCUT` moves it), and
   `GET /download/dispatch.shortcut` serves that one fixed file, token-gated like the APK (cookie or `?token=`, not
   the Bearer header).
-- **From the Mac itself**: some of the app is only for the Mac the notes viewer runs on (Dispatch.app's window, or a
+- **From the Mac itself**: some of the app is only for the Mac the companion site runs on (Dispatch.app's window, or a
   browser there), on top of the token. A request is from the Mac (`Handler._local`) only if its client address is
   loopback, its `Host` is `127.0.0.1`, `::1` or `localhost`, and it carries none of `Forwarded`, `X-Forwarded-For`,
   `X-Forwarded-Host`, `X-Real-Ip`, `Cf-Connecting-Ip`, `Cf-Ray`, `True-Client-Ip` or `Via`. The tunnel's connector runs
@@ -134,7 +152,7 @@
     `?dir=<directory>` on `/api/agent`, `/api/voice/workers` and `/api/voice/workers/<id>` picks one other than the
     notes agent. `POST /api/voice/desk-prompt` with exactly `{"directory", "text"}` types to it, from the Mac's own
     endpoint as Dispatch's own page did (Dispatch checks the directory is an agent's).
-  - **The Mac's tabs** (Voice input, Audio, Transcripts, Activity, Status; `static/desk.js`, which was Dispatch's own
+  - **The Mac's tabs** (Transcripts, Activity, Status, Settings; `static/desk.js`, which was Dispatch's own
     page, ui.html): `/api/desk/<path>` relays to the service's `<path>` (`notes_viewer/desk.py`), and only for the
     method and path pairs in `desk.ROUTES`, each `{segment}` one percent-encoded segment that may not be, or decode
     to, `.`, `..`, or anything with `/` or `\`. Any other path is a 404 that never reaches the service. The token is
@@ -148,7 +166,33 @@
   through the tunnel, so a leaked token would hand all of that out; on the Mac it is what the service's own page
   (127.0.0.1:8881, loopback only, no login) already allowed. The phone keeps its own narrower controls under
   `/api/voice` (the service on or off, an endpoint's mute and devices, the schedule's cancel), which work anywhere.
-- **Paths** are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is
+- **Files from agents** (`agent_files.py`, `/api/agent-files...`): the one way to a file outside the notes folder. The server works out a list, and
+  a request can only name something on it (by its path from the home folder, compared as text, so `..`, an encoded or an absolute path is
+  just not on the list). There is no folder listing. GET and HEAD only, with the token.
+  - **What gets on it**: a file that the notes agent, or a worker reporting to it, made or changed with Claude Code's Write or Edit (the call
+    must have succeeded; their sub-agents' count too), or named in a reply. From the sessions of the last 30 days, at most 500 files. Prompts, tool output,
+    web pages, shell commands, and fenced or quoted blocks in a reply count for nothing. From the Mac itself `?dir=` gives another agent's list, for an agent Dispatch knows.
+  - **What never does**, whoever touched it: anything outside the home folder; a hidden file or folder (so `.ssh`, `.env`, `.git`, `~/.config`,
+    `~/.claude`); `~/Library` (keychains, messages, mail, browsers, logs); names that say secret, token, password, credentials, key files and the like;
+    databases and mailboxes; Dispatch's own files wherever a setting puts them; a file or folder shut to other users (mode 600 or 700, but for
+    macOS's own Documents, Desktop and such); a browser's profile or a password store; dependencies, caches and temporary files; symlinks to
+    any of these, hard links, pipes and devices; and kinds the page can't show (archives, programs). A text of up to 20 MB is read whole each time and refused if it
+    has a private key, a known kind of access token or this site's token in it.
+  - **When it is served** all of that is checked again on the open file itself (`O_NOFOLLOW`, `fstat`, `F_GETPATH`), so a file or folder swapped
+    after it was listed is refused, and a text is sent from the bytes that were checked.
+  - **Headers**: HTML has a note's sandbox (no cookie, no `/api`), and only the one file: what it links to beside it doesn't load. Everything else but a PDF
+    has `sandbox; default-src 'none'`, so an SVG runs no script. `nosniff` as everywhere. The service worker keeps none of it.
+  - **Thumbnails** (`thumbs.py`, `/api/agent-files/thumb`, in a web page's card) load though nobody opened the file, so they may do less. The checks are those for
+    opening it, and it must be HTML of at most 4 MB, not in Documents, Desktop or Downloads. The CSP is `sandbox` with nothing allowed (no script, form, popup or navigation, no
+    cookie) and `default-src 'none'`: only styles, pictures and fonts inside the file. A CSP doesn't stop a `<link>` from opening a connection
+    (`preconnect`) or `http-equiv` from refreshing to another page, so both are taken out of the bytes. A note's goes on to its pass (below) with `?thumb=1`, and may also load
+    pictures, styles and fonts from this site, as that pass allows.
+  - **Other devices** get the same list. The `notes` `agent_files_everywhere` setting (Settings, Companion and phone) off, anything outside the notes folder is a 403 but from
+    the Mac itself. It is read for each request; a value that isn't `true` is off, and only the Mac can change it.
+  - **Known limits**: an agent that is tricked into naming an ordinary file puts it on the list, for whoever has the token. A secret in plain words, in a
+    picture or in an ordinary-looking file isn't recognised. Nothing in Documents, Desktop or Downloads is read before it is opened (macOS may then ask),
+    so one that holds a key can be listed, and is refused when opened.
+- **Paths** in the notes folder are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is
   refused.
 - **HTML notes** are served with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups
   allow-downloads` and without `allow-same-origin`. A note's script therefore runs in an opaque origin: it has no

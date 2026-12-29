@@ -1,5 +1,5 @@
 """The phone's screen log: what the page records at a transition and how it is sent (static/screen-log.js, in node on a
-stand-in page; skipped without node), what the notes site takes (POST /api/voice/screens), and the timeline.
+stand-in page; skipped without node), what the companion site takes (POST /api/voice/screens), and the timeline.
 
 Run with `make test`.
 """

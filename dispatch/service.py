@@ -4,7 +4,7 @@ Each enabled endpoint has its own voice input: a pipeline listening on the endpo
 speaker. They all share the speech models (loaded once). What an endpoint may do is checked in the pipeline, before a
 wake phrase runs anything (endpoints.py).
 
-Environment (for tests; the LaunchAgent sets none of these):
+Environment (for tests; the app sets none of these):
   KOKORO_MUTE=1                 TTS plays nothing (simulated timing, no output device opened)
   DISPATCH_NO_VOICE=1        don't load voice input (TTS only)
   DISPATCH_INPUT_FILE=path   voice input reads this 16 kHz WAV at real-time pace instead of the microphone
@@ -14,6 +14,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import threading
 import time
 import traceback
@@ -25,16 +26,20 @@ from .audio import AudioEngine
 from .browser import Browser, WebSink
 from .config import Config
 from .log import get
-from . import heard, hold_key, house, judge, places, quick, schedule, transcripts
+from . import check as compare
+from . import asks, heard, held, hold_key, house, judge, places, quick, schedule, transcripts
 from .home import ask
 from .tts import TTS, Job
-from .voice.pipeline import WakeRace
+from .voice.pipeline import BLOCK_SEC, WakeRace
+from .voice.speech import Speech
 from .voice.targets import AgentRegistry, HomeTarget, QuickTarget, Targets, origin_tag
 
 log = get("service")
 VOICE_EVENTS = {"voice", "transcript", "submitted", "auto-submit", "hold", "agent", "command", "blocked", "error", "refused", "home",
-                "ask", "agent-transcript", "subagents", "workers", "settings", "history"}
+                "ask", "agent-transcript", "subagents", "workers", "asks", "settings", "history"}
 AGENT_POLL_SEC = 1.0  # how often the agents' transcripts are read
+ASK_SAY_SEC = 1.5  # a question open this long is said aloud (one answered at once on the Mac's screen isn't)
+ASK_MAC_SEC = 3  # a session that waits this long with no question from its hook asks something only its screen can take
 WORKER_POLL_SEC = 2.0  # how often the dispatch work workers are looked at (their status and latest activity)
 AGENT_KEEP = 300  # messages kept per agent, for a page opened later
 # Commands that start or act on dictation: ignored while voice input is switched off (the dial still sends them).
@@ -45,7 +50,7 @@ COMMANDS_LOCK = threading.Lock()
 SCHEDULE_EVENTS_KEEP = 30  # schedule events kept for the pages (GET /v1/schedule)
 PIPE_RETRY_SEC, PIPE_RETRY_MAX_SEC = 1.0, 60.0  # an endpoint's voice input starts again this long after an error
 PIPE_WELL_SEC = 60.0  # run this long, a restarted voice input is well: Status says OK, and the next delay is short again
-TYPED_MAX = 2000  # characters of a prompt typed on a web endpoint's page (the phone app's text box)
+TYPED_MAX = 2000  # characters of a prompt typed on a web endpoint's page (the companion site's text box)
 
 
 class Bus:
@@ -88,6 +93,7 @@ class Service:
         self.started = time.time()
         self.config = config or Config()
         self.bus = Bus()
+        self.speech = Speech(self.config.get()["speech"], save=lambda c: self.config.update({"speech": c}), quiet=self.quiet)
         self.models = None  # the speech models, shared by every endpoint's voice input, once loaded
         self.loader = {"state": "loading", "reason": "starting"}  # voice input's loading progress, until it's loaded
         self.pipes = {}  # endpoint id -> pipeline.VoiceInput, for each enabled endpoint (also while it waits to start again)
@@ -104,6 +110,7 @@ class Service:
         self.audio = AudioEngine(self.config, self._emit_audio, input_file=os.environ.get("DISPATCH_INPUT_FILE"))
         self.tts = TTS(self.config, self.audio, mute=os.environ.get("KOKORO_MUTE") == "1")
         self.hold_key = hold_key.HoldKey(self)  # hold to talk from the keyboard
+        self.key_speech = held.Held(BLOCK_SEC)  # what is said to the endpoint whose keys are held, so the other rooms leave it out
         self.browsers = {}  # web endpoint id -> browser.Browser: its phone page's session, talk button and listening
         self.asked = None  # (endpoint id, time.monotonic()) of the last prompt sent to an agent: its replies go there
         self.web_sinks = {}  # web endpoint id -> browser.WebSink: its speech and chimes, to the page
@@ -118,6 +125,10 @@ class Service:
         self.subagents = {}  # agent directory -> agent.Subagents, following its session
         self.subagent_events = {}  # agent directory -> its last subagents event (the sub-agents of its session)
         self.worker_events = {}  # agent directory -> its last workers event (the dispatch work workers reporting to it)
+        self.ask_events = {}  # agent directory -> its last asks event (what it and its workers ask, and the prompts held)
+        self.ask_places = {}  # question id -> (the agent directory it shows in, the worker's row or None)
+        self.asked_last = {}  # session name -> when its hook last had a question open (time.monotonic())
+        self.asks_seen = {}  # question id -> when it was first seen (time.monotonic()), until it has been said
         self.enabled_seen = {ep["id"]: ep["enabled"] for ep in self.config.get()["endpoints"]}  # for mute announcements
         # timers, alarms and scheduled requests, each run on the endpoint it was set from (schedule.py)
         self.schedule_events = deque(maxlen=SCHEDULE_EVENTS_KEEP)  # the latest schedule events, for pages opened later
@@ -167,11 +178,46 @@ class Service:
         with COMMANDS_LOCK:
             return list(self.__dict__.get("session_commands", {}).get(os.path.realpath(d), []))
 
-    def typed_command(self, ep, d, text, emit):
-        """Do text typed to the agent in directory d if it is a session command (voice/session_commands.py), as if said on
-        ep: the outcome is spoken there. -> its id, or None: then it's an ordinary prompt."""
+    def typed_slash(self, ep, d, text, emit, mac=False):
+        """What to do with text typed to the agent in directory d, when it is a slash command (voice/slash_commands.py) ->
+        None for an ordinary prompt, else {"send": what to type into the session} (a skill or custom command), or what the
+        page gets of one done here: {"command": its id} or {"open": "workers"}. mac: typed on the Mac itself, so /work and
+        /timer are there too. ValueError with the reason when it can't be done."""
+        from .voice import slash_commands
+        slash = slash_commands.read(text, d, mac)
+        if slash is None:
+            return None
+        if slash.kind == "claude":
+            log.info("%s: typed the command %s", ep["name"], slash.text.split()[0])
+            return {"send": slash.text}
+        if slash.kind == "workers":
+            return {"open": "workers"}
+        if slash.kind == "work":
+            from . import work
+            meta = work.launch(slash.text, d, ep["name"])
+            log.info("%s: typed /work: worker %s in %s", ep["name"], meta["id"], d)
+            return {"command": self._did_slash(d, emit, "work", "Worker started", meta["title"], text)}
+        if slash.kind == "timer":
+            seconds, label = slash.args
+            e = self.add_scheduled({"in": seconds, "label": label, "endpoint": ep["id"]})
+            return {"command": self._did_slash(d, emit, "timer", "Timer set", " · ".join(filter(None, [
+                e["label"], schedule.describe(e["duration"]), ep["name"]])), text)}
+        return {"command": self.typed_command(ep, d, text, emit, slash.command)}
+
+    def _did_slash(self, d, emit, kind, title, detail, text):
+        """Show a command that Dispatch did by itself in the conversation, as a session command's plate -> its id. It isn't
+        spoken: it was typed."""
+        from . import work
+        cid, t = secrets.token_hex(4), self.transcripts.get(d)
+        emit({"event": "command", "id": cid, "step": 0, "command": kind, "state": "done", "title": title, "detail": detail,
+              "spoken": "", "said": work.clip(text, 120), "directory": d, "session": t.session if t else None, "at": time.time()})
+        return cid
+
+    def typed_command(self, ep, d, text, emit, cmd=None):
+        """Do text typed to the agent in directory d if it is a session command (voice/session_commands.py; cmd: the one a
+        slash command is), as if said on ep: the outcome is spoken there. -> its id, or None: then it's an ordinary prompt."""
         from .voice import session_commands
-        cmd = session_commands.match(text)
+        cmd = cmd or session_commands.match(text)
         if cmd is None:
             return None
         cid = self._agent_target(d, emit).command(
@@ -219,6 +265,10 @@ class Service:
                 self.check_transcripts()
             except Exception:  # noqa: BLE001 -- keep following them
                 log.exception("reading the agents' transcripts")
+            try:
+                self.check_asks()
+            except Exception:  # noqa: BLE001 -- keep following them
+                log.exception("reading the sessions' questions")
             if time.monotonic() - workers_at >= WORKER_POLL_SEC:
                 workers_at = time.monotonic()
                 try:
@@ -285,6 +335,84 @@ class Service:
             ev = {"event": "workers", "directory": d, "name": agent.session_name(d), "workers": rows}
             self.worker_events[d] = ev
             self.bus.publish("voice", ev)
+
+    # -- what the sessions ask: permissions and questions (asks.py)
+
+    def check_asks(self):
+        """Publish an asks event for each agent when what it or a worker of its asks changed, or the prompts held for it; say a
+        new question once; and send the prompts that a process which is gone left."""
+        from . import work
+        from .voice import agent
+        asks.mark_alive()
+        found, waiting = asks.opened(), asks.waiting()
+        places, now = {}, time.monotonic()
+        for d in list(self.ask_events):
+            if d not in self.transcripts:
+                del self.ask_events[d]
+        for d, t in self.transcripts.items():
+            name = agent.session_name(d)
+            rows = [(name, t.session, None)] + [
+                (work.screen_name(w["id"]), w.get("session"), w) for w in self.worker_events.get(d, {}).get("workers", [])
+                if w["status"] in work.OPEN]
+            shown = []
+            for who, session, w in rows:
+                mine = [a for a in found if a["name"] == who]
+                if mine:
+                    self.asked_last[who] = now
+                elif trust := asks.trusting(who):
+                    mine = [trust]
+                elif (time.time() - waiting.get(session, time.time()) > ASK_MAC_SEC
+                      and now - self.asked_last.get(who, float("-inf")) > ASK_MAC_SEC):  # (not one just answered on the card)
+                    mine = [asks.on_mac(who, session, waiting[session])]
+                for a in mine:
+                    places[a["id"]] = (d, w)
+                    shown.append({**asks.public(a), "worker": w and {"id": w["id"], "title": asks.worker_name(w)}})
+            ev = {"event": "asks", "directory": d, "name": name, "asks": sorted(shown, key=lambda a: a["at"]),
+                  "held": asks.held(name) if any(a["worker"] is None for a in shown) else []}
+            if ev != self.ask_events.get(d, {**ev, "asks": [], "held": []}):
+                self.bus.publish("voice", ev)
+            self.ask_events[d] = ev
+            for a in ev["asks"]:
+                if now - self.asks_seen.setdefault(a["id"], now) >= ASK_SAY_SEC:
+                    self.asks_seen[a["id"]] = float("inf")  # said, or not to be said again
+                    if asks.tell_once(a["id"]):
+                        self._say_ask(a, places[a["id"]][1])
+            if asks.orphans(name):
+                target = self._agent_target(d, lambda ev: self._emit_voice(ev))
+                if target.jobs.empty():
+                    target.flush()
+        self.ask_places = places
+        self.asks_seen = {k: v for k, v in self.asks_seen.items() if k in places}
+
+    def _say_ask(self, a, worker):
+        """Say that a question came up, on the endpoint its work belongs to: one short sentence, never the command, and nothing
+        that has a wake phrase in it."""
+        phrases = [w["phrase"] for ep in self.config.get()["endpoints"]
+                   for w in endpoints.wake_phrases_for(ep, self.config.get()["voice"]["wake_phrases"])]
+        ep = next((e for e in self.config.get()["endpoints"] if worker and worker.get("endpoint") in (e["id"], e["name"])), None)
+        output = ep["output"] if ep and ep.get("enabled", True) else self.reply_output()
+        self._speak_on(asks.sentence(a, phrases), output)
+
+    def asks_of(self, d):
+        """{asks, held} of the agent in directory d and its workers, as the last asks event has them."""
+        ev = next((e for k, e in self.ask_events.items() if os.path.realpath(k) == os.path.realpath(d)), {})
+        return {"asks": ev.get("asks", []), "held": ev.get("held", [])}
+
+    def answer_ask(self, aid, given, directory=None, endpoint=None):
+        """The user's answer to a question on the card (asks.answer) -> that question. directory: the agent it must be shown for;
+        endpoint: the one it is answered on, the first (the Mac's own, as for desk_prompt) by default. PermissionError when that
+        endpoint is muted or may not use the agent."""
+        place = self.ask_places.get(aid)
+        if place is None or directory and os.path.realpath(place[0]) != os.path.realpath(directory):
+            raise LookupError("That question is no longer open.")
+        ep = self.endpoint(endpoint) if endpoint else self.primary()
+        ok, cap = endpoints.check(ep, f"agent:{place[0]}") if ep else (False, "an agent")
+        if not ok:
+            raise PermissionError(f"{ep['name'] if ep else 'This endpoint'} may not use {cap}")
+        ask = asks.answer(aid, {k: v for k, v in given.items() if k in ("allow", "answers")})
+        log.info("question %s (%s, %s): %s", aid, ask["name"], ask["tool"],
+                 "answered" if ask["kind"] == "question" else "allowed" if given.get("allow") else "denied")
+        return ask
 
     # -- endpoints and voice input
 
@@ -382,7 +510,7 @@ class Service:
             if entry["outcome"] == "sent" and str(entry.get("action") or "").startswith("agent:"):
                 self.asked = (eid, time.monotonic())  # the agent's spoken reply comes back here (reply_output)
             self.history.add(eid, cur["name"] if cur else ep["name"], entry)
-            # the Transcripts tab reloads; a phrase's check (Parakeet's view, parakeet.py) comes with the record it's on
+            # the Transcripts tab reloads
             self._emit_voice({"event": "history", "endpoint": eid, "check": entry.get("check")})
 
         args = SimpleNamespace(name=ep["name"], partial_every=0.6, end_silence=0.8, idle_timeout=20, vad_threshold=0.5,
@@ -405,7 +533,10 @@ class Service:
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
                                    permit=permit, keep=keep, race=None if endpoints.is_web(ep) else self.race)
         pipe.spoken = self.tts.spoken.since  # Dispatch's own voice, on any speaker: this microphone may hear it
+        pipe.key_speech = self.key_speech
         pipe.haiku, pipe.note_check = self.haiku, self.note_check
+        pipe.endpoint, pipe.kept_audio = eid, self.speech.audio
+        pipe.can_ask = lambda: self.speech.backup_model() is not None
         pipe.muted = bool(self.config.get()["muted"])
         if endpoints.is_web(ep):
             # continuous listening is the page's switch (browser.py): off at first, and as it was after an error
@@ -439,6 +570,7 @@ class Service:
         self.pipes.pop(eid).cmds.put(None)
         self.pipes_lock.notify_all()
         self.ep_voice.pop(eid, None)
+        self.speech.audio.clear("the microphone was muted", eid)
         self.pipe_failures.pop(eid, None)
         if eid in self.browsers:  # a phone that is muted or gone: its page stops listening
             self.browsers[eid].end("endpoint muted or removed")
@@ -547,7 +679,7 @@ class Service:
         from .voice import pipeline
         from .voice.loading import LoadProgress
         try:
-            self.models = pipeline.Models(LoadProgress(self._emit_voice))
+            self.models = pipeline.Models(LoadProgress(self._emit_voice, main=self.speech.main_model), self.speech)
             log.info("voice models loaded")
             pending, self.pending = self.pending, []
             self.sync_pipelines()
@@ -651,12 +783,12 @@ class Service:
         self.settings_changed()
         return True
 
-    # -- a prompt typed on a web endpoint's page (the phone app's text box)
+    # -- a prompt typed on a web endpoint's page (the companion site's text box)
 
     def typed_target(self, eid, expect=None):
         """Where text typed on a web endpoint's page goes: the endpoint's hold-to-talk action (endpoints.talk_target),
         which must be an agent the endpoint may use now (enabled, with the agent permission). The page can't choose
-        another session. expect: the directory that agent must run in (the notes app only sends to the notes folder's
+        another session. expect: the directory that agent must run in (the companion site only sends to the notes folder's
         agent). -> (endpoint, action, directory); LookupError for no such web endpoint, PermissionError if refused."""
         from .voice import agent
         ep = self.endpoint(eid)
@@ -688,9 +820,11 @@ class Service:
     def typed_prompt(self, eid, text, expect=None):
         """Send text typed on a web endpoint's page to its agent as a prompt said there would go: tagged [from <name>],
         sent to the agent session, recorded in the endpoint's transcripts (typed), and the agent's spoken reply goes to
-        the endpoint (asked, see reply_output). -> typed_info's answer after sending. ValueError for empty or too long
-        text, and typed_target's errors."""
-        text = " ".join(str(text or "").split())
+        the endpoint (asked, see reply_output). -> typed_info's answer after sending, with what became of a command
+        (typed_slash). ValueError for empty or too long text or a slash command that can't be run, and typed_target's
+        errors."""
+        typed = str(text or "").strip()
+        text = " ".join(typed.split())
         if not text:
             raise ValueError("nothing to send")
         if len(text) > TYPED_MAX:
@@ -699,9 +833,13 @@ class Service:
 
         def emit(ev):
             self._emit_voice({**ev, "endpoint": ep["id"]})
-        command = self.typed_command(ep, d, text, emit)
+        slash = self.typed_slash(ep, d, typed, emit) or {}
+        if "open" in slash:
+            return {**self.typed_info(eid, expect), **slash}
+        command = slash.get("command") or (None if slash else self.typed_command(ep, d, text, emit))
         if command is None:
-            self._agent_target(d, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+            text = slash.get("send", text)
+            self._agent_target(d, emit).prompt(origin_tag(ep["name"]) + text)
             self.asked = (ep["id"], time.monotonic())  # the agent's spoken reply comes back here, as for a spoken prompt
             log.info("%s: typed prompt (%d characters) sent to %s", ep["name"], len(text), action)
         try:
@@ -712,20 +850,25 @@ class Service:
             self._emit_voice({"event": "history", "endpoint": ep["id"], "check": None})
         except Exception:  # noqa: BLE001 -- the history is best effort, as for a spoken one
             log.exception("keeping a typed prompt on %s", ep["name"])
-        return {**self.typed_info(eid, expect), **({"command": command} if command else {})}
+        return {**self.typed_info(eid, expect), **slash, **({"command": command} if command else {})}
 
-    def desk_prompt(self, d, text):
-        """Text typed into the Dispatch page's Agent panel, for the agent in directory d: sent to that session as if said
-        on the first endpoint (the Mac's own room), tagged [from <its name>]. The endpoint must be enabled and allowed
-        to use an agent, and d must be a directory an agent wake phrase runs. -> {directory, session}. ValueError for
-        empty or too long text, LookupError for no such agent, PermissionError when refused."""
+    def typed_menu(self, eid, expect=None):
+        """The slash commands a web endpoint's text box offers (slash_commands.menu). typed_target's errors: only where
+        text may be typed."""
+        from .voice import slash_commands
+        return slash_commands.menu(self.typed_target(eid, expect)[2])
+
+    def desk_menu(self, d):
+        """The slash commands the Agent page on the Mac offers for the agent in directory d. desk_target's errors."""
+        from .voice import slash_commands
+        return slash_commands.menu(self.desk_target(d)[1], mac=True)
+
+    def desk_target(self, d):
+        """Where text typed on the Mac to the agent in directory d goes -> (endpoint, directory): from the first endpoint,
+        which must be enabled and allowed to use an agent, and only to a directory an agent wake phrase runs.
+        LookupError for no such agent, PermissionError when refused."""
         from .voice import agent
         from .voice.launch import in_home
-        text = " ".join(str(text or "").split())
-        if not text:
-            raise ValueError("nothing to send")
-        if len(text) > TYPED_MAX:
-            raise ValueError(f"at most {TYPED_MAX} characters")
         d = os.path.realpath(in_home(str(d or "")))
         known = {os.path.realpath(agent.directory(a)) for a in self.wake_actions() if agent.is_agent(a)}
         if d not in known:
@@ -736,15 +879,74 @@ class Service:
         ok, cap = endpoints.check(ep, f"agent:{d}")
         if not ok:
             raise PermissionError(f"{ep['name']} {'is muted' if not ep.get('enabled') else f'may not use {cap}'}")
+        return ep, d
+
+    def desk_prompt(self, d, text):
+        """Text typed into the Dispatch page's Agent panel, for the agent in directory d: sent to that session as if said
+        on the first endpoint (the Mac's own room), tagged [from <its name>], if desk_target allows it. -> {directory,
+        session}, with what became of a command (typed_slash). ValueError for empty or too long text or a slash command
+        that can't be run, and desk_target's errors."""
+        typed = str(text or "").strip()
+        text = " ".join(typed.split())
+        if not text:
+            raise ValueError("nothing to send")
+        if len(text) > TYPED_MAX:
+            raise ValueError(f"at most {TYPED_MAX} characters")
+        ep, d = self.desk_target(d)
 
         def emit(ev):
             self._emit_voice({**ev, "endpoint": ep["id"]})
-        command = self.typed_command(ep, d, text, emit)
-        if command is None:
-            self._agent_target(d, emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+        slash = self.typed_slash(ep, d, typed, emit, mac=True) or {}
+        command = slash.get("command") or (None if slash else self.typed_command(ep, d, text, emit))
+        if command is None and "open" not in slash:
+            text = slash.get("send", text)
+            self._agent_target(d, emit).prompt(origin_tag(ep["name"]) + text)
             log.info("%s: text from the Dispatch page (%d characters) sent to the agent in %s", ep["name"], len(text), d)
         t = self.transcripts.get(d)
-        return {"directory": d, "session": t.session if t else None, **({"command": command} if command else {})}
+        return {"directory": d, "session": t.session if t else None, **slash, **({"command": command} if command else {})}
+
+    # -- a second opinion on a prompt (voice/speech.py): only when an agent asks
+
+    def quiet(self):
+        """Whether nobody is talking to Dispatch, as far as the microphones can tell."""
+        return not any(p.listening or p.in_speech for p in list(self.pipes.values()))
+
+    def with_second(self, h):
+        """A prompt as transcripts.heard gives it, with whether a second opinion can be had: second is {available, model,
+        why}, or None when it has one, or there is nothing to have one on."""
+        if h.get("parakeet") is not None or h.get("typed") or not h.get("id"):
+            return {**h, "second": None}
+        model = self.speech.backup_model()
+        why = "no backup speech model is chosen" if model is None else self.speech.audio.missing(h["id"])
+        return {**h, "second": {"available": why is None, "model": model and model.short, "why": why}}
+
+    def second_opinion(self, hid):
+        """Have the backup model hear the prompt with this heard id, put its text on the records of the prompt's phrases, and
+        have the Transcripts tab reload. -> {heard: the prompt with both texts, note}. One that the same model gave before is
+        given again; so is another's when the audio is gone. LookupError: no such prompt; RuntimeError: why there is none."""
+        parts = self.history.parts(hid)
+        if not parts:
+            raise LookupError(f"no prompt with id {hid}")
+        had = [p["check"] for p in parts if "text" in (p.get("check") or {})]
+        phrases = {p["phrase"]: p for p in parts if p.get("phrase")}
+        model, note = self.speech.backup_model(), ""
+        if had and (not phrases or model is not None and all((p.get("check") or {}).get("model") == model.repo for p in phrases.values())):
+            note = "asked for before"
+        else:
+            t0 = time.monotonic()
+            try:
+                model, found = self.speech.second(hid)
+            except RuntimeError as e:
+                if not had:
+                    raise
+                note = f"from before; no new one: {e}"
+            else:
+                self.history.add_checks(parts[0]["endpoint"], {phrase: compare.summary(
+                    phrases[phrase].get("text"), h["text"], h.get("mean_confidence"), h.get("min_confidence"), h.get("ms"),
+                    model.repo, h.get("words")) for phrase, h in found if phrase in phrases})
+                log.info("second opinion on prompt %s from %s in %.1f s", hid, model.name, time.monotonic() - t0)
+                self._emit_voice({"event": "history", "endpoint": parts[0]["endpoint"], "check": None})
+        return {"heard": self.with_second(self.history.heard(hid=hid)[0]), "note": note}
 
     def ignore_heard(self, hid, reason=""):
         """Mark the prompt with this heard id as dropped by its agent (transcripts.History.ignore), and have the
@@ -785,7 +987,7 @@ class Service:
 
         def emit(ev):
             self._emit_voice({**ev, "endpoint": eid})
-        self._agent_target(agent.directory(action), emit).jobs.put(("send", origin_tag(ep["name"]) + text))
+        self._agent_target(agent.directory(action), emit).queue(origin_tag(ep["name"]) + text)
         self.asked = (eid, time.monotonic())  # the agent's spoken reply comes back here
         log.info("%s: a quick question handed to %s", ep["name"], action)
         return "I'll ask Claude."
@@ -984,7 +1186,7 @@ class Service:
         def emit(ev):
             self._emit_voice({**ev, "endpoint": ep["id"]})
         target = self._agent_target(agent.directory(e["target"]), emit)
-        target.jobs.put(("send", origin_tag(ep["name"]) + prompt))
+        target.queue(origin_tag(ep["name"]) + prompt)
         self.asked = (ep["id"], time.monotonic())  # the agent's spoken reply comes back to this endpoint
         return f"sent to {agent.session_name(agent.directory(e['target']))}"
 
@@ -999,7 +1201,7 @@ class Service:
     def endpoints_changed(self):
         """The endpoints were edited: start, stop and re-apply their voice input, tell the pages, and announce on the
         speaker of each endpoint whose enabled flag changed (Muted or Unmuted). That holds whoever made the change (the
-        notes app, the web UI, the API), so it is done here rather than in a route."""
+        companion site, the web UI, the API), so it is done here rather than in a route."""
         cfg = self.config.get()
         flipped = [ep for ep in cfg["endpoints"]
                    if ep["id"] in self.enabled_seen and self.enabled_seen[ep["id"]] != ep["enabled"]]
@@ -1016,6 +1218,8 @@ class Service:
 
     def set_mute(self, on):
         self.config.update({"muted": bool(on)})
+        if on:
+            self.speech.audio.clear("the microphone was muted")
         for pipe in list(self.pipes.values()):
             pipe.cmds.put({"cmd": "mute", "on": bool(on)})
         log.info("microphone %s", "muted" if on else "unmuted")
@@ -1036,7 +1240,7 @@ class Service:
         audio = self.audio.status()
         v = cfg["voice"]
         eps = [{**ep, "running": ep["id"] in self.pipes and (self.pipe_trouble(ep["id"]) or {}).get("retry_in") is None, "voice": self.ep_voice.get(ep["id"]),
-                "state": {"input": aud["input"], "output": aud["output"]}, "level": aud["level"]}
+                "state": {"input": aud["input"], "output": aud["output"], "echo": aud["echo"]}, "level": aud["level"]}
                for ep, aud in zip(cfg["endpoints"], audio["endpoints"])]
         return {
             "service": {"version": __version__, "pid": os.getpid(), "started": self.started,
@@ -1052,6 +1256,7 @@ class Service:
             "audio": audio,
             "permissions": permissions(),
             "hold_key": self.hold_key.info(),
+            "speech": self.speech.info(),
             "config": cfg,
         }
 

@@ -10,7 +10,7 @@ import shlex
 import shutil
 import threading
 
-from . import endpoints, hold_key
+from . import endpoints, hold_key, speech_models
 from .log import get as get_log
 
 log = get_log("config")
@@ -52,13 +52,17 @@ DEFAULTS = {
         # Claude Haiku's check of the prompts those rules mark (judge.py): "off", "log" (only recorded) or "drop".
         "haiku_check": "log",
     },
+    # The speech models (speech_models.py): main listens, backup ("" for none) gives an agent a second opinion when it asks.
+    # keep_minutes: how long a prompt's audio is kept for that, in memory only; 0: not at all.
+    "speech": speech_models.SETTINGS,
     # The HUD (the menu bar app's panel at the top right of the screen) while dictating to an agent.
     # height: the tallest it grows, in % of the screen, before the oldest messages go off the top.
     "hud": {"enabled": True, "height": 50},
-    # The notes viewer. folder: the notes; empty: NOTES_FOLDER. site: its public https address, which the phone opens (places.py); empty: no phone setup.
+    # The companion site. folder: the notes; empty: NOTES_FOLDER. site: its public https address, which the phone opens (places.py); empty: no phone setup.
+    # site_on: whether anything but this Mac can open it (places.site_on).
+    # agent_files_everywhere: whether other devices get the files agents work on outside the folder (places.agent_files_everywhere).
     # token_file: where its token is kept; empty: notes-viewer.token in the checkout.
-    "notes": {"folder": "", "site": "", "token_file": ""},
-    "hold_key": hold_key.DEFAULT,  # hold to talk from the keyboard (hold_key.py)
+    "notes": {"folder": "", "site": "", "site_on": True, "agent_files_everywhere": True, "token_file": ""},
     "home": {"url": ""},  # Home Assistant's address; empty: places.HOME_URL
 }
 
@@ -86,6 +90,7 @@ class Config:
         except (OSError, ValueError) as e:  # a mistake in an edit by hand, say: the next save rewrites the file, so keep it
             self._keep_unreadable(e)
         self.data["endpoints"] = [endpoints.normalise(e) for e in self.data["endpoints"]]
+        hold_key.move_old(self.data)
         self._follow_folder()
 
     def _follow_folder(self):

@@ -1,19 +1,22 @@
 """The HTTP API on 127.0.0.1:8881, and the HUD's page. The speech routes are what `speak` uses. The app's own pages are
-the notes viewer's (notes_viewer/, port 8890): "/" sends this Mac's browser there."""
+the companion site's (notes_viewer/, port 8890): "/" sends this Mac's browser there."""
 import asyncio
 import json
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import endpoints, hold_key, judge, log as logmod, places, schedule, status as status_checks, watchdog as wdog
+from . import (endpoints, hold_key, judge, log as logmod, places, schedule, speech_models, status as status_checks, supervisor,
+               watchdog as wdog)
 from .tts import Job, SR, blend
 from .audio import OutputUnavailable
 from .service import SYSTEM_SOUNDS, VOICE_EVENTS, launch_terminals
@@ -38,8 +41,8 @@ def _sse_line(ev):
 ACTIONS_OK = ("type", "claude:", "agent:")
 TELL_MAX = 8000  # characters of a follow-up typed to a worker
 PRIVACY = {"microphone": "Privacy_Microphone", "accessibility": "Privacy_Accessibility", "input": "Privacy_ListenEvent"}
-NOTES_TOKEN = places.token_file()  # the notes viewer's token
-NOTES_LOCAL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the notes viewer on this Mac: the app's pages
+NOTES_TOKEN = places.token_file()  # the companion site's token
+NOTES_LOCAL = os.environ.get("NOTES_VIEWER_LOCAL", "http://127.0.0.1:8890")  # the companion site on this Mac: the app's pages
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
 
@@ -54,7 +57,7 @@ def local_page(request):
 def no_foreign_page(request: Request):
     """Refuses what a website open in a browser on this Mac sends here. A browser puts a page's address in Origin with every
     POST, and sends one with plain-text JSON to another site without asking first; the service has no login, and its
-    settings include a shell command. speak, the notes viewer and the menu bar send no Origin, and the HUD's page is this
+    settings include a shell command. speak, the companion site and the menu bar send no Origin, and the HUD's page is this
     server's own."""
     origin = request.headers.get("origin")
     if origin is not None and urlsplit(origin).hostname not in LOOPBACK:
@@ -183,9 +186,23 @@ def replay(svc, lists=False):
     out = [{"channel": "voice", **svc.settings_event()}] + \
         [{"channel": "voice", **svc.bus.last[k]} for k in ("voice", "transcript") if k in svc.bus.last]
     if lists:
-        kept = (getattr(svc, "subagent_events", {}), getattr(svc, "worker_events", {}))
+        kept = (getattr(svc, "subagent_events", {}), getattr(svc, "worker_events", {}), getattr(svc, "ask_events", {}))
         out += [{"channel": "voice", **ev} for evs in kept for ev in list(evs.values())]
     return out
+
+
+def restart_notes(ask=supervisor.ask, delay=0.5):
+    """Have the app restart the companion site, a moment from now: the request for it came through the companion site."""
+    def run():
+        try:
+            error = ask("restart", supervisor.NOTES).get("error")
+        except OSError as e:
+            error = e
+        if error:
+            logmod.get("service").warning("the companion site was not restarted: %s", error)
+    timer = threading.Timer(delay, run)
+    timer.daemon = True
+    timer.start()
 
 
 def create_app(svc):
@@ -223,7 +240,7 @@ def create_app(svc):
     @app.get("/")
     @app.get("/ui")
     def ui(request: Request):
-        """The app's pages are the notes viewer's: this Mac's browser goes there, with the token so it is let in (the
+        """The app's pages are the companion site's: this Mac's browser goes there, with the token so it is let in (the
         token stays on this Mac, as /v1/phone-setup's link does); anything else without it."""
         token = ""
         if local_page(request):
@@ -247,8 +264,8 @@ def create_app(svc):
 
     @app.get("/v1/phone-setup")
     def phone_setup(request: Request):
-        """The notes site's link with its token, for the Status tab's QR code that the Android app scans to set itself
-        up. Only for a page on this Mac (local_page): the notes viewer relays it to a request from the Mac itself only
+        """The companion site's link with its token, for the QR code in Settings, Companion and phone, that the Android app
+        scans to set itself up. Only for a page on this Mac (local_page): the companion site relays it to a request from the Mac itself only
         (notes_viewer/desk.py), never through the tunnel."""
         if not local_page(request):
             return JSONResponse({"error": "only from this Mac"}, status_code=403)
@@ -263,7 +280,7 @@ def create_app(svc):
         except OSError:
             token = ""
         if not token:
-            return JSONResponse({"error": "the notes viewer has no token yet (start it once)"}, status_code=404)
+            return JSONResponse({"error": "the companion site has no token yet (start it once)"}, status_code=404)
         return JSONResponse({"link": f"{site}/?token={token}"}, headers={"Cache-Control": "no-store"})
 
     @app.get("/health")
@@ -315,10 +332,10 @@ def create_app(svc):
     @app.post("/v1/service/restart")
     async def service_restart():
         loop = asyncio.get_running_loop()
-        loop.call_later(0.5, lambda: os._exit(75))  # launchd (KeepAlive: SuccessfulExit=false) starts it again
+        loop.call_later(0.5, lambda: os._exit(75))  # the app starts it again (supervisor.RESTART_EXIT)
         return {"ok": True, "restarting": True}
 
-    if os.environ.get("DISPATCH_DEBUG") == "1":  # off in the LaunchAgent: a test instance only
+    if os.environ.get("DISPATCH_DEBUG") == "1":  # off in the app: a test instance only
         @app.post("/v1/debug/event")
         async def debug_event(request: Request):
             """Publish a fake event on the bus, e.g. the voice events of a dictation, so the HUD can be tested without
@@ -366,6 +383,8 @@ def create_app(svc):
                     errors.append("HUD height: a % of the screen")
             changes["hud"] = hud
         for group, key, clean in (("notes", "folder", places.clean_folder), ("notes", "site", places.clean_site),
+                                  ("notes", "site_on", places.clean_on),
+                                  ("notes", "agent_files_everywhere", places.clean_agent_files),
                                   ("home", "url", places.clean_home)):
             if key in (body.get(group) or {}):
                 try:
@@ -374,6 +393,8 @@ def create_app(svc):
                     errors.append(str(e))
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
+        before = svc.config.get().get("notes") or {}
+        restarts = any(k in (changes.get("notes") or {}) and changes["notes"][k] != before.get(k) for k in ("folder", "site_on"))
         if changes:
             svc.config.update(changes)
             svc.audio.poke()
@@ -382,7 +403,14 @@ def create_app(svc):
             svc.set_mute(bool(body["muted"]))
         elif changes:
             svc.settings_changed()
-        return {"ok": True, "config": svc.config.get()}
+        if restarts:  # it reads its folder, and where it listens, when it starts
+            restart_notes()
+        return {"ok": True, "config": svc.config.get(), "notes_restarts": restarts}
+
+    @app.post("/v1/notes/restart")
+    def notes_restart():
+        restart_notes()
+        return {"ok": True, "restarting": True}
 
     # -- audio endpoints: a microphone and a speaker each, with what they may do (endpoints.py)
 
@@ -411,6 +439,8 @@ def create_app(svc):
             if not ok:
                 errors.append(f"talk action {talk!r} needs the {cap or 'an unknown'} permission, which is off")
         return errors
+
+    NO_ECHO_CANCEL = "a browser endpoint has no echo cancellation here: its browser does that itself"
 
     def _endpoints_saved(eps, what):
         svc.config.update({"endpoints": eps})
@@ -452,6 +482,8 @@ def create_app(svc):
         kind, talk = changes.get("kind", "local"), changes.get("talk_action")
         if talk and kind != "web":
             errors.append("only a browser endpoint has a talk action")
+        if kind == "web" and changes.get("echo_cancel"):
+            errors.append(NO_ECHO_CANCEL)
         perms = {**endpoints.PRESETS["public"], **changes.get("permissions", {})}
         errors += _endpoint_errors(changes, None, perms, changes.get("wake_phrases"), talk)
         if errors:
@@ -463,6 +495,7 @@ def create_app(svc):
             eid, n = f"{base}-{n}", n + 1
         ep = endpoints.normalise({"id": eid, "kind": kind, "enabled": changes.get("enabled", True),
                                   "name": changes["name"], "input": changes["input"], "output": changes["output"],
+                                  "echo_cancel": changes.get("echo_cancel", False),
                                   "permissions": perms, "talk_action": talk, "wake_phrases": changes.get("wake_phrases")})
         return JSONResponse(_endpoints_saved([*eps, ep], f"endpoint added: {ep['name']} {json.dumps(ep)}"),
                             status_code=201)
@@ -480,6 +513,8 @@ def create_app(svc):
             errors.append("a browser endpoint has no device on this Mac: its microphone and speaker are its page")
         if "talk_action" in changes and not web:
             errors.append("only a browser endpoint has a talk action")
+        if web and changes.get("echo_cancel"):
+            errors.append(NO_ECHO_CANCEL)
         perms = {**cur["permissions"], **changes.get("permissions", {})}
         talk = changes.get("talk_action", cur.get("talk_action")) if web else None
         errors += _endpoint_errors(changes, eid, perms, changes.get("wake_phrases", cur["wake_phrases"]), talk)
@@ -499,8 +534,8 @@ def create_app(svc):
         gone = next(e for e in eps if e["id"] == eid)
         return _endpoints_saved([e for e in eps if e["id"] != eid], f"endpoint deleted: {gone['name']}")
 
-    # -- browser endpoints (browser.py): a phone's page, its session, its talk button and its audio. Only the notes
-    # viewer calls these (notes_viewer/voice_control.py), after it has checked its token.
+    # -- browser endpoints (browser.py): a phone's page, its session, its talk button and its audio. Only the companion
+    # site calls these (notes_viewer/voice_control.py), after it has checked its token.
 
     @app.get("/v1/web/{eid}/events")
     async def web_events(eid: str):
@@ -568,7 +603,7 @@ def create_app(svc):
 
     @app.post("/v1/web/{eid}/recording")
     async def web_recording(eid: str, request: Request, expect: str | None = None):
-        """A finished recording, e.g. an iPhone Shortcut's (the notes viewer decodes it): raw 16 kHz 16-bit mono PCM, said
+        """A finished recording, e.g. an iPhone Shortcut's (the companion site decodes it): raw 16 kHz 16-bit mono PCM, said
         on this web endpoint as if its talk button were held for it (Browser.recording), so it reaches the endpoint's
         agent through the voice pipeline. The endpoint must be able to send to that agent (as for a typed prompt,
         Service.typed_target), and expect is the directory the agent must run in. -> {sent, name}: the prompt as sent
@@ -605,6 +640,19 @@ def create_app(svc):
         """Where the page's text box sends: {allowed, reason, directory, session} (Service.typed_info)."""
         return svc.typed_info(eid, expect)
 
+    @app.get("/v1/web/{eid}/slash")
+    def web_slash(eid: str, expect: str | None = None):
+        """The slash commands the page's text box offers: {commands, note} (Service.typed_menu)."""
+        return _menu(lambda: svc.typed_menu(eid, expect))
+
+    def _menu(get):
+        try:
+            return get()
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except PermissionError as e:
+            return JSONResponse({"error": str(e)}, status_code=403)
+
     @app.post("/v1/web/{eid}/prompt")
     async def web_prompt(eid: str, request: Request):
         """A prompt typed on the page: {text, expect?}, sent to the endpoint's agent as if said there
@@ -616,7 +664,8 @@ def create_app(svc):
         if not isinstance(body, dict) or not isinstance(body.get("text"), str):
             return JSONResponse({"error": "expected {text}"}, status_code=400)
         try:
-            out = svc.typed_prompt(eid, body["text"], body.get("expect"))
+            # in a thread: a slash command may ask Claude Code which ones there are (voice/claude_info.py)
+            out = await run_in_threadpool(svc.typed_prompt, eid, body["text"], body.get("expect"))
         except LookupError as e:
             return JSONResponse({"error": str(e)}, status_code=404)
         except PermissionError as e:
@@ -641,6 +690,7 @@ def create_app(svc):
         return {"ok": True, "voice": svc.voice_settings(voice)}
 
     hold_key.add_routes(app, svc)
+    speech_models.add_routes(app, svc)
 
     # -- enrolled voices (voice/speaker.py)
 
@@ -732,6 +782,37 @@ def create_app(svc):
         "command" events, oldest first (Service.commands)."""
         return {"commands": svc.commands(os.path.expanduser(directory))}
 
+    @app.get("/v1/asks")
+    def open_asks(directory: str):
+        """What the agent in directory and its workers ask now, and the prompts held for the agent: {asks, held} (asks.py)."""
+        return svc.asks_of(os.path.expanduser(directory))
+
+    @app.post("/v1/asks/{aid}/answer")
+    async def answer_ask(aid: str, request: Request):
+        """The user's answer to an open question: {allow: true | false} or {answers: {question: a choice, [choices] or {other:
+        text}}}, with the directory of the agent it was shown for and the endpoint it is answered on (the companion site says
+        both; by default any agent, and the Mac's own endpoint, which must be allowed to use it). 404 when it isn't open any more, 409 when it has an answer, 400 for an unclear one."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        where = [body.pop(k, None) for k in ("directory", "endpoint")] if isinstance(body, dict) else []
+        if not isinstance(body, dict) or set(body) not in ({"allow"}, {"answers"}) or not all(isinstance(w, (str, type(None))) for w in where):
+            return JSONResponse({"error": "expected {allow} or {answers}"}, status_code=400)
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, svc.answer_ask, aid, body, *where)
+        except LookupError as e:
+            return JSONResponse({"error": str(e.args[0])}, status_code=404)
+        except FileExistsError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        except PermissionError as e:
+            return JSONResponse({"error": str(e)}, status_code=403)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        except TimeoutError as e:
+            return JSONResponse({"error": str(e)}, status_code=504)
+        return {"answered": True}
+
     @app.get("/v1/subagents")
     def subagents():
         """Each agent's sub-agents (the Agent tool's runs in its current session), for the Agent panel."""
@@ -805,6 +886,11 @@ def create_app(svc):
             logmod.get("service").exception("publishing the workers after a dismiss")
         return {"dismissed": True, "id": meta["id"], "status": meta["status"]}
 
+    @app.get("/v1/agents/slash")
+    def agent_slash(directory: str):
+        """The slash commands the Agent page on the Mac offers for that agent: {commands, note} (Service.desk_menu)."""
+        return _menu(lambda: svc.desk_menu(directory))
+
     @app.post("/v1/agents/prompt")
     async def agent_prompt(request: Request):
         """Text typed into the Agent panel: {directory, text}, sent to that agent's session (Service.desk_prompt)."""
@@ -815,7 +901,7 @@ def create_app(svc):
         if not isinstance(body, dict) or not isinstance(body.get("text"), str):
             return JSONResponse({"error": "expected {directory, text}"}, status_code=400)
         try:
-            return {"sent": True, **svc.desk_prompt(body.get("directory"), body["text"])}
+            return {"sent": True, **await run_in_threadpool(svc.desk_prompt, body.get("directory"), body["text"])}
         except LookupError as e:
             return JSONResponse({"error": str(e)}, status_code=404)
         except PermissionError as e:
@@ -839,8 +925,8 @@ def create_app(svc):
 
     @app.get("/v1/transcripts/heard")
     def transcripts_heard(id: str | None = None, endpoint: str | None = None, limit: int = 5, all: int = 0):
-        """What Canary-Qwen and Parakeet each heard in the latest prompts, for an agent checking one (`dispatch heard`,
-        transcripts.heard). id: the prompt with that heard id (in its hook context), on any endpoint. endpoint:
+        """What was heard in the latest prompts, for an agent checking one (`dispatch heard`, transcripts.heard), and whether a
+        second opinion can be had (second). Nothing is transcribed here: that is POST .../{id}/second (speech_models.py). id: the prompt with that heard id (in its hook context), on any endpoint. endpoint:
         an id or name, or "all" (the default). limit: 1 to 50. all=1: every voice session, not just the ones that sent
         a prompt."""
         eid = None
@@ -850,7 +936,7 @@ def create_app(svc):
         found = svc.history.heard(endpoint=eid, limit=max(1, min(limit, 50)), everything=bool(all), hid=id or None)
         if id and not found:
             return JSONResponse({"error": f"no prompt with id {id}"}, status_code=404)
-        return {"heard": found}
+        return {"heard": [svc.with_second(h) for h in found]}
 
     @app.post("/v1/transcripts/heard/{hid}/ignore")
     async def transcripts_ignore(hid: str, request: Request):

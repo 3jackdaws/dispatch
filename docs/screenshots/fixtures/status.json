@@ -111,6 +111,13 @@
     "rms": 0.0,
     "peak": 0.0,
     "age": 0.15
+   },
+   "hold_key": {
+    "enabled": true,
+    "keys": [
+     "AltRight"
+    ],
+    "action": ""
    }
   },
   {
@@ -161,6 +168,13 @@
     "rms": 0.0006,
     "peak": 0.0022,
     "age": 0.15
+   },
+   "hold_key": {
+    "enabled": false,
+    "keys": [
+     "MetaRight"
+    ],
+    "action": ""
    }
   },
   {
@@ -211,7 +225,8 @@
     "rms": 0.0294,
     "peak": 0.1034,
     "age": 16231.89
-   }
+   },
+   "hold_key": null
   }
  ],
  "audio": {
@@ -343,7 +358,14 @@
       "phrase": "Computer",
       "action": null
      }
-    ]
+    ],
+    "hold_key": {
+     "enabled": true,
+     "keys": [
+      "AltRight"
+     ],
+     "action": ""
+    }
    },
    {
     "id": "kitchen",
@@ -368,7 +390,14 @@
       "phrase": "hey claude",
       "action": "home"
      }
-    ]
+    ],
+    "hold_key": {
+     "enabled": false,
+     "keys": [
+      "MetaRight"
+     ],
+     "action": ""
+    }
    },
    {
     "id": "phone",
@@ -393,7 +422,8 @@
       "phrase": "hey claude",
       "action": "home"
      }
-    ]
+    ],
+    "hold_key": null
    }
   ],
   "muted": false,
@@ -431,78 +461,154 @@
    "height": 50
   },
   "input": "USB PnP Audio Device",
-  "output": "System default",
-  "hold_key": {
-   "enabled": false,
-   "keys": [
-    "AltRight"
-   ],
-   "endpoint": "",
-   "action": ""
-  }
+  "output": "System default"
  },
  "hold_key": {
-  "enabled": false,
-  "keys": [
-   "AltRight"
-  ],
-  "label": "Right Option",
-  "endpoint": "",
-  "action": "",
-  "alone": true,
   "recording": false,
-  "app": {
-   "state": "off",
-   "message": ""
-  },
-  "places": [
+  "endpoints": [
    {
     "id": "office",
     "name": "Office",
+    "enabled": true,
+    "keys": [
+     "AltRight"
+    ],
+    "label": "Right Option",
+    "alone": true,
+    "action": "",
     "default": "agent:~/notes",
     "actions": [
      {
       "action": "type",
       "phrases": [
-       "“Input”"
+       "\u201cInput\u201d"
       ]
      },
      {
       "action": "agent:~/notes",
       "phrases": [
-       "“Computer”"
+       "\u201cComputer\u201d"
       ]
      },
      {
       "action": "home",
       "phrases": []
      }
-    ]
+    ],
+    "app": {
+     "state": "ready",
+     "message": ""
+    },
+    "problem": null
    },
    {
     "id": "kitchen",
     "name": "Kitchen",
+    "enabled": false,
+    "keys": [
+     "MetaRight"
+    ],
+    "label": "Right Command",
+    "alone": true,
+    "action": "",
     "default": "agent:~/notes",
     "actions": [
      {
       "action": "agent:~/notes",
       "phrases": [
-       "“Computer”"
+       "\u201cComputer\u201d"
       ]
      },
      {
       "action": "home",
       "phrases": [
-       "“hey claude”"
+       "\u201chey claude\u201d"
       ]
      },
      {
       "action": "type",
       "phrases": []
      }
-    ]
+    ],
+    "app": null,
+    "problem": null
    }
+  ]
+ },
+ "speech": {
+  "main": "canary",
+  "main_name": "Canary-Qwen 2.5B",
+  "backup": "parakeet",
+  "keep_choices": [
+   0,
+   5,
+   15,
+   30,
+   60
   ],
-  "problem": null
+  "keep_minutes": 15,
+  "kept": {
+   "prompts": 3,
+   "bytes": 1400000.0
+  },
+  "note": "",
+  "changing": false,
+  "cautions": [],
+  "models": [
+   {
+    "id": "canary",
+    "name": "NVIDIA Canary-Qwen 2.5B",
+    "state": "ready",
+    "role": "main",
+    "memory_gb": 6.0,
+    "measured": true,
+    "download_gb": 5.1,
+    "can": {
+     "main": true,
+     "timestamps": false,
+     "confidence": false,
+     "hints": true
+    },
+    "license": "CC-BY-4.0",
+    "about": "",
+    "why": ""
+   },
+   {
+    "id": "parakeet",
+    "name": "NVIDIA Parakeet TDT 0.6B v2",
+    "state": "downloaded",
+    "role": "backup",
+    "memory_gb": 2.5,
+    "measured": false,
+    "download_gb": 2.5,
+    "can": {
+     "main": true,
+     "timestamps": true,
+     "confidence": true,
+     "hints": false
+    },
+    "license": "CC-BY-4.0",
+    "about": "",
+    "why": ""
+   },
+   {
+    "id": "cohere",
+    "name": "Cohere Transcribe 2 Nano",
+    "state": "not downloaded",
+    "role": "",
+    "memory_gb": 2.6,
+    "measured": false,
+    "download_gb": 0.92,
+    "can": {
+     "main": true,
+     "timestamps": false,
+     "confidence": false,
+     "hints": false
+    },
+    "license": "Apache-2.0",
+    "about": "",
+    "why": ""
+   }
+  ]
  }
 }

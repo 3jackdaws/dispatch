@@ -5,7 +5,8 @@ match() says whether a prompt is one: only when it is the whole prompt, so a sen
 still a prompt. SPECS is the one list of them: the words, and what they do. run() does one on an agent.Agent and
 returns a Result only once Claude Code has confirmed it (its transcript, or its own session file, Agent.info); anything
 else raises Failed with the reason. A command waits for the turn under way to end, except "stop", which ends it, and
-"which model", which only reads.
+"which model", which only reads. While the session has a permission or a question open (asks.py) only those two and "new session" are
+done: another is refused with ASKED, as its Enter would answer the question.
 
 /model and /effort with a name on the line also save it as the default of every new Claude Code session, so a spoken
 switch goes through their menus instead, with the "use this session only" key. Written for Claude Code 2.1.352.
@@ -26,6 +27,7 @@ TURN_SEC = 10 * 60  # a command waits this long for the turn under way to end
 COMPACT_SEC = 5 * 60
 ANSWER_SEC = 10  # Claude Code waiting this long for an answer on its screen isn't going to be ready by itself
 UP, DOWN, RIGHT, LEFT, ENTER, SESSION_ONLY = "\033[A", "\033[B", "\033[C", "\033[D", "\r", "s"
+ASKED = "Claude has a question open. Answer it first, or say stop or new session."
 CLEAR_LINE = "\025" * 20  # Ctrl-U: the text in the message box, a line each
 
 Command = namedtuple("Command", "kind arg version", defaults=("", ""))  # arg: the model or effort; version: "5.5" or ""
@@ -251,10 +253,33 @@ def _until(agent, check, seconds, step=STEP_SEC):
     return check()
 
 
+def asked(agent):
+    """Whether the session, or a sub-agent in it, has a permission or a question open that its hook told of."""
+    from .. import asks
+    return bool(asks.opened(agent.name, agent.asks))
+
+
+def _type(agent, text):
+    """Type a command. A question that comes up just before the Enter would get it: then the Enter waits until it is over."""
+    def clear_to_enter():
+        while agent.holding():
+            agent.sleep(STEP_SEC)
+        return True
+    agent.type(text, clear_to_enter)
+
+
 def _idle(agent, report, cmd, answer=True):
-    """Wait for the turn under way to end. answer: a session that waits for an answer on its screen is a failure."""
+    """Wait for the turn under way to end. answer: a session that waits for an answer on its screen is a failure (one that
+    asks during that turn, on the card, is waited for)."""
     told, waiting = False, 0
-    for _ in range(round(TURN_SEC / STEP_SEC)):
+    for n in range(round(TURN_SEC / STEP_SEC)):
+        if asked(agent):
+            if not answer:
+                return
+            if n == 0:
+                raise Failed(ASKED)
+            agent.sleep(STEP_SEC)
+            continue
         status = agent.status()
         if status in ("idle", None):
             return
@@ -300,7 +325,7 @@ def _clear(agent, cmd, report):
         return Result("Session cleared", "Session cleared.", "Claude Code wasn't running: the next prompt starts afresh")
     _ready(agent, report, cmd)
     before, file = agent.info(), agent.transcript()
-    agent.type("/clear")
+    _type(agent, "/clear")
 
     def cleared():
         now = agent.info()
@@ -336,7 +361,7 @@ def _new(agent, cmd, report):
 
 def _open(agent, command, seen):
     """Type a slash command that opens a menu, and wait until the menu shows."""
-    agent.type(command)
+    _type(agent, command)
     if not _until(agent, lambda: seen(agent.screen_text()), MENU_SEC):
         raise Failed(f"Claude Code's {command[1:]} menu didn't open.")
 
@@ -369,7 +394,7 @@ def _model(agent, cmd, report):
     _ready(agent, report, cmd)
     added, default = Added(agent), default_model()
     if default and (cmd.arg == "default" or family(default) == cmd.arg and _fits(default, cmd.version)):
-        agent.type(f"/model {default}")  # already the default for new sessions, so saving it as that changes nothing
+        _type(agent, f"/model {default}")  # already the default for new sessions, so saving it as that changes nothing
     else:
         _choose_model(agent, cmd)
     agreed = []
@@ -403,7 +428,7 @@ def _effort(agent, cmd, report):
     def seen(text):
         return "session only" in text.rpartition("Effort")[2] and slider(text)[1] is not None
 
-    agent.type("/effort")
+    _type(agent, "/effort")
     _until(agent, lambda: seen(agent.screen_text()) or added.output("/effort"), MENU_SEC)
     if added.output("/effort"):  # no menu: e.g. a model without effort levels
         raise Failed(f"Claude Code says: {added.output('/effort')[:160]}")
@@ -434,7 +459,7 @@ def _compact(agent, cmd, report):
         raise Failed("Claude Code isn't running, so there's nothing to compact.")
     _ready(agent, report, cmd)
     added = Added(agent)
-    agent.type("/compact")
+    _type(agent, f"/compact {cmd.arg}".strip())  # arg: what to keep, when it was typed (slash_commands.py)
     out = _confirmed(agent, lambda: added.output("/compact"), COMPACT_SEC)
     if not out.startswith("Compacted"):
         raise Failed("There's nothing to compact yet." if "o messages to compact" in out.replace("enough ", "")
@@ -448,7 +473,11 @@ def _box(text):
 
 
 def _stop(agent, cmd, report):
+    from .. import asks
     if agent.status() not in ("busy", "waiting"):
+        if asked(agent):  # sub-agents' questions
+            asks.stop(agent.name, agent.asks)
+            return Result("Stopped", "Stopped.")
         return Result("Nothing to stop", "Claude isn't working on anything.")
     added, empty = Added(agent), not _box(agent.screen_text())
 
@@ -460,6 +489,7 @@ def _stop(agent, cmd, report):
             break
     else:
         raise Failed("Claude is still working.")
+    asks.stop(agent.name, agent.asks)
     agent.sleep(STEP_SEC)
     if empty and not added.read().interrupted and _box(agent.screen_text()):
         agent.press(CLEAR_LINE)  # stopped before it began, the prompt is put back in the box: the next would join it
