@@ -172,6 +172,22 @@ class Store(unittest.TestCase):
         self.assertEqual([h["id"] for h in self.h.heard(endpoint="kitchen")], ["a1b2c3"])
         self.assertEqual([h["outcome"] for h in self.h.heard(endpoint="kitchen", everything=True)], ["ignored", "sent"])
 
+    def test_what_dispatch_dropped_is_listed_with_why(self):
+        add = self.h.add
+        add("office", "Office", row(NOW - 8, "dictated", "my computer some music", "sun music", wake="computer"))
+        add("office", "Office", row(NOW - 6, "own-voice", "the shed report is done", "the shed report is done", reason="own voice"))
+        add("office", "Office", row(NOW - 5, "rejected", "", heard="0a0a0a", prompt="some music", reason="only 12%"))
+        dropped, own, _ = self.h.heard(endpoint="office")
+        self.assertEqual((dropped["id"], dropped["outcome"], dropped["dropped"], dropped["prompt"]),
+                         ("0a0a0a", "rejected", "only 12%", "some music"))
+        self.assertEqual((dropped["canary"], dropped["parakeet"]), ("my computer some music", "sun music"))
+        self.assertEqual((own["outcome"], own["dropped"], own["canary"]), ("own-voice", "own voice", "the shed report is done"))
+        self.assertIsNone(self.h.heard(hid="0d0e0f")[0]["dropped"])
+        text = heard.describe(dropped)
+        self.assertIn("dropped by Dispatch", text)
+        self.assertIn("  not sent: some music\n  dropped:  only 12%", text)
+        self.assertNotIn(" sent: ", text.replace("not sent:", ""))
+
     def test_ignore_marks_the_prompt_and_keeps_the_rest(self):
         self.assertEqual(self.h.ignore("a1b2c3", "false wake"), "kitchen")
         [h] = self.h.heard(hid="a1b2c3")

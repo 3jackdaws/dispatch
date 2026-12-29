@@ -5,7 +5,7 @@ Parakeet's agreement with what Canary-Qwen heard. When it's low, the agent looks
 (a false wake, or words Canary invented from noise).
 
   dispatch heard <id>                    that prompt
-  dispatch heard [-e endpoint] [-n 5]    the latest prompts (--all: every voice session, sent or not)
+  dispatch heard [-e endpoint] [-n 5]    the latest prompts, sent or dropped by Dispatch (--all: every voice session)
   dispatch heard ignore <id> [reason]    mark it dropped by the agent (the Transcripts tab shows it)
 
 Stdlib only (the service's API through schedule.call); bin/dispatch runs it with the system Python.
@@ -42,7 +42,8 @@ def describe(h):
     when = time.strftime("%a %H:%M:%S", time.localtime(h["ts"]))
     checked = "typed, no check" if h.get("typed") else \
         f"{h['checked']} of {h['parts']} phrase{'s' if h['parts'] != 1 else ''} checked"
-    head = f"{h.get('id') or '-'}  {h['endpoint_name']}  {when}  {h['outcome']}  {pct(h.get('agreement'))}  ({checked})"
+    outcome = "dropped by Dispatch" if h.get("dropped") else h["outcome"]
+    head = f"{h.get('id') or '-'}  {h['endpoint_name']}  {when}  {outcome}  {pct(h.get('agreement'))}  ({checked})"
     lines = [head, f"  Canary:   {h['canary'] or '(nothing)'}"]
     if h.get("parakeet") is not None:
         lines.append(f"  Parakeet: {h['parakeet'] or '(nothing)'}")
@@ -53,7 +54,9 @@ def describe(h):
     if h.get("voices"):
         lines.append(f"  voices:   {voices(h['voices'])}")
     if h.get("prompt"):
-        lines.append(f"  sent:     {h['prompt']}")
+        lines.append(f"  {'not sent:' if h.get('dropped') else 'sent:    '} {h['prompt']}")
+    if h.get("dropped"):
+        lines.append(f"  dropped:  {h['dropped']}")
     if h.get("ignored"):
         lines.append(f"  ignored by the agent{': ' + h['ignored']['reason'] if h['ignored'].get('reason') else ''}")
     return "\n".join(lines)
@@ -78,7 +81,7 @@ def cli(argv=None):
     p.add_argument("id", nargs="?", help="the prompt's id")
     p.add_argument("--endpoint", "-e", help="the endpoint (room) by name or id (default: all)")
     p.add_argument("-n", "--limit", type=int, default=1, help="how many of the latest (default 1)")
-    p.add_argument("--all", action="store_true", help="every voice session, not just the ones that sent a prompt")
+    p.add_argument("--all", action="store_true", help="every voice session, not just the prompts sent or dropped")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     q = {"limit": a.limit, "all": int(a.all)}

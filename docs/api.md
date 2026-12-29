@@ -59,9 +59,9 @@ A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
   endpoints heard, newest first. `group=1` (the default) merges phrases from one endpoint less than 60 s apart into one
   entry with its `parts`; `next` is the `before` for the next page (a group is never split across pages).
 - `GET /v1/transcripts/heard?id=<id>&endpoint=all|<id or name>&limit=5&all=0`: what Canary-Qwen and Parakeet each
-  heard in the latest prompts that were sent (`all=1`: every voice session), newest first, as `{heard: [...]}`. Each has
+  heard in the latest prompts that were sent, or that Dispatch dropped as a false wake or its own voice (`all=1`: every voice session), newest first, as `{heard: [...]}`. Each has
   `id` (the one in the prompt's `heard <id>` hook context, or its older `[heard <id>: N% agree]`), `ts`, `endpoint`, `endpoint_name`, `outcome`, `typed`,
-  `prompt` (what was sent), `canary`, `parakeet` (None when nothing was checked), `agreement`, `checked` and `parts`
+  `prompt` (what was sent, or would have been), `dropped` (why Dispatch dropped it, or None), `canary`, `parakeet` (None when nothing was checked), `agreement`, `checked` and `parts`
   (phrases checked, of how many), `silent` (phrases Parakeet heard nothing in), `weak` (sentences under 50%, each
   `{canary, parakeet, agreement}`), `ignored` (`{ts, reason}` or None) and `voices` (each phrase's speaker match,
   `{voice, score, enrolled, cut?}`, for the phrases judged). With `id`, that prompt on any endpoint;

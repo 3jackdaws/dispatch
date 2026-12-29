@@ -18,6 +18,7 @@ RETAIN_DAYS = 30
 DAY = 86400
 GROUP_GAP_SEC = 60.0  # a session's phrases are this close together at most (listening ends after 20 s idle)
 ENDS = {"sent", "cancelled", "dropped", "refused", "clear", "new", "command", "ignored", "answered", "rejected"}  # outcomes that end a session
+DROPPED = {"rejected", "own-voice"}  # what Dispatch dropped by itself: a false wake, or its own voice (rules.py)
 WEAK = 0.5  # a part of a group that agrees with Parakeet less than this, on its own, is counted as weak
 
 
@@ -29,13 +30,17 @@ def group(rows, gap=GROUP_GAP_SEC):
     """Records (any order) merged into groups, one per voice session: a record with a wake phrase starts a group, and
     an outcome in ENDS (sent, cancelled, ...) ends it, so "Computer ... cancel" is one entry. Records with no wake go
     with the open group of their endpoint, if the last one is less than gap seconds before; a typed prompt (the phone
-    app's text box) is a group of its own. A quick question's answer ("answered", which comes after the question was sent)
+    app's text box) is a group of its own, and so is Dispatch's own voice left out of a prompt ("own-voice"). A quick question's answer ("answered", which comes after the question was sent)
     goes with the endpoint's last group, if it's less than gap seconds before. A group is {endpoint, endpoint_name, start, end, parts (oldest first), text (the
     parts' texts joined), targets (the distinct actions), outcomes (outcome -> how many parts)}. The records stay as
     they are, in parts. Returns the groups oldest first. How well the two models agree is scored apart (score), as that is
     slow for a month of them."""
     open_, last, out = {}, {}, []  # endpoint -> the group still open for it, and its last group
     for r in sorted(rows, key=lambda r: r["ts"]):
+        if r["outcome"] == "own-voice":  # apart: it isn't part of the prompt, which goes on
+            out.append({"endpoint": r["endpoint"], "endpoint_name": r.get("endpoint_name") or r["endpoint"],
+                        "start": r["ts"], "end": r["ts"], "parts": [r]})
+            continue
         g = (last if r["outcome"] == "answered" else open_).get(r["endpoint"])
         if g is not None and not r.get("wake") and not r.get("typed") and r["outcome"] != "ignored" \
                 and r["ts"] - g["end"] < gap:
@@ -73,7 +78,7 @@ def score(g):
 def heard(g):
     """A group (see group, score) as an agent reads it back (`dispatch heard`, GET /v1/transcripts/heard): its id (the one in
     the prompt's heard id, pipeline.heard_tail; "" for a prompt without one), when, where, the
-    outcome, what was sent, what Canary-Qwen heard (the text that was used) and what Parakeet heard, their agreement,
+    outcome, what was sent (or would have been), dropped: why Dispatch dropped it (DROPPED), else None, what Canary-Qwen heard (the text that was used) and what Parakeet heard, their agreement,
     the sentences that agree less than WEAK, each with both texts, ignored: the agent's note when it dropped the
     prompt (History.ignore), else None, and voices: each phrase's speaker match ({voice, score, enrolled, cut}), in
     order, for the phrases that have one. parakeet and agreement are None when no part was checked (a typed prompt, or
@@ -82,11 +87,11 @@ def heard(g):
     checked = [p for p in parts if "text" in (p.get("check") or {})]
     weak = [s for p in checked if not p["check"].get("heard_nothing")
             for s in compare.sentences(p.get("text"), p["check"]["text"]) if s["agreement"] < WEAK]
-    sent = [p.get("prompt") for p in parts if p["outcome"] == "sent" and p.get("prompt")]
+    sent = [p.get("prompt") for p in parts if p["outcome"] in ("sent", "rejected") and p.get("prompt")]
     tagged = [p for p in parts if p.get("heard")]
     return {"id": tagged[-1]["heard"] if tagged else "",
             "ignored": next((p["ignored"] for p in reversed(tagged) if p.get("ignored")), None), "ts": g["end"], "endpoint": g["endpoint"], "endpoint_name": g["endpoint_name"],
-            "outcome": parts[-1]["outcome"], "typed": any(p.get("typed") for p in parts),
+            "outcome": parts[-1]["outcome"], "dropped": parts[-1].get("reason") if parts[-1]["outcome"] in DROPPED else None, "typed": any(p.get("typed") for p in parts),
             "prompt": sent[-1] if sent else "", "canary": g["text"],
             "parakeet": " ".join(p["check"]["text"] for p in checked) if checked else None,
             "agreement": g["agreement"], "checked": len(checked), "parts": len(parts),
@@ -177,11 +182,11 @@ class History:
         return {"transcripts": page, "next": page[-1][key] if more and page else None}
 
     def heard(self, endpoint=None, limit=5, everything=False, hid=None):
-        """The latest voice sessions (groups), newest first, as heard() gives them: only the ones that sent a prompt,
-        unless everything. hid: only the one whose prompt has that heard id, on any endpoint."""
+        """The latest voice sessions (groups), newest first, as heard() gives them: only the ones that sent a prompt
+        or that Dispatch dropped, unless everything. hid: only the one whose prompt has that heard id, on any endpoint."""
         with self.lock:
             rows = list(self._rows(endpoint))
-        groups = [g for g in group(rows) if everything or hid or "sent" in g["outcomes"]]
+        groups = [g for g in group(rows) if everything or hid or "sent" in g["outcomes"] or DROPPED & set(g["outcomes"])]
         if hid:
             groups = [g for g in groups if any(p.get("heard") == hid for p in g["parts"])]
         groups.sort(key=lambda g: g["end"], reverse=True)

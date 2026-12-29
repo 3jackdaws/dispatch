@@ -158,6 +158,8 @@ look as they did; the phone has [its own glass](#phone-app-notes-viewer).
   low agreement between the two is marked, which helps spot misheard or invented text. Transcripts are kept 30 days in
   `~/.config/dispatch/transcripts/`, including speech with no wake phrase. Delete the files to forget them. A prompt
   its agent dropped as not really said is marked "agent ignored it" (see [What was heard](#what-was-heard)).
+  What Dispatch dropped by itself, a false wake or its own voice, is marked "Dispatch dropped it", with both models'
+  texts, their agreement and why, so a real request that was lost can be spotted.
 - **Voice input**, **Audio**: settings, devices, endpoints, the mic test.
 - **Activity**: recent events, the watchdog (below) and the log, each folding away (remembered in that browser). The
   schedule is the **Schedule** page.
@@ -247,7 +249,7 @@ added to the prompt; the agent fetches it when the number is low:
 
 ```sh
 dispatch heard 3fa9c2              # Canary's and Parakeet's texts side by side, the agreement, the weakest sentences
-dispatch heard -e Kitchen -n 3     # the latest prompts sent from an endpoint (--all: every voice session; --json)
+dispatch heard -e Kitchen -n 3     # an endpoint's latest prompts, sent or dropped by Dispatch (--all: every voice session; --json)
 dispatch heard ignore 3fa9c2 false wake   # the agent dropped it: marked in the Transcripts tab
 ```
 

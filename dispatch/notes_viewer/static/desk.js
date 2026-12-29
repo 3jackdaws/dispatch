@@ -840,7 +840,9 @@
       sent: ["sent", "ok"], dictated: ["dictated", "ok"], woke: ["woke", ""], empty: ["nothing said", ""],
       dropped: ["not sent", "bad"], refused: ["refused", "bad"], ignored: ["not for us", ""],
       cancelled: ["cancelled", ""], scratched: ["scratched", ""], held: ["held", ""],
-      command: ["session command", ""], clear: ["cleared", ""], new: ["new session", ""], "other-voice": ["other voice", ""], answered: ["answered", "ok"],
+      command: ["session command", ""], clear: ["cleared", ""], new: ["new session", ""], "other-voice": ["other voice", ""],
+      rejected: ["Dispatch dropped it", "bad"], "own-voice": ["Dispatch dropped it", "bad"], // a false wake, or its own voice (rules.py)
+      answered: ["answered", "ok"],
     };
     // The wake phrase's own judgement (against the wake-word recordings, or as speech without them), for a pill's title
     const trWake = w => w ? `; wake: ${w.enrolled ? "" : "not "}${esc(w.voice)} ${w.score} (${w.by === "wake" ? "by the wake-word recordings" : "as speech"})` : "";
@@ -875,7 +877,7 @@
       if (range === "today") return new Date(new Date().setHours(0, 0, 0, 0)).getTime() / 1000;
       return null;
     }
-    const TR_PROMPT = { sent: "sent", dropped: "not sent", cancelled: "cancelled", scratched: "dropped", answered: "answer" };
+    const TR_PROMPT = { sent: "sent", dropped: "not sent", cancelled: "cancelled", scratched: "dropped", answered: "answer", rejected: "not sent" };
     // Parakeet's view of a phrase (parakeet.py), from the record's check. A check that was skipped or failed has none.
     function trBadge(agreement, silent, n = 1) {
       if (silent) return `<span class="pill bad">${n > 1 ? n + " × " : ""}Parakeet heard nothing</span>`;
