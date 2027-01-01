@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calm Well: Dispatch ideas (phone)</title>
+<link rel="stylesheet" href="style.css">
+<script>(function(){var t=new URLSearchParams(location.search).get('theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;})();</script>
+</head><body class="phone s-note"><div class="shell phone-shell"><div class="sbar"><span>9:58</span><span class="sb-r"><svg viewBox="0 0 18 12"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2" width="3" height="10" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1" opacity=".35"/></svg><svg viewBox="0 0 27 12"><rect x=".5" y=".5" width="22" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2.5" y="2.5" width="15" height="7" rx="2"/><rect x="24" y="4" width="2" height="4" rx="1" opacity=".4"/></svg></span></div><header class="ptop"><a class="backlink" href="#"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg> Projects</a><div class="pt-title"><b>Dispatch ideas</b></div></header><main class="main notepage"><article class="note md"><div class="nmeta"><span>Projects / Dispatch ideas.md</span><span>Edited 9:12 · 4.1 KB</span></div><h1>Dispatch ideas</h1>
+<h2>Next up</h2>
+<ul class="tasks"><li class="done"><input type="checkbox" checked> Glass Slab HUD</li><li><input type="checkbox"> Web UI to match the HUD</li>
+<li><input type="checkbox"> A wake word per room ("hey kitchen")</li><li><input type="checkbox"> Read worker reports aloud when I'm in the room</li></ul>
+<h2>Voice</h2>
+<p>The HUD should only say what it's doing <em>right now</em>. Everything else belongs in the Agent page, where there's room for it.</p>
+<blockquote>If it can't be read from across the room, it's too small for the HUD.</blockquote>
+<h2>Endpoints</h2>
+<table><thead><tr><th>Room</th><th>Mic</th><th>Speaker</th><th>Wake</th></tr></thead><tbody>
+<tr><td>Office</td><td>Studio Display</td><td>Studio Display</td><td>hey notes</td></tr>
+<tr><td>Kitchen</td><td>ESP32-S3 satellite</td><td>Nest Mini</td><td>hey notes</td></tr>
+<tr><td>Bedroom</td><td>ESP32-S3 satellite</td><td>HomePod mini</td><td>muted</td></tr></tbody></table>
+<h2>Snippets</h2>
+<pre><code><span class="k">ssh</span> tiamat docker compose -f /srv/frigate/compose.yml restart
+<span class="c"># the HUD's level meter</span>
+<span class="k">curl</span> -s localhost:8765/v1/audio/level?endpoint=office</code></pre></article></main><nav class="tabbar"><a class="tab on" href="#"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span></a><a class="tab" href="#"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18 16l.7 1.8 1.8.7-1.8.7L18 21l-.7-1.8-1.8-.7 1.8-.7z"/></svg><span>Agent</span></a><a class="tab" href="#"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voice</span></a><a class="tab" href="#"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Schedule</span></a></nav></div></body></html>

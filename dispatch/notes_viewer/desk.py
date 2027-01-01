@@ -21,16 +21,16 @@ ROUTES = {
     "GET": [
         "/status", "/v1/status", "/v1/log", "/v1/watchdog", "/v1/audio/level", "/v1/endpoints", "/v1/voice/settings",
         "/v1/voices", "/v1/transcripts", "/v1/transcripts/heard", "/v1/schedule", "/v1/audio/voices",
-        "/v1/phone-setup", "/v1/agents", "/v1/subagents", "/v1/subagents/{rid}/messages", "/v1/workers",
+        "/v1/phone-setup", "/v1/claude/models", "/v1/agent-list", "/v1/agents", "/v1/subagents", "/v1/subagents/{rid}/messages", "/v1/workers",
     ],
     "POST": [
         "/v1/audio/restart", "/v1/service/restart", "/v1/notes/restart", "/v1/config", "/v1/endpoints", "/v1/endpoints/{eid}",
         "/v1/voice/settings", "/v1/voices/enroll", "/v1/voices/test", "/v1/voices/enroll/cancel", "/v1/voice/command",
         "/v1/transcripts/heard/{hid}/ignore", "/v1/schedule", "/v1/audio/chime", "/v1/choose-folder",
-        "/v1/open-settings", "/v1/hold-key", "/v1/hold-key/record", "/v1/speech-models", "/v1/audio/play", "/v1/audio/stop", "/v1/audio/speech", "/v1/workers/{wid}/dismiss",
+        "/v1/open-settings", "/v1/hold-key", "/v1/hold-key/record", "/v1/agent-list", "/v1/agent-list/{aid}", "/v1/speech-models", "/v1/audio/play", "/v1/audio/stop", "/v1/audio/speech", "/v1/workers/{wid}/dismiss",
     ],
     "DELETE": [
-        "/v1/endpoints/{eid}", "/v1/schedule/{ref}", "/v1/voices/{name}", "/v1/voices/{name}/enrollments/{eid}",
+        "/v1/endpoints/{eid}", "/v1/agent-list/{aid}", "/v1/schedule/{ref}", "/v1/voices/{name}", "/v1/voices/{name}/enrollments/{eid}",
     ],
 }
 PATTERNS = {method: [re.compile("^" + re.sub(r"\\\{\w+\\\}", SEG, re.escape(p)) + "$") for p in paths]

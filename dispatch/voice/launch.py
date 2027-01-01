@@ -1,11 +1,15 @@
-"""Open a new terminal window running Claude Code in a directory (bindings like "claude:~/code/app").
+"""Open a new terminal window running Claude Code in a directory (bindings like "claude:~/code/app", or
+"claude:~/code/app [model=sonnet]" for an agent's: agent_list.settle).
 
 The window is opened with AppleScript, so the first time macOS asks to let the app control the terminal.
 """
+import json
 import os
 import plistlib
 import shlex
 import subprocess
+
+from .. import claude_options
 
 PREFIX = "claude:"
 COMMAND = "claude"
@@ -20,13 +24,15 @@ def is_launch(spec):
 
 
 def in_home(path):
-    """A directory as the user writes it: ~ expanded, relative to home ("notes" is ~/notes), home if blank."""
-    return os.path.join(os.path.expanduser("~"), os.path.expanduser(path.strip() or "~"))
+    """A directory as the user writes it: ~ expanded, relative to home ("notes" is ~/notes), home if blank.
+    What is in brackets after it (claude_options.py) stays."""
+    path, options = claude_options.split(path)
+    return claude_options.join(os.path.join(os.path.expanduser("~"), os.path.expanduser(path.strip() or "~")), options)
 
 
 def directory(spec):
     """The directory a launch binding opens in (see in_home)."""
-    return in_home(spec.strip()[len(PREFIX):])
+    return claude_options.folder(in_home(spec.strip()[len(PREFIX):]))
 
 
 def system_terminal(path=LAUNCH_SERVICES):
@@ -46,10 +52,16 @@ def _quote(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def applescript(terminal, path):
+def command_line(options):
+    """The command that starts Claude Code with these options (claude_options.py)."""
+    more = claude_options.settings(options)
+    return shlex.join([COMMAND, *claude_options.args(options), *(["--settings", json.dumps(more)] if more else [])])
+
+
+def applescript(terminal, path, options=None):
     """AppleScript that brings terminal to the front with a new window running Claude Code in path.
     A terminal that wasn't running opens its own first window, which is used instead of a second one."""
-    command = _quote(f"cd {shlex.quote(path)} && {COMMAND}")
+    command = _quote(f"cd {shlex.quote(path)} && {command_line(options or {})}")
     if terminal == "com.googlecode.iterm2":
         return f"""tell application id "{terminal}"
   if it is running then
@@ -76,7 +88,7 @@ end tell"""
 end tell"""
 
 
-def open_session(path, terminal):
+def open_session(path, terminal, options=None):
     """Start opening the window; returns the osascript process (it exits once the window is up)."""
-    return subprocess.Popen(["osascript", "-e", applescript(terminal, path)], stdin=subprocess.DEVNULL,
+    return subprocess.Popen(["osascript", "-e", applescript(terminal, path, options)], stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)

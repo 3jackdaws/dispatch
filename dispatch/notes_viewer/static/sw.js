@@ -1,10 +1,10 @@
 // Service worker for the companion site. Bump CACHE when the shell changes.
 // App shell: network first (so a change shows on the next open), the cached copy when offline.
 // Content (/api/*): network first, cached copy when offline, marked X-From-Cache: 1 so the page doesn't put it in place of
-// a newer copy it has in memory. Never /api/voice/, /api/desk/ or /api/agent-files.
+// a newer copy it has in memory. Never /api/voice/, /api/desk/, /api/agent-files or /api/ar/.
 // An answer is read to its end before it is handed on or kept, never passed through as it comes: Safari ends a worker that
 // a new version replaces, and a picture it was still passing through stayed broken. One that came short is asked for again.
-const CACHE = 'notes-viewer-v61';
+const CACHE = 'notes-viewer-v78';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -17,11 +17,15 @@ const SHELL = [
   '/static/viewer.css',
   '/static/agent-files.css',
   '/static/asks.css',
+  '/static/artifacts.css',
+  '/static/artifacts.js',
   '/static/asks.js',
   '/static/agent.js',
   '/static/desk.js',
   '/static/glass.js',
   '/static/screen-log.js',
+  '/static/speaking.js',
+  '/static/heard-send.js',
   '/static/dismiss.js',
   '/static/hold-key.js',
   '/static/speech-models.js',
@@ -71,11 +75,13 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (url.pathname.startsWith('/api/voice/') || url.pathname.startsWith('/api/desk/') || url.pathname.startsWith('/api/agent-files')
+    || url.pathname.startsWith('/api/ar/')
     || url.searchParams.has('download') || req.headers.has('range')) {
     return; // the voice controls, the Mac's, files from outside the notes folder, the live streams, audio and downloads: always
     // the network, never cached
   } else if (url.pathname.startsWith('/api/')) {
     url.searchParams.delete('again'); // a picture asked for again (app.js) is the same picture
+    if (url.pathname === '/api/preview') url.searchParams.delete('v'); // one is kept of a file, its latest
     event.respondWith(networkFirst(event, url.href));
   } else if (url.pathname.startsWith('/static/') || SHELL.includes(url.pathname)) {
     // shell files are keyed by path alone, so the app's ?token= start page still finds them

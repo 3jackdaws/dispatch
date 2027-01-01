@@ -101,7 +101,7 @@ class Case(unittest.TestCase):
         os.utime(self.workers)
 
     def listed(self, **k):
-        return [e.get("path") or f"note:{e['note']}" for e in af.listing(**k)["files"]]
+        return [e.get("path") or f"note:{e['note']}" for e in af.shared.get(**k)[0]]
 
 
 class OnTheList(Case):
@@ -109,7 +109,7 @@ class OnTheList(Case):
         self.write("code/a.py"), self.write("code/b.txt"), self.write("code/site/out/plan.md", "# Plan")
         self.session([*self.edit(self.home / "code/a.py", 300), self.said("I put it in `~/code/b.txt`.", 200)])
         self.worker(WID, WSID, [self.said("The plan is in out/plan.md, for you.", 100)], self.notes)
-        got = af.listing()["files"]
+        got = [af.public(e) for e in af.shared.get()[0]]
         self.assertEqual([(e["path"], e["changed"], e["from"]["kind"], e["from"]["name"], e["folder"]) for e in got], [
             ("code/site/out/plan.md", False, "worker", "Build the site", "~/code/site/out"),
             ("code/b.txt", False, "agent", "notes", "~/code"), ("code/a.py", True, "agent", "notes", "~/code")])
@@ -167,6 +167,102 @@ class OnTheList(Case):
         lines = [*self.edit(self.home / "code/a.py"), self.said(f"and {self.home}/code/b.py")]
         (sub / "agent-1.jsonl").write_text("\n".join(map(json.dumps, lines)) + "\n")
         self.assertEqual(self.listed(), ["code/a.py"])
+
+
+class Shown(Case):
+    """What the Artifacts tab shows of the list (for_viewing.py), which decides nothing about what opens."""
+
+    def shown(self):
+        return sorted(e.get("path") or f"note:{e['note']}" for e in af.listing()["files"])
+
+    def create(self, path, ago=60):
+        use, result = self.edit(path, ago, tool="Write")
+        return [use, {**result, "toolUseResult": {"type": "create", "filePath": str(path)}}]
+
+    def point(self, *rels):
+        for rel in rels:
+            self.write(rel, "# x\n" if rel.endswith("md") else "x")
+        self.session([self.said(" and ".join(f"`~/{r}`" for r in rels))])
+
+    def old(self, rel):
+        """A file, and its folder, from long before the session."""
+        path = self.write(rel, "# x\n")
+        for p in (path, os.path.dirname(path)):
+            subprocess.run(["/usr/bin/SetFile", "-d", "01/02/2020 10:00:00", p], check=True)
+            self.assertLess(os.stat(p).st_birthtime, time.time() - 9e6)
+        return path
+
+    def test_what_was_made_to_be_looked_at(self):
+        good = ["ai/a/report.md", "ai/b/page.html", "ai/c/paper.pdf", "ai/d/drawing.png", "ai/e/part.stl", "ai/f/voice.wav", "ai/g/costs.csv", "ai/h/README.md"]
+        self.point(*good)
+        self.assertEqual(self.shown(), good)
+
+    def test_code_and_a_projects_own_things_are_not_but_still_open(self):
+        bad = ["code/site/app.js", "code/site/run.sh", "code/site/a.css", "code/site/settings.json", "code/site/Makefile", "code/site/a.patch", "code/site/requirements.txt",
+               "code/site/docs/api.md", "code/site/README.md", "code/site/skills/x/SKILL.md", "code/site/CHANGELOG.md", "code/site/static/index.html",
+               "code/site/test_page.html", "code/site/icons/icon.png", "ai/x-shots/phone.png", "ai/x/screenshot-2.png", "ai/x/run.log"]
+        (self.work / ".git").mkdir()
+        self.point(*bad)
+        self.assertEqual(self.shown(), [])
+        self.assertEqual(sorted(self.listed()), sorted(bad))
+        self.assertEqual(len(af.links(SID)["links"]), len(bad))
+        for rel in bad:
+            f = af.opened(rel)[1]
+            f.close()
+
+    def test_only_what_an_agent_pointed_to(self):
+        self.write("ai/a/quiet.md", "# x\n"), self.write("ai/b/linked.md", "# x\n")
+        self.session([*self.create(self.home / "ai/a/quiet.md"), *self.create(self.home / "ai/b/linked.md"),
+                      self.said("See https://notes.example.com/#/agent-files/ai%2Fb%2Flinked.md.")])
+        self.assertEqual(self.shown(), ["ai/b/linked.md"])
+
+    @unittest.skipUnless(os.path.exists("/usr/bin/SetFile"), "SetFile isn't installed")
+    def test_a_file_from_before_is_not_one_it_made(self):
+        named, changed = self.old("ai/a/old.md"), self.old("ai/b/cv.md")
+        again, shell = self.old("ai/c/made.md"), self.old("ai/d/made.html")
+        self.session([{"type": "assistant", "timestamp": stamp(90), "message": {"role": "assistant", "content": [
+                          {"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": f"cat > {shell} <<'E'\nx\nE"}}]}},
+                      *self.edit(changed), *self.create(again), *self.edit(again, 50), *self.edit(shell),
+                      self.said(f"{named}, {changed}, {again} and {shell}")])
+        self.assertEqual(self.shown(), ["ai/c/made.md", "ai/d/made.html"])
+
+    def test_in_downloads_only_what_a_command_put_there(self):
+        self.write("Downloads/invoice.pdf"), self.write("Downloads/map.pdf")
+        self.session([{"type": "assistant", "timestamp": stamp(90), "message": {"role": "assistant", "content": [
+                          {"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": "cp out/map.pdf ~/Downloads/map.pdf && ls ~/Downloads/invoice.pdf"}}]}},
+                      self.said("~/Downloads/invoice.pdf and ~/Downloads/map.pdf")])
+        self.assertEqual(self.shown(), ["Downloads/map.pdf"])
+
+    def test_a_set_has_one_entry(self):
+        self.point("ai/m/index.html", "ai/m/a.html", "ai/m/b.html", "ai/m/parts/c.html", "ai/m/two/index.html", "ai/m/two/d.html",
+                   "ai/r/REPORT.md", "ai/r/samples/one.wav", "ai/r/chart.png", "ai/r/other.html")
+        self.assertEqual(self.shown(), ["ai/m/index.html", "ai/m/two/index.html", "ai/r/REPORT.md", "ai/r/other.html"])
+
+    def test_an_index_stands_for_a_part_that_was_named(self):
+        for n in ("index", "a"):
+            self.write(f"ai/m/{n}.html", f"<title>{n} page</title>x")
+        self.session([*self.create(self.home / "ai/m/index.html", 90), self.said("Look at ~/ai/m/a.html", 30)])
+        entry, = af.listing()["files"]
+        self.assertEqual((entry["path"], entry["title"]), ("ai/m/index.html", "index page"))
+        self.assertAlmostEqual(entry["at"], time.time() - 30, delta=5)
+        self.assertFalse({"born", "pointed", "real"} & set(entry))
+
+    def test_one_made_later_and_a_folder_of_many_things_are_no_set(self):
+        self.session([self.said("On it.", 20000)])
+        self.point("ai/r/REPORT.md", "ai/r/new.png", "pics/index.html", "pics/x.html")
+        os.utime(self.home / "ai/r/REPORT.md", (time.time() - 9000,) * 2)
+        self.assertEqual(self.shown(), ["ai/r/REPORT.md", "ai/r/new.png", "pics/index.html", "pics/x.html"])
+
+    def test_notes_stay_whatever_they_are(self):
+        self.write("notes/app.js")
+        self.session([self.said("todo.md and app.js")])
+        self.assertEqual(self.shown(), ["note:app.js", "note:todo.md"])
+
+    def test_what_a_shell_command_writes(self):
+        for command, names in (("cat > a/x.md <<E", ["x.md"]), ("x 2>/dev/null; y 2>&1", []), ("echo >> log.md", []), ("tool -o out.pdf in.md", ["out.pdf"]),
+                               ("tool --out=b.png", ["b.png"]), ("cp a.md '~/c d/b.md'; ls z.md", ["b.md"]), ("grep x a.md | tee y.txt", ["y.txt"])):
+            found = [os.path.basename(m.group(1) or m.group(2)) for m in af._WRITTEN.finditer(command)]
+            self.assertEqual(found, names, command)
 
 
 class NeverServed(Case):
@@ -236,6 +332,11 @@ class NeverServed(Case):
             with mock.patch.object(af, "TEXT_MAX", 100), self.assertRaises(af.Refused) as e:
                 af.look(path)
             self.assertEqual(e.exception.why, why)
+
+    def test_a_3d_model_is_one_it_can_show_and_may_be_large(self):
+        path = self.write("code/part.stl", b"\0" * 200)
+        with mock.patch.object(af, "TEXT_MAX", 100):
+            self.assertEqual(af.look(path)["kind"], "model")
 
     def test_dispatchs_own_folders_wherever_a_setting_has_them(self):
         path = self.write("heard/day.md")
@@ -387,24 +488,26 @@ class Routes(Case):
         self.assertEqual(self.ask("/api/raw?path=b.mp3", Range="bytes=2-3")[:2], (206, b"cd"))
 
     def test_a_phone_has_the_same_list_unless_it_is_kept_on_the_mac(self):
-        self.session([self.said("~/code/site/app.py and todo.md")])
+        self.write("code/plan.md", "# Plan\n")
+        self.session([self.said("~/code/site/app.py, ~/code/plan.md and todo.md")])
         names = lambda **h: [e["name"] for e in json.loads(self.ask("/api/agent-files", **h)[1])["files"]]  # noqa: E731
-        self.assertEqual(sorted(names(**self.PHONE)), ["app.py", "todo.md"])
+        self.assertEqual(sorted(names(**self.PHONE)), ["plan.md", "todo.md"])  # app.py opens, but isn't shown
         self.assertEqual(self.raw("code/site/app.py", **self.PHONE)[0], 200)
         self.settings.write_text('{"notes": {"agent_files_everywhere": false}}')
         self.assertEqual(names(**self.PHONE), ["todo.md"])
         status, body, _ = self.raw("code/site/app.py", **self.PHONE)
         self.assertEqual((status, json.loads(body)["error"]), (403, af.MAC_ONLY))
         self.assertEqual(list(json.loads(self.ask("/api/agent-files/links", **self.PHONE)[1])["links"]), ["todo.md"])
-        self.assertEqual((sorted(names()), self.raw("code/site/app.py")[0]), (["app.py", "todo.md"], 200))
+        self.assertEqual((sorted(names()), self.raw("code/site/app.py")[0]), (["plan.md", "todo.md"], 200))
         self.settings.write_text("{broken")
         self.assertEqual(self.raw("code/site/app.py", **self.PHONE)[0], 403)
 
     def test_another_agents_list_is_for_the_mac_and_an_agent_dispatch_knows(self):
         self.write("code/a.py")
-        self.session(self.edit(self.home / "code/a.py"), OSID, self.work)
+        self.write("code/plan.md", "# Plan\n")
+        self.session([*self.edit(self.home / "code/a.py"), self.said("~/code/plan.md")], OSID, self.work)
         where = "?dir=" + quote(str(self.work))
-        self.assertEqual([e["path"] for e in json.loads(self.ask("/api/agent-files" + where)[1])["files"]], ["code/a.py"])
+        self.assertEqual([e["path"] for e in json.loads(self.ask("/api/agent-files" + where)[1])["files"]], ["code/plan.md"])
         self.assertEqual(self.ask("/api/agent-files" + where, **self.PHONE)[0], 403)
         self.assertEqual(self.ask("/api/agent-files?dir=" + quote(str(self.home)))[0], 403)
         self.assertEqual(self.raw("code/a.py")[0], 403)
@@ -523,7 +626,7 @@ console.log(JSON.stringify({ text, refs: ['a.md', '/a', '~/a', 'file:///a', 'htt
         self.assertEqual(got["langs"], ["py", None, "bash", "makefile", None])
         self.assertEqual(got["blocks"], [0, 1, 1, 2, 2, 2])
         self.assertEqual(got["clock"], ["1:15", ""])
-        self.assertEqual(got["moves"], ["tab", "in", "in", "out"])
+        self.assertEqual(got["moves"], ["tab", None, "in", "out"])
 
     def test_which_cards_have_a_live_thumbnail(self):
         got = self.run_js(r"""

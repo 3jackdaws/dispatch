@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dispatch UI Options</title>
+<style>
+:root { --bg: #eef1ee; --ink: #1c2320; --muted: #5c6862; --line: rgba(0,0,0,.1); --card: #fff; --accent: #0f817d; color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #0e1210; --ink: #e7ebe8; --muted: #8d9892; --line: rgba(255,255,255,.1); --card: #171d1a; --accent: #4fd1c5; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg: #0e1210; --ink: #e7ebe8; --muted: #8d9892; --line: rgba(255,255,255,.1); --card: #171d1a; --accent: #4fd1c5; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+main { max-width: 1680px; margin: 0 auto; padding: 36px 16px 80px; }
+@media (min-width: 700px) { main { padding: 36px 32px 80px; } }
+h1 { font-size: 28px; letter-spacing: -.015em; margin: 0 0 6px; }
+h2 { font-size: 19px; margin: 0; letter-spacing: -.01em; }
+p.lede { color: var(--muted); margin: 0 0 24px; max-width: 80ch; }
+.opts { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); }
+.opt { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 20px 22px; }
+.opt h2 span { color: var(--accent); margin-right: 8px; }
+.opt p { margin: 8px 0; color: var(--muted); font-size: 14.5px; }
+.opt ul { margin: 6px 0 0; padding-left: 18px; font-size: 14px; }
+.opt li { margin: 3px 0; }
+.opt b.pro { color: var(--accent); } .opt b.con { color: #c0573f; }
+.bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 12px 0; margin: 28px 0 4px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 3px; background: var(--card); }
+.seg button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13.5px; padding: 5px 14px; border-radius: 999px; cursor: pointer; }
+.seg button.on { background: var(--accent); color: var(--bg); font-weight: 600; }
+.bar .hint { color: var(--muted); font-size: 13px; }
+section.screen { margin: 26px 0 0; }
+section.screen > header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+section.screen > header p { margin: 0; color: var(--muted); font-size: 13.5px; }
+.pair { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); }
+.shot { min-width: 0; }
+.shot .lab { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); margin: 0 4px 6px; }
+.shot .lab b { color: var(--ink); }
+.frame { position: relative; overflow: hidden; border-radius: 12px; border: 1px solid var(--line); background: var(--card); }
+.frame iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
+.frame a { position: absolute; inset: 0; z-index: 1; }
+.phones .frame { border-radius: 26px; }
+.phones .pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.hard { margin-top: 40px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 20px 22px; }
+.hard ul { padding-left: 18px; margin: 8px 0 0; font-size: 14px; }
+.hard li { margin: 5px 0; }
+code { font: 12.5px ui-monospace, Menlo, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dispatch web UI: two Glass Slab options</h1>
+  <p class="lede">The notes viewer (Files, Agent, Voice, Schedule, and the "On this Mac" tabs), redesigned to match the Glass Slab HUD.
+    Each screen is shown at desktop width (1440×900, the Dispatch.app window) and phone width (390×844, the PWA). Click any screen to open it full size.
+    The content is sample data, and none of these pages are wired to anything.</p>
+
+  <div class="opts">
+    <div class="opt">
+      <h2><span>A</span>Glass Slab</h2>
+      <p>The HUD's materials everywhere. A soft sage and teal wallpaper sits behind floating see-through slabs with a bright hairline and 30&nbsp;px corners.
+        What you said and what you're typing sit in near-solid wells in large type with the teal caret. The composer <i>is</i> the HUD: a well with a
+        Listening · to notes · Office mic status row and the level bars. Steps are icon tiles, and the one in progress is lifted.
+        Workers are tiles in a two-column grid, schedule entries are glass cards with the time left big, and on the phone a floating capsule
+        sits on top with the HUD slab docked at the bottom, plus a row of worker chips.</p>
+      <ul>
+        <li><b class="pro">For:</b> the closest match to the HUD, so the app and the overlay feel like one product. Distinctive, and it works well with voice.</li>
+        <li><b class="con">Against:</b> everything is blurred, which costs GPU and battery on the phone and can make scrolling stutter in WKWebView. Text sits on a moving, tinted background, so contrast varies (dark mode holds up better). It's roomier, so less fits: about a third fewer rows on Files and Status. Dense pages (Status, Transcripts, the Voice input settings) feel heavy as stacks of glass.</li>
+      </ul>
+    </div>
+    <div class="opt">
+      <h2><span>B</span>Calm Well</h2>
+      <p>The HUD's <i>well</i>, type and status row on plain, solid ground. The page is flat warm paper (graphite in dark mode), and content sits in white
+        wells with a hairline. Glass is used only for what floats over content: the composer and the phone's tab bar, so the blur shows real text
+        scrolling underneath. The same teal caret, wave bars and pills as the HUD. Steps are one compact list with small tiles, workers are rows in a
+        side column, the schedule is a list with the time left big on the right, and the phone gets a large title and a bottom tab bar
+        instead of the slide-over menu.</p>
+      <ul>
+        <li><b class="pro">For:</b> calm and readable all day, dense where it needs to be (Status, endpoints, files). It's cheap to render, and closest to today's code: mostly new tokens and component CSS, plus a tab bar. Contrast is predictable in both themes.</li>
+        <li><b class="con">Against:</b> less of a "wow" and less obviously the HUD's sibling. Glass appears only on two surfaces, so it reads as a calm app with a HUD-style composer. The tab bar takes about 80&nbsp;px of phone height, and the "On this Mac" tabs need a fifth "Mac" tab or a More sheet.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="bar">
+    <div class="seg" id="dev"><button data-v="desktop" class="on">Desktop 1440</button><button data-v="phone">Phone 390</button></div>
+    <div class="seg" id="theme"><button data-v="light" class="on">Light</button><button data-v="dark">Dark</button></div>
+    <span class="hint">A on the left, B on the right</span>
+  </div>
+
+  <div id="screens"></div>
+
+  <div class="hard">
+    <h2>What would be hard to build</h2>
+    <ul>
+      <li><b>Real blur in Dispatch.app (A).</b> CSS <code>backdrop-filter</code> blurs only what's inside the page. Option A gets around that with a painted wallpaper, which works but is fake glass. Seeing the actual desktop through the window would need a transparent WKWebView over an <code>NSVisualEffectView</code>, as the HUD does, plus a page with no opaque background. That's doable in menubar.py, but the whole window becomes vibrancy and text contrast depends on what's behind it.</li>
+      <li><b>Performance on phones (A).</b> Twenty-plus blurred layers that scroll (each step, tile and card) are the costly case on iOS Safari and Android Chrome. It would need to blur only the fixed layers (top capsule, dock, sidebar) and give scrolling content solid "well" fills, as B does. That's the main reason B exists.</li>
+      <li><b>The composer as the HUD.</b> Showing live partial words, the caret and the level bars in the page's composer means app.js has to follow the same voice events and <code>/v1/audio/level</code> that hud.js uses (today the page shows a live bubble in the log). It's mostly shared code from chat.js (<code>hudBar</code>, <code>meterLevel</code>), but the phone mic's states (hold, dictate, offline) have to fit the same status row.</li>
+      <li><b>Folding tool runs into "3 more steps".</b> chat.js already has <code>hudSteps</code> for the HUD. The Agent page builds its own tool runs in app.js, so the two need to share one implementation.</li>
+      <li><b>Files with a preview pane (both, desktop).</b> This is new: today a note replaces the listing. It needs a two-pane route (<code>#/files/dir?open=note</code>) and keyboard navigation. The note page's outline and "Linked from" need a backlink index the server doesn't keep yet.</li>
+      <li><b>Bottom tab bar (B, phone).</b> It sits where the mic bar is today. On the Agent page the composer has to float above it and both have to respect <code>safe-area-inset-bottom</code> and the keyboard (<code>interactive-widget=resizes-content</code>). The existing swipe-to-open menu would go away.</li>
+      <li><b>The desk tabs.</b> Voice input, Audio, Transcripts and Activity are long settings forms in desk.js with their own markup. Restyling them is mostly CSS under <code>.desk</code>, but in A they'd need re-grouping into slabs to not look like one giant pane of glass. Only Status is mocked here.</li>
+    </ul>
+  </div>
+</main>
+<script>
+const SCREENS = [
+  ['agent', 'Agent', 'The conversation: a spoken prompt with its source, Bash open, a fold of three steps, a worker\'s report, a sub-agent running, and the panel of sub-agents and workers.'],
+  ['files', 'Files', 'The notes folder. On desktop, the list with the selected note in a preview pane.'],
+  ['note', 'A note', 'Rendered markdown: tasks, a quote, a table and code. On desktop, an outline and backlinks beside it.'],
+  ['schedule', 'Schedule', 'Timers, alarms and scheduled requests with the time left big, as on the HUD\'s cards.'],
+  ['voice', 'Voice', 'Live dictation in the HUD\'s well, the voice service, and the endpoints with their mic, speaker and mute switch.'],
+  ['status', 'Status (On this Mac)', 'Checks grouped by service, plus recent events. On a phone this tab exists only in a narrow Mac window.'],
+];
+let dev = 'desktop', theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+const SIZE = { desktop: [1440, 900], phone: [390, 844] };
+const root = document.getElementById('screens');
+function build() {
+  root.className = dev === 'phone' ? 'phones' : '';
+  root.replaceChildren();
+  for (const [key, name, desc] of SCREENS) {
+    const s = document.createElement('section');
+    s.className = 'screen';
+    s.innerHTML = `<header><h2>${name}</h2><p>${desc}</p></header><div class="pair"></div>`;
+    for (const opt of ['a', 'b']) {
+      const src = `option-${opt}/${key}-${dev}.html?theme=${theme}`;
+      const d = document.createElement('div');
+      d.className = 'shot';
+      d.innerHTML = `<div class="lab"><b>${opt === 'a' ? 'A · Glass Slab' : 'B · Calm Well'}</b><span>${SIZE[dev].join('×')}</span></div>
+        <div class="frame"><iframe src="${src}" width="${SIZE[dev][0]}" height="${SIZE[dev][1]}" loading="lazy" tabindex="-1" title="${name}, option ${opt.toUpperCase()}"></iframe><a href="${src}" target="_blank" aria-label="Open full size"></a></div>`;
+      s.querySelector('.pair').append(d);
+    }
+    root.append(s);
+  }
+  fit();
+}
+function fit() {
+  const [w, h] = SIZE[dev];
+  for (const f of root.querySelectorAll('.frame')) {
+    const cw = f.parentElement.clientWidth;
+    const k = dev === 'phone' ? Math.min(cw / w, 0.8) : cw / w;
+    f.style.height = Math.round(h * k) + 'px';
+    if (dev === 'phone') { f.style.width = Math.round(w * k) + 'px'; }
+    f.querySelector('iframe').style.transform = `scale(${k})`;
+  }
+}
+function seg(id, set) {
+  const el = document.getElementById(id);
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    for (const x of el.children) x.classList.toggle('on', x === b);
+    set(b.dataset.v);
+  });
+  return el;
+}
+seg('dev', (v) => { dev = v; build(); });
+const th = seg('theme', (v) => { theme = v; document.documentElement.dataset.theme = v; build(); });
+for (const x of th.children) x.classList.toggle('on', x.dataset.v === theme);
+document.documentElement.dataset.theme = theme;
+addEventListener('resize', fit);
+build();
+</script>
+</body>
+</html>

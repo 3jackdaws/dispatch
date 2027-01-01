@@ -33,15 +33,15 @@
     if (a.tab !== 'files' || b.section === 'search') return null; // a worker, or a search being typed
     if (a.section === 'search') return b.section === 'view' ? (beside ? 'note' : 'in') : null;
     const inside = (p, dir) => p !== dir && (!dir || p.startsWith(`${dir}/`));
-    const parent = (p) => p.split('/').slice(0, -1).join('/');
     if (b.section === 'view') {
       if (beside) return 'note';
       return a.section === 'view' && back ? 'out' : 'in';
     }
     if (a.section === 'view') {
       if (!beside) return 'out';
-      return !cols ? 'note' : b.path === parent(a.path) ? 'note' : 'out cols';
+      return 'note'; // the list stays where it is
     }
+    if (!a.path.includes('/') && !b.path.includes('/')) return null; // another of the filters over the list: everything, a folder, the agents'
     const way = inside(b.path, a.path) ? 'in' : inside(a.path, b.path) ? 'out' : null;
     return way && cols ? `${way} cols` : way;
   }

@@ -108,6 +108,18 @@ class Window(unittest.TestCase):
             self.window.win = mock.Mock(**{"isVisible.return_value": visible, "isMiniaturized.return_value": minimized})
             self.assertEqual(self.window.is_open(), is_open)
 
+    def test_reload_keeps_the_page_and_loads_one_that_never_came(self):
+        self.window.reload()  # never opened: nothing to do
+        self.window.web = mock.Mock()
+        self.window.reload()
+        self.window.web.reload.assert_called_once()
+        self.window.web.loadRequest_.assert_not_called()
+        self.window.web = mock.Mock(**{"URL.return_value": None})
+        with mock.patch.object(bundle, "notes_url", return_value="http://127.0.0.1:1/"):
+            self.window.reload()
+        self.window.web.reload.assert_not_called()
+        self.window.web.loadRequest_.assert_called_once()
+
     def test_the_menu_asks_the_window(self):
         menu = bundle.AppMenu.__new__(bundle.AppMenu)
         self.window.win = mock.Mock(**{"isVisible.return_value": True, "isMiniaturized.return_value": False})

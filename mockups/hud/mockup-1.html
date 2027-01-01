@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HUD Capsule Morph</title>
+<style>
+/* ---------- page chrome (the desktop the HUD floats on) ---------- */
+:root {
+  --page-bg: #e4e9e4; --page-ink: #1c2320; --page-muted: #5c6862; --page-line: rgba(0,0,0,.1);
+  --wall: radial-gradient(70% 90% at 12% 8%, #b7c6bb 0%, transparent 60%),
+          radial-gradient(60% 80% at 88% 12%, #6f8b88 0%, transparent 65%),
+          radial-gradient(90% 70% at 55% 105%, #a8bf8c 0%, transparent 60%), #82978c;
+
+  /* the HUD */
+  --glass: rgba(250, 250, 247, .72);
+  --glass-strong: rgba(252, 252, 250, .86);
+  --glass-warm: rgba(255, 241, 226, .80);
+  --glass-bad: rgba(255, 232, 230, .84);
+  --rim: rgba(255, 255, 255, .7);
+  --edge: rgba(0, 0, 0, .10);
+  --ink: #1d1d1f;
+  --ink-2: rgba(29, 29, 31, .62);
+  --ink-3: rgba(29, 29, 31, .38);
+  --amber: #c46a12;
+  --amber-dim: rgba(196, 106, 18, .25);
+  --teal: #0f8a86;
+  --ok: #1f8a4c;
+  --bad: #d23a30;
+  --chip: rgba(0, 0, 0, .06);
+  --shadow: 0 22px 48px -18px rgba(20, 30, 25, .45), 0 2px 6px rgba(20, 30, 25, .12);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page-bg: #0e1210; --page-ink: #e7ebe8; --page-muted: #8d9892; --page-line: rgba(255,255,255,.1);
+    --wall: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%),
+            radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+            radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18;
+    --glass: rgba(38, 38, 36, .70);
+    --glass-strong: rgba(34, 34, 32, .86);
+    --glass-warm: rgba(88, 62, 50, .80);
+    --glass-bad: rgba(80, 34, 32, .82);
+    --rim: rgba(255, 255, 255, .14);
+    --edge: rgba(0, 0, 0, .4);
+    --ink: #f4f4f2;
+    --ink-2: rgba(244, 244, 242, .62);
+    --ink-3: rgba(244, 244, 242, .36);
+    --amber: #ffc27a;
+    --amber-dim: rgba(255, 194, 122, .22);
+    --teal: #4fd1c5;
+    --ok: #4cd38a;
+    --bad: #ff6b61;
+    --chip: rgba(255, 255, 255, .08);
+    --shadow: 0 24px 50px -16px rgba(0, 0, 0, .7), 0 2px 6px rgba(0, 0, 0, .3);
+  }
+}
+:root[data-theme="dark"] {
+  --page-bg: #0e1210; --page-ink: #e7ebe8; --page-muted: #8d9892; --page-line: rgba(255,255,255,.1);
+  --wall: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%),
+          radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+          radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18;
+  --glass: rgba(38, 38, 36, .70);
+  --glass-strong: rgba(34, 34, 32, .86);
+  --glass-warm: rgba(88, 62, 50, .80);
+  --glass-bad: rgba(80, 34, 32, .82);
+  --rim: rgba(255, 255, 255, .14);
+  --edge: rgba(0, 0, 0, .4);
+  --ink: #f4f4f2;
+  --ink-2: rgba(244, 244, 242, .62);
+  --ink-3: rgba(244, 244, 242, .36);
+  --amber: #ffc27a;
+  --amber-dim: rgba(255, 194, 122, .22);
+  --teal: #4fd1c5;
+  --ok: #4cd38a;
+  --bad: #ff6b61;
+  --chip: rgba(255, 255, 255, .08);
+  --shadow: 0 24px 50px -16px rgba(0, 0, 0, .7), 0 2px 6px rgba(0, 0, 0, .3);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page-bg); color: var(--page-ink);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+.page-head { max-width: 1320px; margin: 0 auto; padding: 28px 16px 8px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; }
+.page-head h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+.page-head p { margin: 4px 0 0; color: var(--page-muted); max-width: 70ch; }
+.page-head a { color: inherit; }
+.theme { margin-left: auto; display: flex; border: 1px solid var(--page-line); border-radius: 999px; padding: 2px; }
+.theme button { border: 0; background: none; color: var(--page-muted); font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+.theme button[aria-pressed="true"] { background: var(--page-line); color: var(--page-ink); }
+.board { max-width: 1320px; margin: 0 auto; padding: 16px 16px 48px; display: grid; gap: 28px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 620px), 1fr)); }
+.frame h2 { font-size: 13px; margin: 0 0 2px; }
+.frame .note { color: var(--page-muted); font-size: 12.5px; margin: 0 0 10px; }
+.stage { position: relative; min-height: 300px; border-radius: 14px; overflow: hidden; background: var(--wall);
+  padding: 34px 12px 24px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.stage::before { content: "Sat Dec 26  9:41 PM"; position: absolute; inset: 0 0 auto 0; height: 22px; padding: 0 14px;
+  display: flex; align-items: center; justify-content: flex-end; font-size: 11.5px; font-weight: 500; color: rgba(255,255,255,.9);
+  background: rgba(0,0,0,.12); backdrop-filter: blur(20px); }
+.stage::after { /* a window behind, so the blur has something to chew on */
+  content: ""; position: absolute; left: -40px; top: 70px; width: 62%; height: 260px; border-radius: 12px; z-index: 0;
+  background: linear-gradient(#f5f5f3 0 26px, #fff 26px); opacity: .55; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+.stage > * { position: relative; z-index: 1; }
+code, .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+/* ---------- direction 1: the capsule ---------- */
+.cap { width: 560px; max-width: 100%; color: var(--ink); background: var(--glass); border-radius: 999px;
+  backdrop-filter: blur(30px) saturate(170%); -webkit-backdrop-filter: blur(30px) saturate(170%);
+  box-shadow: inset 0 0 0 .5px var(--rim), inset 0 1px 0 var(--rim), 0 0 0 .5px var(--edge), var(--shadow);
+  display: flex; align-items: center; gap: 14px; padding: 12px 14px 12px 20px; min-height: 64px; position: relative; overflow: hidden; }
+.cap.fit { width: auto; }
+.cap.listen { background: var(--glass-warm); }
+.cap.bad { background: var(--glass-bad); }
+.cap.tall { border-radius: 28px; align-items: flex-start; padding-top: 16px; padding-bottom: 18px; }
+.cap .text { flex: 1; min-width: 0; }
+.eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); display: flex; gap: 6px; align-items: center; }
+.listen .eyebrow { color: var(--amber); }
+.line1 { font-size: 15px; font-weight: 600; letter-spacing: -.005em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line2 { font-size: 13.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.said { font-size: 15.5px; line-height: 1.4; margin-top: 2px; }
+.said .partial { color: var(--ink-3); }
+.tall .said { white-space: normal; }
+.cap:not(.tall) .said { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.cap:not(.tall) .said > span { direction: ltr; unicode-bidi: isolate; }
+
+/* dot-matrix level meter */
+.matrix { flex: none; display: grid; grid-template-columns: repeat(9, 5px); grid-auto-rows: 5px; gap: 4px; }
+.matrix i { border-radius: 50%; background: var(--amber); opacity: .25; animation: lvl var(--t, .9s) ease-in-out var(--d, 0s) infinite; }
+@keyframes lvl { 50% { opacity: 1; } }
+.stop { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--amber-dim); }
+.stop::after { content: ""; width: 11px; height: 11px; border-radius: 3px; background: var(--amber); }
+.tall .stop { margin-top: 6px; }
+
+/* the auto-submit countdown: the capsule's lower rim drains */
+.drain { position: absolute; left: 22px; right: 22px; bottom: 0; height: 2.5px; border-radius: 2px; background: var(--amber);
+  transform-origin: left; animation: drain 2.4s linear infinite; }
+@keyframes drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+/* working: an orb that breathes, a step line that shimmers */
+.orb { flex: none; width: 30px; height: 30px; border-radius: 50%; position: relative;
+  background: conic-gradient(from 0deg, var(--teal), transparent 70%, var(--teal)); animation: spin 1.4s linear infinite; }
+.orb::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--glass-strong); }
+@keyframes spin { to { transform: rotate(1turn); } }
+.shimmer { background: linear-gradient(90deg, var(--ink-2) 0 40%, var(--ink) 50%, var(--ink-2) 60% 100%) 0 0 / 250% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent; animation: shim 2.2s linear infinite; }
+@keyframes shim { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.count { flex: none; font-size: 11.5px; font-weight: 600; color: var(--teal); background: color-mix(in srgb, var(--teal) 14%, transparent);
+  padding: 3px 9px; border-radius: 999px; }
+.badge { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-size: 15px; font-weight: 700; }
+.badge.bad { color: #fff; background: var(--bad); }
+.badge.ok { color: var(--ok); box-shadow: inset 0 0 0 2px var(--ok); }
+.badge.ink { color: var(--ink-2); background: var(--chip); font-size: 14px; }
+.done { flex: none; align-self: center; font-size: 12px; font-weight: 600; color: var(--ink-2); background: var(--chip); padding: 5px 11px; border-radius: 999px; }
+
+/* the tray under a working capsule, and the answer card */
+.card { width: 560px; max-width: 100%; color: var(--ink); background: var(--glass); border-radius: 26px; padding: 16px 18px 18px;
+  backdrop-filter: blur(30px) saturate(170%); -webkit-backdrop-filter: blur(30px) saturate(170%);
+  box-shadow: inset 0 0 0 .5px var(--rim), inset 0 1px 0 var(--rim), 0 0 0 .5px var(--edge), var(--shadow); }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; }
+.steps li { display: flex; gap: 10px; align-items: baseline; color: var(--ink-2); min-width: 0; }
+.steps li > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps .k { flex: none; width: 14px; text-align: center; font-size: 11px; }
+.steps .ok { color: var(--ok); }
+.steps .run { color: var(--teal); }
+.steps .now { color: var(--ink); }
+.steps code { font-size: 11.5px; }
+.agents { margin-top: 12px; padding-top: 12px; border-top: .5px solid var(--edge); display: grid; gap: 8px; }
+.agent { display: flex; gap: 10px; align-items: center; font-size: 12.5px; min-width: 0; }
+.agent .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 3px var(--amber-dim); }
+.agent b { font-weight: 600; white-space: nowrap; }
+.agent .m { color: var(--ink-3); white-space: nowrap; }
+.agent .doing { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.tag { flex: none; font-size: 10.5px; font-weight: 600; color: var(--ink-2); border: 1px dashed var(--ink-3); border-radius: 999px; padding: 0 7px; }
+.head { display: flex; align-items: center; gap: 10px; }
+.head .who { font-weight: 600; font-size: 14px; }
+.head .st { color: var(--ok); font-size: 12px; font-weight: 600; }
+.head .sp { flex: 1; }
+.asked { margin: 12px 0 0; padding: 10px 12px; border-radius: 16px; background: var(--chip); font-size: 13px; color: var(--ink-2); }
+.asked small { display: block; margin-top: 3px; font-size: 11px; color: var(--ink-3); }
+.fold { margin-top: 10px; font-size: 12px; color: var(--ink-3); display: flex; gap: 6px; align-items: center; }
+.fold::before { content: "✓"; color: var(--ok); font-weight: 700; }
+.answer { margin-top: 10px; font-size: 14.5px; line-height: 1.5; }
+.answer p { margin: 0 0 8px; }
+.answer ul { margin: 0 0 8px; padding-left: 18px; }
+.answer code { font-size: 12.5px; background: var(--chip); padding: 1px 5px; border-radius: 5px; }
+.answer :last-child { margin-bottom: 0; }
+.left { font: 600 20px/1 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; color: var(--ink); flex: none; }
+.arrow { color: rgba(255,255,255,.85); font-size: 12px; align-self: center; text-shadow: 0 1px 2px rgba(0,0,0,.3); }
+</style>
+</head>
+<body>
+<header class="page-head">
+  <div>
+    <h1>1 · Capsule Morph</h1>
+    <p>One frosted capsule that changes shape: a warm pill while you talk (dot-matrix level meter, stop square), a two-line
+      “task · current step” pill while the agent works, and a rounded card only when there's an answer to read.
+      <a href="index.html">All directions</a></p>
+  </div>
+  <div class="theme" role="group" aria-label="Theme">
+    <button data-t="">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button>
+  </div>
+</header>
+
+<main class="board">
+  <section class="frame">
+    <h2>Listening</h2>
+    <p class="note">Partial words in a lighter ink. A long phrase scrolls off the left so the newest words always show.</p>
+    <div class="stage">
+      <div class="cap listen">
+        <div class="matrix"></div>
+        <div class="text">
+          <div class="eyebrow">Listening · dispatch</div>
+          <div class="said"><span>Make the HUD look more like Perplexity's <span class="partial">overlay but keep</span></span></div>
+        </div>
+        <div class="stop" title="Done"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Listening, long, about to auto-send</h2>
+    <p class="note">The capsule grows into a rounded slab to show the whole prompt; the lower rim drains as the countdown.</p>
+    <div class="stage">
+      <div class="cap listen tall">
+        <div class="matrix"></div>
+        <div class="text">
+          <div class="eyebrow">Sending in 1.5s · dispatch</div>
+          <div class="said">Make the HUD look more like Perplexity's overlay, but keep the tool call lines and the schedule cards, and
+            make the listening state <span class="partial">warmer</span></div>
+        </div>
+        <div class="stop"></div>
+        <div class="drain"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Sending → working</h2>
+    <p class="note">Sending is a quiet pill; once the agent picks it up, line 2 becomes the live step, shimmering.</p>
+    <div class="stage">
+      <div class="cap fit">
+        <div class="orb"></div>
+        <div class="text"><div class="line1">Sending to dispatch…</div></div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="cap">
+        <div class="orb"></div>
+        <div class="text">
+          <div class="line1">Make the HUD look more like Perplexity's overlay</div>
+          <div class="line2 shimmer">Running pytest tests/test_chat_js.py</div>
+        </div>
+        <span class="count">4 steps</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Working, with steps, a sub-agent and a worker</h2>
+    <p class="note">A tray hangs under the capsule: tool calls as a checklist, then running sub-agents and workers.</p>
+    <div class="stage">
+      <div class="cap">
+        <div class="orb"></div>
+        <div class="text">
+          <div class="line1">Make the HUD look more like Perplexity's overlay</div>
+          <div class="line2 shimmer">Running pytest tests/test_chat_js.py</div>
+        </div>
+        <span class="count">4 steps</span>
+      </div>
+      <div class="card">
+        <ul class="steps">
+          <li><span class="k ok">✓</span><span>Read <code>dispatch/static/hud.css</code></span></li>
+          <li><span class="k ok">✓</span><span>Grep <code>"sched-"</code> in <code>dispatch/static/chat.css</code></span></li>
+          <li><span class="k ok">✓</span><span>Edit <code>dispatch/static/hud.css</code></span></li>
+          <li class="now"><span class="k run">●</span><span>Bash <code>pytest tests/test_chat_js.py -q</code></span></li>
+        </ul>
+        <div class="agents">
+          <div class="agent"><span class="dot"></span><b>Survey HUD states</b><span class="m">Explore · 42s</span><span class="doing">Read chat.js</span></div>
+          <div class="agent"><span class="dot"></span><b>Research the overlay</b><span class="tag">worker</span><span class="m">1m 12s</span><span class="doing">WebSearch “Personal Computer overlay”</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Answer</h2>
+    <p class="note">The capsule opens into a card: your prompt as a soft quote, the steps folded to one line, the reply in reading size.</p>
+    <div class="stage">
+      <div class="card">
+        <div class="head">
+          <span class="badge ok">✓</span><span class="who">dispatch</span><span class="st">done</span><span class="sp"></span><span class="done">Done</span>
+        </div>
+        <div class="asked">Make the HUD look more like Perplexity's overlay but keep the tool call lines<small>Office · 96% agree</small></div>
+        <div class="fold">6 steps · 1 worker finished</div>
+        <div class="answer">
+          <p>Done. The HUD is now a frosted capsule while listening and a card for replies.</p>
+          <ul><li><b>3 files changed:</b> <code>hud.css</code>, <code>hud.js</code>, <code>chat.css</code></li>
+            <li>Tests pass (<code>41 passed</code>)</li></ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Failed</h2>
+    <p class="note">Same capsule, tinted red; what you said stays, faded, so nothing is lost.</p>
+    <div class="stage">
+      <div class="cap bad tall">
+        <span class="badge bad">✕</span>
+        <div class="text">
+          <div class="line1">Not sent to dispatch</div>
+          <div class="line2" style="white-space:normal">The agent's tmux session isn't running.</div>
+          <div class="said" style="color:var(--ink-3);font-size:13px;margin-top:6px">“Make the HUD look more like Perplexity's overlay…”</div>
+        </div>
+        <span class="done">Done</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Notices: timers, alarms, scheduled requests</h2>
+    <p class="note">Schedule cards become compact capsules: the kind as an icon, the state in line 1, the facts in line 2, a live countdown on the right.</p>
+    <div class="stage">
+      <div class="cap">
+        <span class="badge ok">⏱</span>
+        <div class="text"><div class="line1">Tea timer rang</div><div class="line2">Timer · Kitchen · 4:05 PM</div></div>
+        <span class="done">Done</span>
+      </div>
+      <div class="cap">
+        <span class="badge ink">⏱</span>
+        <div class="text"><div class="line1">Pasta</div><div class="line2">Timer set · Kitchen · rings 9:49 PM</div></div>
+        <span class="left">7:42</span>
+      </div>
+      <div class="cap">
+        <span class="badge ok">↻</span>
+        <div class="text"><div class="line1">Morning brief ran</div><div class="line2">→ notes: “summarise today's calendar and mail” · repeats weekdays 7:30</div></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  // the dot-matrix meters: each dot on its own beat, so the grid shimmers like a level meter
+  for (const m of document.querySelectorAll('.matrix')) {
+    for (let i = 0; i < 27; i++) {
+      const row = Math.floor(i / 9), dot = document.createElement('i')
+      dot.style.setProperty('--d', `${(-Math.random() * 1.2).toFixed(2)}s`)
+      dot.style.setProperty('--t', `${(0.5 + Math.random() * 0.7 + row * 0.15).toFixed(2)}s`)
+      m.append(dot)
+    }
+  }
+  // theme toggle
+  const btns = document.querySelectorAll('.theme button')
+  const setTheme = t => {
+    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme
+    btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === t)))
+    try { localStorage.setItem('hud-mock-theme', t) } catch (e) {}
+  }
+  btns.forEach(b => b.onclick = () => setTheme(b.dataset.t))
+  let saved = ''
+  try { saved = localStorage.getItem('hud-mock-theme') || '' } catch (e) {}
+  setTheme(saved)
+</script>
+</body>
+</html>

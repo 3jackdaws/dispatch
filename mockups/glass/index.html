@@ -1,0 +1,1032 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dispatch: Liquid Glass in the Mac Window</title>
+<!-- A design mock-up with made-up content; nothing here talks to Dispatch. State can be set in the address, e.g.
+     #look=glass&theme=dark&page=files&reduce=1&marks=1&wall=dusk -->
+<style>
+/* ---- the mock-up's own page: controls, wallpaper, notes underneath ---- */
+:root { --p-bg: #eef1ee; --p-ink: #1c2320; --p-muted: #56625c; --p-line: rgba(0,0,0,.12); --p-card: #fff; --p-accent: #0b6f6b; --p-on: #fff; color-scheme: light; }
+:root[data-theme="dark"] { --p-bg: #0e1210; --p-ink: #e7ebe8; --p-muted: #98a39d; --p-line: rgba(255,255,255,.12); --p-card: #171d1a; --p-accent: #4fd1c5; --p-on: #06201e; color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--p-bg); color: var(--p-ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+.controls { position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 20px; background: var(--p-bg); border-bottom: 1px solid var(--p-line); font-size: 13.5px; }
+.seg { display: inline-flex; border: 1px solid var(--p-line); border-radius: 999px; padding: 2px; background: var(--p-card); }
+.seg button { border: 0; background: none; color: var(--p-muted); font: inherit; padding: 4px 13px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+.seg button[aria-pressed="true"] { background: var(--p-accent); color: var(--p-on); font-weight: 600; }
+.controls label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
+.controls label:has(:disabled) { opacity: .45; cursor: default; }
+.controls input { width: 16px; height: 16px; margin: 0; accent-color: var(--p-accent); }
+.controls button:focus-visible, .controls input:focus-visible { outline: 2px solid var(--p-accent); outline-offset: 2px; }
+.scene { position: relative; overflow: hidden; height: calc(908px * var(--k, 1)); }
+.wall { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.stage { position: absolute; top: 0; left: 50%; width: 1200px; height: 908px; margin-left: -600px; zoom: var(--k, 1); }
+.scene { --w0: #ff9a6b; --w1: #ffd18a; --w2: #f0608f; --w3: #8a4fd8; --w4: #2f7be0; --w5: #14b8b0; --w6: #ffe9b8; }
+.scene[data-wall="dusk"] { --w0: #1a1446; --w1: #46216f; --w2: #a02f7c; --w3: #30207a; --w4: #123a86; --w5: #0b5a70; --w6: #f3a0c0; }
+.scene[data-wall="paper"] { --w0: #fdfaf4; --w1: #f7efdf; --w2: #f3d9cf; --w3: #dcd6ee; --w4: #cfe0f0; --w5: #d5ece4; --w6: #fff; }
+.under { max-width: 1200px; margin: 0 auto; padding: 28px 24px 60px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 12px 40px; }
+.under h2 { font-size: 16px; margin: 0 0 8px; }
+.under ol, .under ul { margin: 0; padding-left: 20px; font-size: 14px; color: var(--p-muted); }
+.under li { margin: 6px 0; } .under b { color: var(--p-ink); font-weight: 600; }
+
+/* callouts */
+.marks { position: absolute; inset: 0; pointer-events: none; z-index: 20; }
+.mk-ring { position: absolute; border: 2px dashed #ff5a1f; border-radius: 16px; }
+.mk-card { position: absolute; width: 212px; background: #1d1712; color: #fff; border-radius: 12px; padding: 9px 12px 10px 40px; font-size: 12.5px; line-height: 1.4; box-shadow: 0 0 0 1px rgba(255,255,255,.22), 0 6px 22px rgba(0,0,0,.35); }
+.mk-card b { display: block; font-size: 13px; } .mk-card span { color: #e2dad2; }
+.mk-card i { position: absolute; left: 10px; top: 9px; width: 21px; height: 21px; border-radius: 50%; background: #ff7a45; color: #1d0d04; font: 700 12px/21px system-ui; text-align: center; }
+
+/* ---- the window ---- */
+.win { position: absolute; left: 0; top: 40px; width: 1200px; height: 828px; border-radius: 16px; overflow: hidden; }
+.frame { position: absolute; left: 0; top: 40px; width: 1200px; height: 828px; border-radius: 16px; pointer-events: none; box-shadow: 0 0 0 .5px rgba(0,0,0,.35), 0 26px 70px rgba(0,0,0,.42), 0 6px 18px rgba(0,0,0,.2); }
+.titlebar { position: absolute; left: 0; right: 0; top: 0; height: 28px; background: #f6f6f6; border-bottom: 1px solid rgba(0,0,0,.12); text-align: center; font: 600 13px/28px system-ui; color: #3c3c3c; }
+[data-theme="dark"] .titlebar { background: #2c2c2c; border-color: #000; color: #d8d8d8; }
+.lights { position: absolute; left: 10px; top: 8px; z-index: 9; display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
+.lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+</style>
+<style>
+/* ---- the app's own stylesheet (dispatch/notes_viewer/static/app.css, its wide-window rules), scoped to the window ---- */
+.win { --bg: #f1f2ee; --side: #e9ebe6; --well: #fff; --well-2: #f7f8f5; --rim: rgba(20, 30, 25, 0.09); --rim-2: rgba(20, 30, 25, 0.14); --ink: #1b2320; --ink-2: #5d6964; --ink-3: #98a29d; --teal: #0d7f7a; --teal-soft: #dff1ee; --ok: #1d8a4e; --bad: #cc3b31; --warn: #a86d12; --glass: rgba(246, 247, 243, 0.72); --glass-rim: rgba(255, 255, 255, 0.9); --code: #f3f5f2; --code-ink: #24302b; --shadow: 0 1px 2px rgba(20, 30, 25, 0.05); color-scheme: light; --panel: var(--well); --fg: var(--ink); --muted: var(--ink-2); --line: var(--rim-2); --accent: var(--teal); --code-bg: var(--code); --bar-bg: var(--glass); --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; --radius: 16px; --top: 52px; --menu-w: min(280px, 82vw); --bottom: max(4px, calc(0px - 26px)); }
+[data-theme="dark"] .win { --bg: #121514; --side: #0e1110; --well: #1b1f1d; --well-2: #171a19; --rim: rgba(255, 255, 255, 0.07); --rim-2: rgba(255, 255, 255, 0.12); --ink: #e8ece9; --ink-2: #98a39e; --ink-3: #5f6a65; --teal: #4fd1c5; --teal-soft: rgba(79, 209, 197, 0.12); --ok: #4cd38a; --bad: #ff6b61; --warn: #f0b75a; --glass: rgba(30, 33, 32, 0.7); --glass-rim: rgba(255, 255, 255, 0.12); --code: #111413; --code-ink: #dfe6e2; --shadow: none; color-scheme: dark; }
+.win * { box-sizing: border-box; }
+.win .page { position: absolute; inset: 0; margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased; display: flex; flex-direction: column; overflow: hidden; --tab-h: calc(54px + max(6px, calc(0px - 8px))); --dock-h: 0px; }
+.win .page.kb { --tab-h: 0px; }
+.win a { color: var(--teal); text-decoration: none; }
+.win button, .win input { font: inherit; }
+.win .muted { color: var(--ink-2); }
+.win .small { font-size: 13px; }
+.win svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.win .ico { display: inline-grid; place-items: center; flex: none; }
+.win .topbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; height: calc(var(--top) + 0px); padding: 0px max(16px, 0px) 0 max(16px, 0px); background: var(--bg); position: relative; z-index: 2; }
+.win .page.has-back .topbar { border-bottom: 1px solid var(--rim); }
+.win .topbar h1 { font-size: 17px; font-weight: 650; margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .page:not(.has-back) { --top: 60px; }
+.win .page:not(.has-back) .topbar h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; padding-top: 6px; }
+.win .actions { display: flex; gap: 8px; align-items: center; }
+.win .icon-btn { border: 0; background: none; color: var(--teal); font-size: 30px; line-height: 1; padding: 4px 8px 4px 0; cursor: pointer; }
+.win .btn { border: 0; box-shadow: inset 0 0 0 1px var(--rim-2), var(--shadow); background: var(--well); color: var(--ink); border-radius: 10px; padding: 6px 12px; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.win .btn:disabled { opacity: 0.45; cursor: default; }
+.win .btn.danger { color: var(--bad); }
+.win .menu { position: absolute; top: 0; bottom: 0; left: 0; z-index: 10; width: calc(var(--menu-w) + 0px); display: flex; flex-direction: column; gap: 2px; overflow-y: auto; overscroll-behavior: contain; padding: calc(0px + 8px) 10px max(12px, 0px) calc(10px + 0px); background: var(--side); border-right: 1px solid var(--rim); box-shadow: 0 0 24px rgba(0, 0, 0, 0.2); transform: translateX(-105%); visibility: hidden; transition: transform 0.2s, visibility 0s 0.2s; }
+.win .menu.open { transform: none; visibility: visible; transition: transform 0.2s; }
+.win .brand { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 8px 16px; font-size: 15px; font-weight: 700; }
+.win .brand .logo { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--teal); color: #000; }
+.win .brand .logo svg.i { width: 16px; height: 16px; }
+.win .menu-head { margin: 0; padding: 18px 10px 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.05em; }
+.win .menu a { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 9px; color: var(--ink-2); font-size: 16px; font-weight: 500; }
+.win .menu a:active { background: var(--well-2); }
+.win .menu .mac-only { display: none; }
+.win .page.on-mac .menu a.mac-only { display: flex; }
+.win .page.on-mac .menu p.mac-only { display: block; }
+.win .menu a.on { background: var(--well); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); }
+.win .menu a.on svg.i { color: var(--teal); }
+.win .menu .nbadge { margin-left: auto; min-width: 18px; padding: 1px 6px; border-radius: 9px; font-size: 11px; font-weight: 700; text-align: center; background: var(--teal-soft); color: var(--teal); }
+.win .menu-foot { display: none; }
+.win .menu a:focus { outline: none; }
+.win .menu a:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+.win .app { flex: 1 1 auto; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; padding-left: max(0px, 0px); padding-right: max(0px, 0px); padding-bottom: calc(var(--tab-h) + 8px); }
+.win .page.in-session .app, .win .page.to-worker .app { padding-bottom: calc(var(--tab-h) + var(--dock-h)); }
+.win .column { max-width: 820px; margin: 0 auto; padding: 8px 16px 32px; }
+.win .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 13px; color: var(--ink-2); margin: 0 4px 10px; word-break: break-all; }
+.win .crumbs a { color: var(--ink-2); }
+.win .crumbs a:hover { color: var(--teal); }
+.win .crumbs b { color: var(--ink); font-weight: 600; }
+.win .crumbs .sep { display: grid; color: var(--ink-3); }
+.win .crumbs .sep svg.i { width: 12px; height: 12px; }
+.win .file-path { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; font-size: 12.5px; color: var(--ink-2); margin: 0 0 14px; }
+.win .file-path > :first-child { overflow-wrap: anywhere; min-width: 0; }
+.win .list { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: var(--radius); overflow: hidden; }
+.win .row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--rim); color: var(--ink); min-height: 58px; }
+.win .row:first-child { border-top: 0; }
+.win .row:active { background: var(--well-2); }
+.win .row .main { flex: 1; min-width: 0; }
+.win .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; font-size: 15px; }
+.win .row .meta { font-size: 12.5px; color: var(--ink-3); margin: 0; }
+.win .row .chev { color: var(--ink-3); font-size: 20px; }
+.win .ftile { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; color: #fff; background: #7b8681; }
+.win .ftile svg.i { width: 17px; height: 17px; }
+.win .ftile.folder { background: #3a9f98; }
+.win .ftile.markdown { background: #7d5bc6; }
+.win .ftile.html { background: #d4702a; }
+.win .ftile.image { background: #2f8b55; }
+.win .ftile.pdf { background: #c8463d; }
+.win .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; line-height: 1; color: var(--ink-2); background: var(--well-2); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 999px; padding: 5px 9px; margin-left: 6px; white-space: nowrap; }
+.win .pill.ok, .win .pill.live { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: none; }
+.win .pill.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); box-shadow: none; }
+.win .pill.running { color: var(--teal); background: var(--teal-soft); box-shadow: none; }
+.win .search { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; margin: 0 0 12px; border-radius: 12px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); color: var(--ink-3); }
+.win .search svg.i { width: 16px; height: 16px; }
+.win .search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font: inherit; font-size: 15px; color: var(--ink); }
+.win .search input::placeholder { color: var(--ink-3); }
+.win .search:focus-within { box-shadow: inset 0 0 0 1.5px var(--teal); }
+.win .search kbd { font: 600 11px var(--mono); padding: 2px 6px; border-radius: 6px; background: var(--well-2); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--rim); }
+.win .top-search { display: none; }
+.win .outline { padding: 28px 18px; font-size: 13px; position: sticky; top: 0; align-self: start; max-height: 100%; overflow: auto; }
+.win .outline .ohead { margin: 0 0 6px; padding: 0 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); }
+.win .outline nav { display: flex; flex-direction: column; gap: 1px; margin-bottom: 22px; }
+.win .outline nav a { padding: 4px 8px; border-radius: 7px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .outline nav a:hover { color: var(--ink); }
+.win .outline nav a.on { color: var(--teal); background: var(--teal-soft); font-weight: 600; }
+.win .outline .blink { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); color: var(--ink); }
+.win .outline.below:not(:has(nav, .blink)) { display: none; }
+.win .outline .blink span { color: var(--ink-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.win .md { overflow-wrap: anywhere; line-height: 1.6; }
+.win .md > :first-child { margin-top: 0; }
+.win .md h1, .win .md h2, .win .md h3, .win .md h4 { line-height: 1.25; margin: 1.4em 0 0.5em; letter-spacing: -0.01em; }
+.win .md h1 { font-size: 1.75em; font-weight: 700; }
+.win .md h2 { font-size: 1.3em; font-weight: 650; padding-bottom: 0.25em; border-bottom: 1px solid var(--rim); }
+.win .md h3 { font-size: 1.1em; font-weight: 650; }
+.win .md p, .win .md ul, .win .md ol, .win .md blockquote, .win .md table, .win .md pre { margin: 0.7em 0; }
+.win .md ul, .win .md ol { padding-left: 1.5em; }
+.win .md li + li { margin-top: 0.25em; }
+.win .md li::marker { color: var(--ink-3); }
+.win .md input[type="checkbox"] { margin-right: 0.4em; accent-color: var(--teal); }
+.win .md li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1.2em; }
+.win .md blockquote { color: var(--ink-2); background: var(--well-2); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 12px; padding: 2px 16px; margin-left: 0; margin-right: 0; }
+.win .md code { font-family: var(--mono); font-size: 0.86em; background: var(--code); color: var(--code-ink); padding: 0.15em 0.4em; border-radius: 6px; }
+.win .md pre { background: var(--code); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 12px; padding: 12px 14px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.win .md pre code { background: none; padding: 0; font-size: 13px; }
+.win .md table { display: block; overflow-x: auto; border-collapse: collapse; max-width: 100%; font-size: 0.94em; }
+.win .md th, .win .md td { border-bottom: 1px solid var(--rim); padding: 7px 12px 7px 0; text-align: left; }
+.win .md th { color: var(--ink-2); font-weight: 600; border-bottom-color: var(--rim-2); }
+.win .md img { max-width: 100%; height: auto; border-radius: 10px; }
+.win .md hr { border: 0; border-top: 1px solid var(--rim); margin: 1.5em 0; }
+.win .md strong { font-weight: 650; }
+.win .center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 16px; text-align: center; }
+.win .fill { width: 100%; height: 100%; min-height: 0; border: 0; display: block; background: #fff; }
+.win .app.full { overflow: hidden; position: relative; }
+.win .app.full > .fill { position: absolute; inset: 0; }
+.win .chat { padding: 4px 16px 24px; }
+.win .turn { display: flex; flex-direction: column; margin: 18px 0; max-width: 100%; }
+.win .turn.user { align-items: flex-end; }
+.win .turn.assistant, .win .turn.report { align-items: stretch; }
+.win .bubble { border-radius: 18px; padding: 11px 16px; max-width: 88%; }
+.win .turn.user .bubble { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.win .turn.pending .bubble { opacity: 0.6; }
+.win .bubble.answer { max-width: 100%; padding: 0 2px; border-radius: 0; font-size: 16px; line-height: 1.6; }
+.win .turn .steps + .bubble.answer { margin-top: 12px; }
+.win .turn .stamp { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-3); margin: 6px 4px 0; }
+.win .turn .stamp .ico svg.i { width: 13px; height: 13px; }
+.win .turn.user .stamp { margin-right: 8px; }
+.win .steps { display: flex; flex-direction: column; background: var(--well-2); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 14px; padding: 4px; font-size: 13px; color: var(--ink-2); }
+.win .steps + .steps { margin-top: 8px; }
+.win .step { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px; min-height: 38px; border-radius: 10px; min-width: 0; }
+.win details.step { display: block; padding: 0; }
+.win details.step > summary { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px; min-height: 38px; cursor: pointer; list-style: none; border-radius: 10px; }
+.win details.step > summary::-webkit-details-marker { display: none; }
+.win details.step > summary:hover, .win .step.fold:hover { background: var(--well); }
+.win .tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); color: var(--ink-2); }
+.win .tile svg.i { width: 15px; height: 15px; }
+.win .tile.wk { width: 32px; height: 32px; border-radius: 10px; background: var(--teal-soft); color: var(--teal); box-shadow: none; }
+.win .tile.wk svg.i { width: 18px; height: 18px; }
+.win .what { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
+.win .what b { color: var(--ink); font-weight: 600; flex: none; }
+.win .what code, .win .what span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.win .what code { font: 12px var(--mono); color: var(--ink-2); }
+.win .step.fold { width: 100%; border: 0; background: none; color: var(--ink-2); font: inherit; text-align: left; cursor: pointer; }
+.win .step.fold .tiles { display: flex; flex: none; }
+.win .step.fold .tiles .tile { width: 22px; height: 22px; border-radius: 7px; }
+.win .step.fold .tiles .tile + .tile { margin-left: -8px; }
+.win .step.fold .tiles svg.i { width: 12px; height: 12px; }
+.win .step.fold .what { color: var(--ink-2); font-weight: 500; }
+.win .clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+.win .step > .ico, .win details.step > summary > .ico { color: var(--ink-3); }
+.win .step > .ico svg.i, .win summary > .ico svg.i { width: 16px; height: 16px; }
+.win details.step[open] > summary > .ico:last-child { transform: rotate(180deg); }
+.win .io { margin: 2px 6px 8px 42px; border-radius: 10px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--rim); background: var(--code); }
+.win .io pre { margin: 0; padding: 8px 12px; max-height: 320px; overflow: auto; color: var(--code-ink); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.win .io .tool-command { font-weight: 600; border-bottom: 1px solid var(--rim); }
+.win .io .tool-output.bad { color: var(--bad); }
+.win .tool-pending { padding: 8px 12px; font-style: italic; color: var(--ink-3); }
+.win .spin { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--rim-2); border-top-color: var(--teal); animation: nv-spin 0.9s linear infinite; }
+.win .working { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-2); margin: 4px 4px 16px; }
+.win .report-card { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: var(--radius); font-size: 14px; }
+.win .report-card summary { display: flex; align-items: center; gap: 12px; padding: 10px 14px 10px 10px; min-height: 54px; cursor: pointer; list-style: none; }
+.win .report-card summary::-webkit-details-marker { display: none; }
+.win .report-card summary > .ico { color: var(--ink-3); }
+.win .report-card[open] summary > .ico { transform: rotate(180deg); }
+.win .rmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.win .rtop { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.win .rtop .name { min-width: 0; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .rtop a.name:hover { color: var(--teal); }
+.win .report-card .clip { font-size: 13px; color: var(--ink-2); }
+.win .report-card[open] .clip { display: none; }
+.win .report-full { padding: 0 16px 14px 54px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; color: var(--ink-2); }
+.win .more { display: block; margin: 0 auto 12px; }
+.win .card { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
+.win .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink-3); flex: 0 0 auto; }
+.win .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
+.win .dot.warn { background: var(--warn); }
+.win .dot.bad { background: var(--bad); }
+.win .meta { font-size: 13px; color: var(--ink-2); margin-top: 4px; overflow-wrap: anywhere; }
+.win .section { font-size: 12px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.05em; margin: 22px 4px 8px; }
+.win .note { color: var(--ink-2); margin: 0 4px 12px; }
+.win .lede { margin: 0 4px 12px; max-width: 70ch; }
+.win .pill.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); box-shadow: none; }
+.win .tile.big { width: 42px; height: 42px; border-radius: 12px; }
+.win .tile.big svg.i { width: 21px; height: 21px; }
+.win .tile.big.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: none; }
+.win .tile.big.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); box-shadow: none; }
+.win .tile.big.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); box-shadow: none; }
+.win .live { background: var(--well-2); border-radius: 22px; padding: 6px; box-shadow: inset 0 0 0 1px var(--rim); margin-bottom: 16px; }
+.win .cbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; padding: 7px 12px 5px; font-size: 13px; color: var(--ink-2); }
+.win .cbar b { color: var(--ink); font-weight: 600; }
+.win .cbar .sep { width: 3px; height: 3px; border-radius: 50%; background: var(--rim-2); }
+.win .ep { padding: 14px 16px; border-top: 1px solid var(--rim); }
+.win .ep:first-child { border-top: 0; }
+.win .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.win .switch { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; color: var(--ink-2); cursor: pointer; }
+.win .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.win .sitem { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: start; padding: 14px 18px; border-top: 1px solid var(--rim); }
+.win .sitem:first-child { border-top: 0; }
+.win .sitem > :not(.sright) { grid-column: 1; }
+.win .sitem.soon { background: var(--teal-soft); }
+.win .s-top { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
+.win .s-top .tile { color: var(--teal); }
+.win .s-top .sk { flex: 1; min-width: 0; font-weight: 600; letter-spacing: 0.03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .s-due { font-variant-numeric: tabular-nums; }
+.win .sitem .stitle { margin-top: 6px; font-weight: 500; font-size: 15px; overflow-wrap: anywhere; }
+.win .sitem .meta { margin-top: 2px; font-size: 12.5px; color: var(--ink-2); }
+.win .s-foot { display: flex; align-items: center; gap: 14px; margin-top: 4px; min-width: 0; }
+.win .s-foot .meta { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .btn.ghost { background: transparent; box-shadow: none; }
+.win .s-foot .btn { height: 26px; padding: 0 8px; margin-left: -8px; font-size: 12.5px; }
+.win .sright { grid-column: 2; grid-row: 1 / span 4; align-self: center; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.win .sched-left { font: 600 32px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.win .sitem.soon .sched-left { color: var(--teal); }
+.win .micbar { position: absolute; left: 0; right: 0; bottom: var(--tab-h); z-index: 3; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "note note" "hud hud" "status mic"; align-items: center; gap: 6px 10px; padding: 8px max(12px, 0px) 8px max(12px, 0px); background: var(--glass); box-shadow: inset 0 1px 0 var(--glass-rim), 0 -1px 0 var(--rim); -webkit-backdrop-filter: saturate(1.6) blur(24px); backdrop-filter: saturate(1.6) blur(24px); }
+.win .page.kb .micbar { padding-bottom: calc(8px + var(--bottom)); }
+.win .page:not(.in-session):not(.to-worker) .micbar { display: none; }
+.win .page.can-type .micbar { grid-template-areas: "note note" "hud hud" "status status" "prompt prompt"; }
+.win .hud-bar { grid-area: hud; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 4px; font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; }
+.win .hud-bar[hidden] { display: none; }
+.win .hud-bar b { color: var(--ink); font-weight: 600; }
+.win .hud-bar .sep { flex: none; width: 3px; height: 3px; border-radius: 50%; background: var(--rim-2); }
+.win .hud-bar .spin { width: 13px; height: 13px; }
+.win .step-line { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
+.win .step-line .tile { width: 22px; height: 22px; border-radius: 7px; }
+.win .step-line .tile svg.i { width: 12px; height: 12px; }
+.win .step-line .what { display: flex; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.win .step-line .what b { font-weight: 600; color: var(--ink); }
+.win .step-line .what code, .win .step-line .what span { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.win .fold-mini { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--ink-3); }
+.win .fold-mini .tiles { display: flex; }
+.win .fold-mini .tiles .tile + .tile { margin-left: -9px; }
+.win .fold-mini .tiles .tile { background: var(--well); box-shadow: 0 0 0 2px var(--well-2), inset 0 0 0 1px var(--rim); }
+.win .fold-mini .short { display: none; }
+.win .prompt { grid-area: prompt; display: flex; align-items: flex-end; gap: 4px; min-width: 0; margin: 0; }
+.win .page:not(.can-type) .prompt { display: contents; }
+.win .page.can-type .prompt { padding: 5px 5px 5px 16px; border-radius: 24px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), 0 2px 8px rgba(20, 30, 25, 0.06); }
+.win .page.can-type .prompt:focus-within { box-shadow: inset 0 0 0 1.5px var(--teal); }
+.win .prompt textarea { flex: 1 1 0; min-width: 0; min-height: 42px; max-height: 132px; resize: none; margin: 0; padding: 9px 0; font-family: inherit; font-size: 17px; line-height: 1.4; border: 0; outline: 0; border-radius: 0; background: transparent; color: var(--ink); }
+.win .prompt textarea::placeholder { color: var(--ink-3); }
+.win .prompt textarea:disabled { opacity: 0.6; }
+.win .prompt-send { flex: 0 0 auto; width: 40px; height: 40px; margin-bottom: 1px; padding: 0; border: 0; border-radius: 50%; background: var(--teal); color: #000; display: grid; place-items: center; cursor: pointer; }
+.win .prompt-send svg { width: 22px; height: 22px; fill: currentColor; }
+.win .prompt-send:disabled { opacity: 0.4; cursor: default; }
+.win .page:not(.can-type) .prompt > textarea, .win .page:not(.can-type) .prompt-send { display: none; }
+.win .page.can-type .prompt:not(.has-text) .prompt-send { display: none; }
+.win .agent-pill { margin: 0; }
+.win .pill.agent-pill.bad { color: var(--teal); background: var(--teal-soft); }
+.win .agent-page { min-height: 100%; display: flex; flex-direction: column; }
+.win .agent-log { flex: 1 0 auto; }
+.win .agent-panel { position: sticky; bottom: 8px; z-index: 1; width: calc(100% - 24px); max-width: 796px; margin: 0 auto 8px; border-radius: 16px; background: color-mix(in srgb, var(--well) 88%, transparent); box-shadow: inset 0 0 0 1px var(--rim), 0 2px 12px rgba(20, 30, 25, 0.08); -webkit-backdrop-filter: saturate(1.6) blur(24px); backdrop-filter: saturate(1.6) blur(24px); }
+.win .panel-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 46px; padding: 6px 14px; border: 0; background: none; color: var(--ink); font: inherit; cursor: pointer; text-align: left; }
+.win .panel-title { font-size: 14px; font-weight: 600; }
+.win .panel-head .pill { margin: 0; }
+.win .panel-list { display: none; list-style: none; margin: 0; padding: 0 8px 8px; max-height: 42vh; overflow: auto; flex-direction: column; gap: 6px; }
+.win .agent-panel.open .panel-list { display: flex; }
+.win .panel-list .empty { color: var(--ink-3); font-size: 13px; padding: 4px 6px 8px; }
+.win li.subagent { padding: 10px 12px; border-radius: 12px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); font-size: 13px; overflow-wrap: anywhere; cursor: pointer; }
+.win li.subagent.finished .top .title { color: var(--ink-2); }
+.win li.subagent:focus-visible { box-shadow: inset 0 0 0 1.5px var(--teal); outline: none; }
+.win li.subagent .top { display: flex; gap: 10px; align-items: center; font-weight: 600; font-size: 14px; min-width: 0; }
+.win li.subagent .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win li.subagent.worker .tile { background: var(--teal-soft); color: var(--teal); box-shadow: none; }
+.win li.subagent .okmark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); flex: none; }
+.win li.subagent .okmark svg.i { width: 13px; height: 13px; stroke-width: 2.4; }
+.win li.subagent .top .pill { margin: 0; }
+.win li.subagent .meta { color: var(--ink-3); font-size: 12px; margin: 2px 0 0 36px; }
+.win li.subagent .dismiss { flex: none; width: 26px; height: 26px; margin: -4px -6px -4px 0; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--ink-3); font: 400 18px/1 system-ui, sans-serif; cursor: pointer; }
+.win li.subagent .dismiss:hover, .win li.subagent .dismiss:focus-visible { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); outline: none; }
+.win li.subagent .doing { margin: 4px 0 0 36px; font: 12px/1.45 var(--mono); color: var(--ink-2); white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.win li.subagent:not(.clickable) { cursor: default; }
+.win .agent-pick { width: auto; max-width: 32vw; padding: 4px 8px; font-size: 13px; }
+.win .agent-ctx { display: none; }
+.win .page.on-mac.can-type .micbar { grid-template-areas: "note note" "hud hud" "prompt prompt"; }
+.win .page.on-mac.can-type .prompt:not(.has-text) .prompt-send { display: grid; }
+.win { --menu-w: 232px; --top: 56px; }
+.win .page, .win .page.kb { --tab-h: 0px; --pw: 340px; padding-left: var(--menu-w); }
+.win .page:not(.has-back) { --top: 56px; }
+.win .page:not(.has-back) .topbar h1 { font-size: 18px; font-weight: 650; padding-top: 0; letter-spacing: 0; }
+.win .topbar { padding: 0 24px; border-bottom: 1px solid var(--rim); }
+.win .menu { transform: none; visibility: visible; transition: none; box-shadow: none; z-index: 3; padding-top: 12px; width: var(--menu-w); }
+.win .menu a { min-height: 34px; font-size: 14px; }
+.win .menu a svg.i { width: 17px; height: 17px; }
+.win .menu-head { padding-top: 20px; }
+.win .menu-foot { display: flex; flex-direction: column; gap: 2px; margin-top: auto; padding: 10px 2px 0; border-top: 1px solid var(--rim); }
+.win .menu-foot[hidden] { display: none; }
+.win .menu .menu-foot a { min-height: 26px; gap: 8px; font-size: 12.5px; font-weight: 500; color: var(--ink-2); }
+.win .menu-foot .dot { width: 7px; height: 7px; margin: 0 2px; }
+.win .menu-foot .dot.ok { box-shadow: none; }
+.win .menu-foot .spin { width: 11px; height: 11px; }
+.win .app:has(> .agent-page) { overflow: hidden; padding-bottom: 0; }
+.win .agent-page { display: grid; grid-template-columns: minmax(0, 1fr) var(--pw); grid-template-rows: minmax(0, 1fr); height: 100%; min-height: 0; }
+.win .agent-log { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.win .agent-log .chat, .win .agent-where { max-width: 828px; margin: 0 auto; }
+.win .agent-log .chat { padding: 8px 24px 24px; }
+.win .agent-ctx { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 24px; background: var(--bg); border-bottom: 1px solid var(--rim); font-size: 12.5px; color: var(--ink-2); }
+.win .agent-ctx:empty { display: none; }
+.win .agent-ctx b { font-size: 15px; font-weight: 650; color: var(--ink); }
+.win .agent-ctx .pill { margin: 0; }
+.win .agent-ctx .grow { flex: 1; }
+.win .agent-ctx code { font: 12px var(--mono); padding: 3px 7px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--rim-2); }
+.win .page.in-session .app, .win .page.to-worker .app { padding-bottom: 0; }
+.win .agent-log { padding-bottom: calc(var(--dock-h) + 28px); }
+.win .agent-panel { position: static; width: auto; max-width: none; margin: 0; border-radius: 0; height: auto; min-height: 0; display: flex; flex-direction: column; padding: 8px 12px; background: var(--well-2); box-shadow: inset 1px 0 0 var(--rim); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.win .agent-panel .panel-head { cursor: default; pointer-events: none; padding: 8px 6px; }
+.win .agent-panel .panel-list { display: flex; max-height: none; flex: 1; min-height: 0; padding: 0; gap: 8px; }
+.win .micbar { --cw: calc(1200px - var(--menu-w) - var(--pw)); --slab: min(780px, calc(var(--cw) - 48px)); left: calc(var(--menu-w) + (var(--cw) - var(--slab)) / 2); right: auto; width: var(--slab); bottom: 18px; padding: 8px 10px 10px; border-radius: 22px; box-shadow: inset 0 0 0 1px var(--glass-rim), 0 10px 40px rgba(20, 30, 25, 0.12), 0 1px 3px rgba(20, 30, 25, 0.08); }
+.win .page.kb .micbar { padding-bottom: 10px; }
+.win .chat { padding: 16px 24px 24px; }
+.win .column { padding: 24px 24px 40px; }
+.win .app:has(> .split) { overflow: hidden; padding-bottom: 0; }
+.win .split { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); height: 100%; }
+.win .fcol { overflow: auto; padding: 14px 16px 24px; background: var(--well-2); box-shadow: inset -1px 0 0 var(--rim); }
+.win .fcol .crumbs { margin-top: 4px; }
+.win .fcol .row { min-height: 52px; padding: 8px 12px; }
+.win .fcol .row .name { font-size: 14.5px; }
+.win .fcol .row .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .fcol .row.on { background: var(--teal-soft); }
+.win .preview { overflow: auto; min-width: 0; }
+.win .preview .column { max-width: 840px; padding: 32px 40px 60px; }
+.win .with-outline { display: grid; grid-template-columns: minmax(0, 1fr) 240px; min-height: 100%; background: linear-gradient(to right, transparent calc(100% - 240px), var(--rim) 0 calc(100% - 239px), var(--well-2) 0); }
+.win .with-outline .outline { max-height: calc(800px - var(--top)); }
+.win .with-outline > .column { width: 100%; min-width: 0; }
+.win .top-search { display: flex; width: 240px; height: 34px; margin: 0 0 0 8px; }
+.win .top-search input { font-size: 14px; }
+@keyframes nv-spin { to { transform: rotate(360deg); } }
+@keyframes nv-wave { 50% { height: 17px; } }
+@keyframes nv-caret { 50% { opacity: 0; } }
+</style>
+<style>
+/* ---- today: the page under a normal title bar ---- */
+.win .page { top: 28px; }
+.win .sidecol { display: contents; }
+.win .edge { display: none; }
+.win .app, .win .agent-log, .win .panel-list, .win .fcol, .win .preview, .win .outline { scrollbar-width: none; }
+.win .agent-pick { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim-2); color: var(--ink); font: 13px/1.5 inherit; font-family: inherit; cursor: pointer; }
+.win .agent-pick svg.i { width: 12px; height: 12px; }
+.win .menu a, .win .row, .win .btn, .win .icon-btn { cursor: pointer; }
+.win .btn:focus-visible, .win .agent-pick:focus-visible, .win .icon-btn:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.win .pop { position: absolute; z-index: 6; right: 364px; top: 104px; width: 236px; padding: 5px; border-radius: 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim-2), 0 10px 30px rgba(0,0,0,.22); font-size: 13.5px; }
+.win .pop[hidden] { display: none; }
+.win .pop button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; padding: 6px 10px 6px 8px; border-radius: 7px; cursor: pointer; }
+.win .pop button svg.i { width: 14px; height: 14px; visibility: hidden; }
+.win .pop button[aria-checked="true"] svg.i { visibility: visible; }
+.win .pop button:hover, .win .pop button:focus-visible { background: var(--teal); color: #fff; outline: none; }
+[data-theme="dark"] .win .pop button:hover, [data-theme="dark"] .win .pop button:focus-visible { color: #06201e; }
+
+/* ---- the proposal ----
+   Two kinds of glass:
+   native  the left menu: a hole in the page's solid background, with one NSGlassEffectView behind the web view
+   in-page the toolbar's buttons, the message box, menus: they float over the page itself, so the page's own CSS draws them */
+.is-glass { --g-native: rgba(247,249,246,.67); --g-page: rgba(255,255,255,.44); --g-rim: rgba(255,255,255,.75); --g-line: rgba(20,30,25,.13); --g-shade: rgba(20,30,25,.16); --g-sel: rgba(255,255,255,.66); }
+[data-theme="dark"] .is-glass { --g-native: rgba(20,25,24,.74); --g-page: rgba(52,58,56,.46); --g-rim: rgba(255,255,255,.26); --g-line: rgba(255,255,255,.1); --g-shade: rgba(0,0,0,.45); --g-sel: rgba(255,255,255,.11); }
+.is-glass .win, .is-glass .frame { border-radius: 24px; }
+.is-glass .titlebar { display: none; }
+.is-glass .lights { left: 24px; top: 23px; }
+.is-glass .page { --menu-w: 248px; top: 0; background: none; }
+.is-glass .sidecol { display: block; position: absolute; left: 0; top: 0; bottom: 0; width: var(--menu-w); overflow: hidden; }
+.is-glass .menu {
+  left: 8px; top: 8px; bottom: 8px; width: 232px; border: 0; border-radius: 16px; padding-top: 40px;
+  background: var(--g-native); -webkit-backdrop-filter: blur(38px) saturate(1.5); backdrop-filter: blur(38px) saturate(1.5);
+  /* the last shadow is the page's solid background around the hole */
+  box-shadow: inset 0 0 0 1px var(--g-line), inset 0 1.5px 1px -.5px var(--g-rim), inset 0 0 14px -4px var(--g-rim), 0 2px 10px var(--g-shade), 0 0 0 30px var(--bg);
+}
+/* on glass the quiet greys are too weak: labels take a stronger ink */
+.is-glass .menu, .is-glass .micbar { --ink-2: #2f3935; --ink-3: #38433e; }
+[data-theme="dark"] .is-glass .menu, [data-theme="dark"] .is-glass .micbar { --ink-2: #dde4e0; --ink-3: #d0d8d4; }
+.is-glass .menu { --teal: #07625e; }
+[data-theme="dark"] .is-glass .menu { --teal: #7feadf; }
+.is-glass .menu a.on { background: var(--g-sel); box-shadow: inset 0 0 0 .5px var(--g-line); }
+.is-glass .menu a:not(.on):hover { background: color-mix(in srgb, var(--g-sel) 45%, transparent); }
+.is-glass .menu .nbadge { background: var(--g-sel); }
+.is-glass .menu .logo { color: #fff; }
+[data-theme="dark"] .is-glass .menu .logo { color: #06201e; }
+.is-glass .menu-foot { border-color: var(--g-line); }
+
+/* the page runs up under the toolbar and fades out there */
+.is-glass .app { background: var(--bg); padding-top: 0; }
+.is-glass .topbar { position: absolute; left: var(--menu-w); right: 0; top: 0; background: none; border: 0; padding: 0 16px 0 20px; }
+.is-glass .page.has-back .topbar { border: 0; }
+.is-glass .edge { display: block; position: absolute; z-index: 1; left: var(--menu-w); right: 0; top: 0; height: 76px; pointer-events: none; background: linear-gradient(var(--bg) 25%, color-mix(in srgb, var(--bg) 70%, transparent) 65%, transparent); }
+.is-glass .page.in-session .edge { height: 132px; right: var(--pw); background: linear-gradient(var(--bg) 74%, color-mix(in srgb, var(--bg) 60%, transparent) 88%, transparent); }
+.is-glass .agent-log { padding-top: 56px; }
+.is-glass .agent-ctx { background: none; border: 0; top: 0; min-height: 44px; padding: 4px 20px; margin-top: 0; }
+.is-glass .agent-panel { padding-top: 60px; }
+.is-glass .fcol { padding-top: 64px; }
+.is-glass .preview .column { padding-top: 80px; }
+.is-glass .outline { padding-top: 80px; max-height: 828px; }
+.is-glass .schedule-col { padding-top: 76px; }
+
+.is-glass .topbar .search, .is-glass .topbar .actions, .is-glass .topbar .icon-btn, .is-glass .agent-pick, .is-glass .micbar, .is-glass .pop {
+  background: var(--g-page); -webkit-backdrop-filter: blur(14px) saturate(1.7); backdrop-filter: blur(14px) saturate(1.7);
+  box-shadow: inset 0 0 0 1px var(--g-line), inset 0 1.5px 1px -.5px var(--g-rim), inset 0 0 10px -3px var(--g-rim), 0 3px 12px var(--g-shade);
+}
+.is-glass .topbar .search { border-radius: 17px; --ink-3: #56625c; }
+[data-theme="dark"] .is-glass .topbar .search { --ink-3: #a9b4af; }
+.is-glass .topbar .search:focus-within { box-shadow: inset 0 0 0 1.5px var(--teal), 0 3px 12px var(--g-shade); }
+.is-glass .topbar .search kbd { background: none; box-shadow: none; }
+.is-glass .topbar .actions { gap: 0; height: 34px; border-radius: 17px; padding: 0 4px; }
+.is-glass .topbar .actions:empty { display: none; }
+.is-glass .topbar .actions .btn { background: none; box-shadow: none; padding: 5px 12px; border-radius: 14px; }
+.is-glass .topbar .actions .btn:hover { background: var(--g-sel); }
+.is-glass .topbar .icon-btn { width: 34px; height: 34px; border-radius: 50%; padding: 0 2px 5px 0; font-size: 26px; display: grid; place-items: center; color: var(--ink); }
+.is-glass .topbar .icon-btn[hidden] { display: none; }
+.is-glass .agent-pick { border-radius: 15px; padding: 4px 12px; }
+
+/* the message box: clearer glass, and what is typed stays in a solid well */
+.is-glass .micbar { left: calc(var(--menu-w) + (var(--cw) - var(--slab)) / 2); border-radius: 26px; background: color-mix(in srgb, var(--g-page) 100%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.7); backdrop-filter: blur(16px) saturate(1.7); }
+.is-glass .micbar .prompt { border-radius: 20px; --ink-3: #69746f; }
+[data-theme="dark"] .is-glass .micbar .prompt { --ink-3: #98a39e; }
+.is-glass .pop { border-radius: 16px; padding: 6px; top: 100px; right: 360px; background: color-mix(in srgb, var(--well) 62%, transparent); }
+.is-glass .pop button { border-radius: 10px; }
+
+/* Reduce transparency: the same shapes, every fill solid, a plain hairline instead of the lit edge */
+.is-solid .menu { background: var(--side); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--rim-2), 0 0 0 30px var(--bg); }
+.is-solid .menu a.on { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim-2); }
+.is-solid .menu .nbadge { background: var(--well); }
+.is-solid .edge { background: var(--bg) !important; height: 56px !important; border-bottom: 1px solid var(--rim); }
+.is-solid .page.in-session .edge { height: 104px !important; }
+.is-solid .topbar .search, .is-solid .topbar .actions, .is-solid .topbar .icon-btn, .is-solid .agent-pick { background: var(--well); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--rim-2); }
+.is-solid .micbar { background: var(--side); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--rim-2), 0 6px 20px var(--g-shade); }
+.is-solid .pop { background: var(--well); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--rim-2), 0 8px 24px var(--g-shade); }
+@media (prefers-reduced-motion: reduce) { .win * { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="controls" role="toolbar" aria-label="Mock-up controls">
+  <span class="seg" data-key="look" role="group" aria-label="Look"><button data-v="today">Today</button><button data-v="glass">Proposed glass</button></span>
+  <span class="seg" data-key="theme" role="group" aria-label="Appearance"><button data-v="light">Light</button><button data-v="dark">Dark</button></span>
+  <label><input type="checkbox" data-key="marks">Callouts</label>
+  <label title="macOS: System Settings, Accessibility, Display"><input type="checkbox" data-key="reduce">Reduce transparency</label>
+  <span class="seg" data-key="wall" role="group" aria-label="Wallpaper"><button data-v="coast">Coast</button><button data-v="dusk">Dusk</button><button data-v="paper">Paper</button></span>
+</div>
+<div class="scene" id="scene">
+  <svg class="wall" viewBox="0 0 1440 908" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--w0)"/><stop offset=".5" style="stop-color:var(--w1)"/><stop offset="1" style="stop-color:var(--w2)"/></linearGradient>
+      <linearGradient id="hA" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--w2)"/><stop offset="1" style="stop-color:var(--w3)"/></linearGradient>
+      <linearGradient id="hB" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--w3)"/><stop offset="1" style="stop-color:var(--w4)"/></linearGradient>
+      <linearGradient id="hC" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--w5)"/><stop offset="1" style="stop-color:var(--w4)"/></linearGradient>
+    </defs>
+    <rect width="1440" height="908" fill="url(#sky)"/>
+    <circle cx="265" cy="205" r="96" style="fill:var(--w6)"/>
+    <path d="M0 330C130 250 270 360 420 320S760 170 980 250 1300 330 1440 220V908H0Z" fill="url(#hA)"/>
+    <path d="M0 520C120 430 240 440 380 520S760 600 960 470 1320 400 1440 470V908H0Z" fill="url(#hB)"/>
+    <path d="M0 640C90 700 210 600 330 650S620 800 860 700 1240 610 1440 700V908H0Z" fill="url(#hC)"/>
+    <path d="M0 800C140 730 260 800 420 780S820 880 1040 810 1330 770 1440 820V908H0Z" style="fill:var(--w1)" opacity=".85"/>
+  </svg>
+  <div class="stage" id="stage">
+    <div class="frame"></div>
+    <div class="win" id="win">
+      <div class="titlebar">Dispatch</div>
+      <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="page on-mac" id="page">
+        <div class="edge"></div>
+        <header class="topbar">
+          <button id="back" class="icon-btn" aria-label="Back" hidden>&#8249;</button>
+          <h1 id="title"></h1>
+          <div id="actions" class="actions"></div>
+          <form class="search top-search" role="search" onsubmit="return false">
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>
+            <input type="search" placeholder="Search" aria-label="Search notes" autocomplete="off"><kbd>⌘K</kbd>
+          </form>
+        </header>
+        <main id="app" class="app"></main>
+        <div class="micbar"><div class="hud-bar" id="hud-bar"></div>
+          <form class="prompt" onsubmit="return false">
+            <textarea rows="1" placeholder="Type to the agent, then Enter" aria-label="Type to the agent"></textarea>
+            <button class="prompt-send" aria-label="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.58L20 12l-8-8z"/></svg></button>
+          </form>
+        </div>
+        <div class="pop" id="pop" role="menu" aria-label="Which agent" hidden></div>
+        <div class="sidecol"><nav id="menu" class="menu" aria-label="Sections">
+  <p class="brand"><span class="logo"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18 16l.7 1.8 1.8.7-1.8.7L18 21l-.7-1.8-1.8-.7 1.8-.7z"/></svg></span>Dispatch</p>
+  <a href="#/files/" data-tab="files"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span></a>
+  <a href="#/agent" data-tab="agent"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18 16l.7 1.8 1.8.7-1.8.7L18 21l-.7-1.8-1.8-.7 1.8-.7z"/></svg><span>Agent</span><b id="agent-badge" class="nbadge" hidden></b></a>
+  <a href="#/voice" data-tab="voice"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voice</span></a>
+  <a href="#/schedule" data-tab="schedule"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Schedule</span></a>
+  <p class="menu-head mac-only">On this Mac</p>
+  <a href="#/voice-input" data-tab="voice-input" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voice input</span></a>
+  <a href="#/endpoints" data-tab="endpoints" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg><span>Endpoints</span></a>
+  <a href="#/transcripts" data-tab="transcripts" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>Transcripts</span></a>
+  <a href="#/activity" data-tab="activity" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>Activity</span></a>
+  <a href="#/status" data-tab="status" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Status</span></a>
+  <div id="menu-foot" class="menu-foot" aria-live="polite" hidden></div>
+</nav></div>
+      </div>
+    </div>
+    <div class="marks" id="marks" hidden></div>
+  </div>
+</div>
+<section class="under">
+  <div><h2>Glass</h2><ol>
+    <li><b>Left menu.</b> Short labels that are always there, so the desktop can show through. Native glass behind the page.</li>
+    <li><b>Toolbar buttons and search.</b> Small controls floating over the page as it scrolls. The bar itself fades out.</li>
+    <li><b>Message box.</b> It already floats over the conversation. The words you type keep a solid well.</li>
+    <li><b>Pop-up menus.</b> Brief layers over the page, like the agent picker on the Agent page.</li></ol></div>
+  <div><h2>Left solid</h2><ul>
+    <li><b>Notes and the conversation.</b> Long text needs a steady background.</li>
+    <li><b>Folder list and sub-agents.</b> Dense rows with small text and status colours.</li>
+    <li><b>Schedule, cards and wells.</b> They are content, and glass on glass turns muddy.</li></ul></div>
+  <div><h2>Reduce transparency</h2><ul>
+    <li>The layout and shapes stay. Every glass area gets a solid fill and a plain outline.</li>
+    <li>It switches on by itself here if this Mac has the setting on and the browser reports it.</li></ul></div>
+</section>
+<script>
+/* the app's own agent.js, which draws the conversation, its steps and the sub-agent cards */
+/* The Agent view: an agent's conversation, its tool calls as steps with a tile each (a long run folded, a Bash call opens
+ * to its command and output), a worker's report as a card, and the Sub-agents panel's cards (the session's sub-agents
+ * and the dispatch work workers).
+ * One view for the phone and the Mac (app.js draws it, from /api/agent and /api/voice/workers), and the facts the HUD's
+ * cards say (hud.js). Loads in a page (window.agentView) or in node for the tests (module.exports): the facts and the
+ * grouping need no DOM.
+ */
+(function (exports) {
+  'use strict';
+
+  // ---- elements --------------------------------------------------------------------------------------------
+
+  // h('div', {class, onclick, html, any attribute}, ...children): null, false and undefined are left out
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'html') el.innerHTML = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of kids.flat()) {
+      if (c == null || c === false) continue;
+      el.append(typeof c === 'object' ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  // ---- the facts: what a card says ---------------------------------------------------------------------------
+
+  // "~/notes" and "/Users/me/notes" are the same agent
+  const sameDir = (a, b) => {
+    const norm = (d) => String(d || '').replace(/^(~|\/Users\/[^/]+)(?=\/|$)/, '').replace(/\/+$/, '');
+    return a != null && b != null && norm(a) === norm(b);
+  };
+
+  function elapsed(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return `${s}s`;
+    if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+    return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  }
+
+  const clip = (s, n) => {
+    s = String(s || '').replace(/\s+/g, ' ').trim();
+    return s.length > n ? s.slice(0, n - 1) + '…' : s;
+  };
+
+  // What a sub-agent's card says (now: epoch ms; started and ended are ISO times)
+  function subagentFacts(s, now = Date.now()) {
+    const running = s.status === 'running';
+    const start = Date.parse(s.started);
+    const took = isNaN(start) ? '' : elapsed((s.ended ? Date.parse(s.ended) : now) - start);
+    const when = isNaN(start) ? '' : ' · ' + new Date(start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return {
+      kind: 'subagent', running, dot: running ? 'warn' : s.status === 'completed' ? 'ok' : 'bad',
+      title: s.description || '(no description)', tip: s.description || '',
+      meta: `${s.type}${when} · ${running ? 'running ' + took : s.status + ' after ' + took}`,
+      doing: running ? (s.doing || 'starting…') : s.doing || '',
+      dismissable: false, // Claude Code's own: they go when its session moves on
+    };
+  }
+
+  // What a worker's card says: its title (dispatch work --title, or one made from the task), its label, status and age,
+  // and its latest activity; a failed one its error. started and ended (the last turn's end) are epoch seconds.
+  // Statuses: running (in a turn), idle (done, its session up for follow-ups), failed, cancelled, closed (and done, from
+  // before workers had sessions).
+  const WORKER_OK = ['idle', 'closed', 'done'];
+  // a worker that is no longer working can be dismissed (the X on its card on the HUD's page; not from a phone)
+  const WORKER_DISMISSABLE = ['idle', 'done', 'failed', 'cancelled', 'closed'];
+  function workerFacts(w, now = Date.now()) {
+    const running = w.status === 'running';
+    const started = (w.started || 0) * 1000;
+    const took = elapsed((w.ended ? w.ended * 1000 : now) - started);
+    const state = running ? `running ${took}` : w.status === 'idle' ? `idle, done after ${took}` : `${w.status} after ${took}`;
+    const meta = [w.label, state, running ? null : `started ${elapsed(now - started)} ago`,
+      w.tells ? `${w.tells} follow-up${w.tells > 1 ? 's' : ''}` : null].filter(Boolean).join(' · ');
+    const doing = running ? (w.doing || 'starting…')
+      : !WORKER_OK.includes(w.status) && w.error ? clip(w.error, 200)
+        : w.delivered === false ? 'report not delivered' : w.doing || '';
+    return {
+      kind: 'worker', running, dot: running ? 'warn' : WORKER_OK.includes(w.status) ? 'ok' : 'bad',
+      title: w.title || w.label || clip(w.prompt, 60) || w.id, tip: w.prompt || '', meta, doing,
+      dismissable: WORKER_DISMISSABLE.includes(w.status),
+    };
+  }
+
+  // The panel's entries: the sub-agents (in the session's order) then the workers, as {kind, entry}
+  const entries = (runs = [], workers = []) =>
+    [...runs.map((entry) => ({ kind: 'subagent', entry })), ...workers.map((entry) => ({ kind: 'worker', entry }))];
+
+  // How many of them run, for the panel's head
+  const runningCount = (runs = [], workers = []) =>
+    runs.filter((r) => r.status === 'running').length + workers.filter((w) => w.status === 'running').length;
+
+  // A worker's transcript ({role, text, time} and a Bash call's command, output, error) in the order it is drawn: a
+  // tool call in a row with others is one {run: [...]} item, any other message itself
+  function grouped(msgs) {
+    const out = [];
+    for (const m of msgs) {
+      const last = out[out.length - 1];
+      if (m.role === 'tool' && last && last.run) last.run.push(m);
+      else out.push(m.role === 'tool' ? { run: [m] } : m);
+    }
+    return out;
+  }
+
+  // A worker's report as the supervisor pastes it into the agent's session (work.report_text):
+  // [from X] [worker <id> "<title>" done|failed[ (follow-up)]] <result> (Task: … Full result: dispatch work show <id>)
+  // -> {id, title, status, failed, from, result, text}, or null for any other prompt (agent_view.worker_report)
+  const REPORT = /^(?:\[from ([^\]]*)\]\s*)?\[worker (\S+?)(?: "(.*)")? (done|failed)( \(follow-up\))?\]\s*([\s\S]*)$/;
+  function workerReport(text) {
+    const m = REPORT.exec(String(text || ''));
+    if (!m) return null;
+    const [, from, id, title, status, followUp, rest] = m;
+    const tail = rest.lastIndexOf(' (Task: ');
+    return {
+      id, title: title || '', from: from || '', status: status === 'failed' ? 'failed' : followUp ? 'follow-up' : 'done',
+      failed: status === 'failed', result: (tail >= 0 ? rest.slice(0, tail) : rest).trim(), text: String(text),
+    };
+  }
+
+  // ---- drawn -------------------------------------------------------------------------------------------------
+  // opened: the keys of the tool runs and Bash calls that are open, so a redraw (the transcript is polled) keeps them
+
+  // The line icons (24-unit paths, drawn with the stroke): a tool's, a card's, a turn's source
+  const ICONS = {
+    bash: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
+    read: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+    agent: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-11.5 7"/>',
+    web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+    worker: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+    mic: '<path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    tool: '<circle cx="12" cy="12" r="3"/>',
+    check: '<path d="m5 12 5 5 9-10"/>',
+    alert: '<path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17v.5"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+    right: '<path d="m9 6 6 6-6 6"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    note: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
+    code: '<path d="m9 8-4 4 4 4M15 8l4 4-4 4"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/>',
+    file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
+    mac: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+    home: '<path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10"/>',
+    phone: '<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/>',
+    speaker: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
+    stop: '<path d="M9 6v12M15 6v12"/>',
+    restart: '<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v4h4"/>',
+    play: '<path d="M7 5v14l12-7z"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    alarm: '<circle cx="12" cy="13" r="7"/><path d="M12 10v3l2 1M5 4 3 6M19 4l2 2"/>',
+    bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  };
+  const TOOL_ICON = { Bash: 'bash', Read: 'read', Grep: 'search', Glob: 'search', ToolSearch: 'search', Edit: 'edit',
+    Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Agent: 'agent', Task: 'agent', WebFetch: 'web', WebSearch: 'web' };
+  const icon = (name) => h('span', { class: 'ico', 'aria-hidden': 'true',
+    html: `<svg class="i" viewBox="0 0 24 24">${ICONS[name] || ICONS.tool}</svg>` });
+  const tile = (name, busy) => h('span', { class: 'tile' }, busy ? h('span', { class: 'spin' }) : icon(name));
+
+  // "Bash ls -la" -> {tool: "Bash", arg: "ls -la"}
+  const toolParts = (text) => {
+    const m = /^(\S+)\s*([\s\S]*)$/.exec(String(text || ''));
+    return m ? { tool: m[1], arg: m[2] } : { tool: 'tool', arg: '' };
+  };
+  const what = (t) => {
+    const { tool, arg } = toolParts(t.text);
+    return h('span', { class: 'what' }, h('b', null, tool), arg ? h(tool === 'Bash' ? 'code' : 'span', null, arg) : null);
+  };
+
+  function toggles(key, opened) {
+    return (e) => { if (e.target.open) opened.add(key); else opened.delete(key); };
+  }
+
+  // One step of a run: its tile and what it did. A Bash call (it has an output, null until its result is in) opens to
+  // its command and what it printed, and spins while it has no output
+  function toolCall(t, opened) {
+    const name = TOOL_ICON[toolParts(t.text).tool] || 'tool';
+    if (!('output' in t)) return h('div', { class: 'step' }, tile(name), what(t));
+    const key = t.id || `${t.time}|${t.text}`;
+    const busy = t.output == null;
+    return h('details', { class: `step tool-call${busy ? ' on' : ''}`, open: opened.has(key), ontoggle: toggles(key, opened) },
+      h('summary', null, tile(name, busy), what(t)), h('div', { class: 'io' },
+        t.command ? h('pre', { class: 'tool-command' }, `$ ${t.command}`) : null,
+        busy ? h('div', { class: 'tool-pending' }, 'No output yet.')
+          : h('pre', { class: `tool-output${t.error ? ' bad' : ''}` }, t.output || '(no output)')));
+  }
+
+  // Tool calls in a row, as one list of steps: a long run shows its last FOLD_SHOW, the ones before folded into a line
+  // ("3 more steps · Read a, Grep b…") that opens to all of them
+  const FOLD_SHOW = 2;
+  function toolRun(run, opened) {
+    const key = `run|${run[0].time}|${run[0].text}`;
+    const folded = run.length > FOLD_SHOW + 1 && !opened.has(key);
+    const shown = folded ? run.slice(-FOLD_SHOW) : run;
+    const box = h('div', { class: 'steps tool-run' });
+    if (folded) {
+      const hidden = run.slice(0, -FOLD_SHOW);
+      box.append(h('button', {
+        type: 'button', class: 'step fold', 'aria-label': `Show ${hidden.length} earlier steps`,
+        onclick: () => { opened.add(key); box.replaceWith(toolRun(run, opened)); },
+      },
+      h('span', { class: 'tiles' }, hidden.slice(0, 3).map((t) => tile(TOOL_ICON[toolParts(t.text).tool]))),
+      h('span', { class: 'what' }, `${hidden.length} more step${hidden.length === 1 ? '' : 's'}`,
+        h('span', { class: 'clip' }, ` · ${hidden.map((t) => clip(t.text, 40)).join(', ')}`)),
+      icon('down')));
+    }
+    for (const t of shown) box.append(toolCall(t, opened));
+    return box;
+  }
+
+  // The steps of a reply still being written, for the message box's status row: the step it is on, the ones before it
+  // folded into stacked tiles and a count ("4 earlier", on a phone a small "+4"), as the HUD folds a run
+  // (dispatch/static/chat.js hudSteps)
+  function stepLine(calls) {
+    if (!calls || !calls.length) return null;
+    const now = calls[calls.length - 1];
+    const before = calls.slice(0, -1);
+    const busy = 'output' in now && now.output == null;
+    return h('span', { class: 'step-line' },
+      before.length ? h('span', { class: 'fold-mini', title: before.map((t) => clip(t.text, 40)).join('\n') },
+        h('span', { class: 'tiles' }, before.slice(-3).map((t) => tile(TOOL_ICON[toolParts(t.text).tool]))),
+        h('span', { class: 'long' }, `${before.length} earlier`), h('span', { class: 'short' }, `+${before.length}`)) : null,
+      tile(TOOL_ICON[toolParts(now.text).tool] || 'tool', busy), what(now));
+  }
+
+  // A worker's report to the agent: one line until tapped, then all of it; its title opens the worker's transcript
+  // (workerLink(id) gives the link, or nothing where it can't open)
+  function reportNode(t, when, workerLink) {
+    const r = t.report;
+    const name = r.title || r.id;
+    const href = workerLink && workerLink(r.id);
+    const title = href
+      ? h('a', { class: 'name', href, onclick: (e) => e.stopPropagation() }, name)
+      : h('span', { class: 'name' }, name);
+    const failed = r.status === 'failed';
+    return h('div', { class: 'turn report' },
+      h('details', { class: `report-card${failed ? ' failed' : ''}` },
+        h('summary', null,
+          h('span', { class: 'tile wk' }, icon('worker')),
+          h('span', { class: 'rmain' },
+            h('span', { class: 'rtop' }, title, h('span', { class: `pill ${failed ? 'bad' : 'ok'}` }, r.status)),
+            h('span', { class: 'clip' }, r.result)),
+          icon('down')),
+        h('div', { class: 'report-full' }, t.text)),
+      when);
+  }
+
+  // One turn of a conversation: {role, text, time, endpoint?, tools, calls?, report?}. A prompt says where it came from
+  // under it; a reply is its steps, then what it said, then when and how many steps. opts: markdown(text) -> Node,
+  // clock(time) -> its stamp, workerLink(id) -> a worker's transcript, opened
+  function turnNode(t, opts) {
+    const opened = opts.opened || new Set();
+    const clock = t.time ? opts.clock(t.time) : '';
+    if (t.role === 'user' && t.report) return reportNode(t, clock ? h('div', { class: 'stamp' }, clock) : null, opts.workerLink);
+    if (t.role === 'user') {
+      const src = [t.endpoint, clock].filter(Boolean).join(' · ');
+      return h('div', { class: 'turn user' }, h('div', { class: 'bubble' }, t.text),
+        src ? h('div', { class: 'stamp src' }, t.endpoint ? icon('mic') : null, src) : null);
+    }
+    const parts = [];
+    const steps = t.calls && t.calls.length ? t.calls.length : t.tools || 0;
+    if (t.calls && t.calls.length) parts.push(toolRun(t.calls, opened));
+    if (t.text) parts.push(h('div', { class: 'bubble answer' }, opts.markdown(t.text)));
+    const stamp = [clock, steps ? `${steps} step${steps === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ');
+    if (stamp) parts.push(h('div', { class: 'stamp' }, stamp));
+    return h('div', { class: 'turn assistant' }, ...parts);
+  }
+
+  // A worker's transcript: prompts and replies as a conversation's, its tool calls in a row as one list of steps
+  function workerTurns(msgs, opts) {
+    return grouped(msgs).map((m) => m.run ? toolRun(m.run, opts.opened || new Set())
+      : turnNode({ role: m.role, text: m.text, time: m.time, tools: 0 }, { ...opts, workerLink: null }));
+  }
+
+  // A card from its facts: a tile (a sub-agent's or a worker's), its title and kind, a spinner while it runs (a check
+  // when done, a pill when it failed), its meta line and what it is doing. open (optional) makes it a button; extra is
+  // drawn under it (a sub-agent's report)
+  function entryCard(f, open, extra) {
+    const state = f.running ? h('span', { class: 'spin', title: 'running' })
+      : f.dot === 'ok' ? h('span', { class: 'okmark', title: 'done' }, icon('check'))
+        : h('span', { class: 'pill bad' }, 'failed');
+    return h('li', {
+      class: `subagent${f.kind === 'worker' ? ' worker' : ''}${f.running ? ' run' : ' finished'}${open ? ' clickable' : ''}`,
+      title: f.tip || null, role: open ? 'button' : null, tabindex: open ? '0' : null, onclick: open || null,
+      onkeydown: open ? (e) => { if (e.key === 'Enter') open(e); } : null,
+    },
+    h('div', { class: 'top' }, tile(f.kind === 'worker' ? 'worker' : 'agent'),
+      h('span', { class: 'title' }, f.title), state),
+    h('div', { class: 'meta' }, f.meta),
+    f.doing ? h('div', { class: 'doing' }, f.doing) : null,
+    extra || null);
+  }
+
+  Object.assign(exports, {
+    h, sameDir, elapsed, clip, subagentFacts, workerFacts, entries, runningCount, grouped, workerReport,
+    toolCall, toolRun, stepLine, reportNode, turnNode, workerTurns, entryCard, icon, WORKER_OK, WORKER_DISMISSABLE,
+  });
+})(typeof module !== 'undefined' ? module.exports : (window.agentView = {}));
+
+</script>
+<script>
+(function () {
+  'use strict';
+  const AV = window.agentView, h = AV.h, $ = (id) => document.getElementById(id);
+  const ago = (min, s = 0) => new Date(Date.now() - (min * 60 + s) * 1000).toISOString();
+  const html = (s) => h('div', { class: 'md', html: s });
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const opts = { markdown: (t) => html(t), clock, workerLink: () => '#', opened: new Set() };
+
+  // ---- sample content, all made up
+  const calls = [
+    { text: 'Grep raised bed', time: 1 }, { text: 'Read garden/beds.md', time: 2 }, { text: 'Read garden/seed-list.md', time: 3 },
+    { text: 'Bash ls garden/photos', time: 4, output: 'bed-1.jpg\nbed-2.jpg', command: 'ls garden/photos' },
+    { text: 'Edit garden/spring-plan.md', time: 5 }];
+  const turns = [
+    { role: 'user', text: 'What did I decide about the tomatoes last year?', time: ago(26), endpoint: 'Desk' },
+    { role: 'assistant', time: ago(25), calls: calls.slice(0, 2), text: '<p>You moved them to the south bed, because the north one only gets four hours of sun. You also noted that <strong>two plants per metre</strong> was plenty.</p><ul><li>Best variety: the small yellow ones</li><li>Worst: the big striped ones, which split after rain</li><li>Start them indoors in the second week of March</li></ul>' },
+    { role: 'user', text: 'Put that in a spring plan, and have a worker check the frost dates.', time: ago(14), endpoint: 'Kitchen' },
+    { role: 'assistant', time: ago(13), calls, text: '<p>I started <a href="#">spring-plan.md</a> with a bed-by-bed layout, and a worker is checking the frost dates. The plan has a table for sowing weeks, with the tomatoes, beans and squash filled in from your notes.</p>' },
+    { role: 'user', time: ago(6), text: '', report: { id: 'w3', title: 'Check frost dates', status: 'done', result: 'The last frost is usually in the third week of April. Late frosts came in two of the past ten years.' } },
+    { role: 'assistant', time: ago(5), text: '<p>The last frost is usually in the third week of April, so I put planting out in the first week of May. That leaves a two-week margin for a late one.</p><p>The beans can go straight into the ground then. The squash should wait another week, since it needs warmer soil.</p>' },
+    { role: 'user', text: 'Good. Now work out how much compost I need for the three beds.', time: ago(0, 48), endpoint: 'Desk' },
+    { role: 'assistant', time: ago(0, 40), calls: [{ text: 'Read garden/beds.md', time: 8 }, { text: 'Grep compost', time: 9 }, { text: 'Bash python3 volume.py --beds 3 --depth 5cm', time: 10, id: 'x', output: null, command: 'python3 volume.py --beds 3 --depth 5cm' }], text: '' }];
+  const now = Date.now() / 1000;
+  const runs = [{ id: 's1', type: 'Explore', status: 'running', started: ago(0, 30), description: 'Find every note about compost', doing: 'Grep "compost|mulch"' }];
+  const jobs = [
+    { id: 'w1', label: 'seeds', title: 'Compare seed prices', status: 'running', started: now - 260, doing: 'Reading the third catalogue' },
+    { id: 'w2', label: 'photos', title: 'Sort the bed photos by month', status: 'idle', started: now - 1500, ended: now - 1210, doing: '' },
+    { id: 'w3', label: 'frost', title: 'Check frost dates', status: 'idle', started: now - 800, ended: now - 380, doing: '' },
+    { id: 'w4', label: 'print', title: 'Print the bed layout', status: 'failed', started: now - 2400, ended: now - 2380, error: 'The printer did not answer.' }];
+  const files = [['folder', 'photos', 'Folder', 'Yesterday'], ['markdown', 'Spring Plan', 'spring-plan.md · 3.1 KB', '10:42'], ['markdown', 'Raised Beds', 'beds.md · 2.4 KB', 'Mon'],
+    ['markdown', 'Seed List', 'seed-list.md · 1.8 KB', 'Sun'], ['markdown', 'Watering', 'watering.md · 940 B', '12 Dec'], ['image', 'layout.png', 'Image · 212 KB', '9 Dec'],
+    ['pdf', 'soil-test.pdf', 'PDF · 88 KB', '2 Dec'], ['markdown', 'Last Year', 'last-year.md · 5.6 KB', '18 Nov'], ['html', 'Sun Map', 'sun-map.html · 14 KB', '4 Nov']];
+  const ICO = { folder: 'folder', markdown: 'note', image: 'image', pdf: 'file', html: 'code' };
+  const note = `<p>Three beds this year instead of two. The south bed goes to the tomatoes, the north bed to leaves that like shade, and the new one by the fence to beans and squash.</p>
+    <h2>Beds</h2><table><thead><tr><th>Bed</th><th>Sun</th><th>Plants</th></tr></thead><tbody>
+    <tr><td>South</td><td>8 h</td><td>Tomatoes, basil</td></tr><tr><td>North</td><td>4 h</td><td>Lettuce, spinach</td></tr><tr><td>Fence</td><td>6 h</td><td>Beans, squash</td></tr></tbody></table>
+    <h2>Before planting</h2><ul><li><input type="checkbox" checked> Test the soil</li><li><input type="checkbox" checked> Order seeds</li><li><input type="checkbox"> Spread 5 cm of compost on each bed</li><li><input type="checkbox"> Mend the hose by the shed</li></ul>
+    <blockquote><p>Two tomato plants per metre was plenty last year. Three shaded each other out by July.</p></blockquote>
+    <h2>Sowing weeks</h2><p>Tomatoes start indoors in the second week of March and go out in the first week of May. Beans go straight into the ground at the same time. Squash waits one more week.</p>
+    <h3>If a late frost comes</h3><p>Cover the south bed with fleece overnight and take it off by nine. The beans will come back on their own.</p>
+    <h2>Watering</h2><p>Every second evening in May, then daily once it is above 25 degrees. The fence bed dries out first, because the wind comes along it. A layer of straw helped last year.</p>
+    <h2>Afterwards</h2><p>Write down what split, what bolted and what nobody ate. Sow clover in the empty beds by the end of September.</p>`;
+
+  // ---- pages
+  function agentPage() {
+    $('hud-bar').replaceChildren(h('span', { class: 'spin' }), h('b', null, 'notes is working'), h('span', { class: 'muted' }, '48s'), h('span', { class: 'sep' }), AV.stepLine(turns[turns.length - 1].calls));
+    const pick = h('button', { class: 'agent-pick', type: 'button', 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); setPop($('pop').hidden); } }, '~/notes', AV.icon('down'));
+    const ctx = h('div', { class: 'agent-ctx' }, h('b', null, 'notes'), h('span', { class: 'pill agent-pill bad' }, 'working…'), h('span', { class: 'grow' }), h('span', null, 'screen notes'), pick);
+    const chat = h('div', { class: 'chat' }, turns.map((t) => AV.turnNode(t, opts)), h('div', { class: 'working' }, h('span', { class: 'spin' }), 'Working…'));
+    const list = h('ol', { class: 'panel-list' }, runs.map((r) => AV.entryCard(AV.subagentFacts(r), () => {})), jobs.map((w) => {
+      const f = AV.workerFacts(w), c = AV.entryCard(f, () => {});
+      if (f.dismissable) c.querySelector('.top').append(h('button', { class: 'dismiss', type: 'button', 'aria-label': `Dismiss ${f.title}` }, '×'));
+      return c;
+    }));
+    return h('div', { class: 'agent-page' }, h('div', { class: 'agent-log' }, ctx, chat),
+      h('aside', { class: 'agent-panel open' }, h('div', { class: 'panel-head' }, h('span', { class: 'panel-title' }, 'Sub-agents'), h('span', { class: 'pill running' }, '2 running')), list));
+  }
+  function filesPage() {
+    const crumbs = h('nav', { class: 'crumbs' }, h('a', { href: '#' }, 'Notes'), h('span', { class: 'sep' }, AV.icon('right')), h('b', null, 'garden'));
+    const list = h('div', { class: 'list' }, files.map(([k, n, m, w]) => h('a', { class: `row${n === 'Spring Plan' ? ' on' : ''}` },
+      h('span', { class: `ftile ${k}` }, AV.icon(ICO[k])), h('span', { class: 'main' }, h('div', { class: 'name' }, n), h('div', { class: 'meta' }, `${m} · ${w}`)), h('span', { class: 'chev' }, '›'))));
+    const body = html(note);
+    const heads = [...body.querySelectorAll('h2, h3')];
+    const nav = h('nav', null, heads.map((el, i) => h('a', { class: `lv${el.tagName[1]}${i ? '' : ' on'}`, href: '#', onclick: (e) => { e.preventDefault(); const p = el.closest('.preview'); p.scrollTo({ top: p.scrollTop + (el.getBoundingClientRect().top - p.getBoundingClientRect().top) / scale() - 76, behavior: 'smooth' }); } }, el.textContent)));
+    return h('div', { class: 'split' }, h('aside', { class: 'fcol' }, crumbs, list), h('div', { class: 'preview' }, h('div', { class: 'with-outline' },
+      h('div', { class: 'column reader' }, h('div', { class: 'file-path' }, h('span', null, 'garden/spring-plan.md'), h('span', null, 'Edited 10:42 · 3.1 KB')), body),
+      h('aside', { class: 'outline' }, h('p', { class: 'ohead' }, 'On this page'), nav, h('p', { class: 'ohead' }, 'Linked from'),
+        h('a', { class: 'blink' }, h('b', null, 'Raised Beds'), h('span', null, 'The layout is in the spring plan, with the new bed by the fence.'))))));
+  }
+  function schedulePage() {
+    const row = (ico, kind, due, what, facts, left, soon) => h('div', { class: `sitem${soon ? ' soon' : ''}` },
+      h('div', { class: 's-top' }, h('span', { class: 'tile' }, AV.icon(ico)), h('span', { class: 'sk' }, kind), h('span', { class: 's-due' }, due)),
+      h('div', { class: 'stitle' }, what), h('div', { class: 's-foot' }, h('span', { class: 'meta' }, facts), h('button', { class: 'btn danger ghost', type: 'button' }, 'Cancel')),
+      h('div', { class: 'sright' }, h('span', { class: 'sched-left' }, left)));
+    return h('div', { class: 'column schedule-col' }, h('p', { class: 'lede' }, 'Timers, alarms and scheduled requests, set by voice. They ring on the endpoint that set them.'),
+      h('div', { class: 'list' }, row('clock', 'Timer', '10:58', 'Bread', 'Kitchen', '4:12', true), row('alarm', 'Alarm', '16:30', 'Leave for the station', 'Desk', '5h 36m'),
+        row('bolt', 'Request', 'Mon 08:00', 'Read me the watering plan', 'Kitchen · to notes · repeats weekly', '1d 21h')));
+  }
+  const PAGES = { files: ['Spring Plan', filesPage], agent: ['Agent', agentPage], schedule: ['Schedule', schedulePage] };
+
+  // ---- state: the controls, the address
+  const state = { look: 'glass', theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', page: 'agent', marks: false,
+    reduce: matchMedia('(prefers-reduced-transparency: reduce)').matches, wall: 'coast' };
+  const readHash = () => { for (const [k, v] of new URLSearchParams(location.hash.slice(1))) if (k in state) state[k] = typeof state[k] === 'boolean' ? v === '1' : v; };
+  const scale = () => Math.min(1, (document.documentElement.clientWidth - 32) / 1200);
+  let shown = null;
+
+  function setPop(open) { $('pop').hidden = !open; }
+
+  function drawPage() {
+    const [title, make] = PAGES[state.page] || [document.querySelector(`#menu a[data-tab="${state.page}"] span`)?.textContent || 'Agent',
+      () => h('div', { class: 'center' }, h('p', { class: 'muted' }, 'This page is not drawn in the mock-up. It would stay solid, like Schedule.'))];
+    const p = $('page');
+    p.classList.toggle('in-session', state.page === 'agent');
+    p.classList.toggle('can-type', state.page === 'agent');
+    p.classList.toggle('has-back', state.page === 'files');
+    $('back').hidden = state.page !== 'files';
+    $('title').textContent = title;
+    $('actions').replaceChildren(...(state.page === 'files' ? ['Raw', 'Download'].map((t) => h('button', { class: 'btn', type: 'button' }, t)) : []));
+    $('app').replaceChildren(make());
+    for (const a of document.querySelectorAll('#menu a[data-tab]')) {
+      a.classList.toggle('on', a.dataset.tab === state.page);
+      if (a.dataset.tab === state.page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    }
+  }
+
+  function apply() {
+    const glass = state.look === 'glass';
+    document.documentElement.dataset.theme = state.theme;
+    $('scene').dataset.wall = state.wall;
+    $('stage').className = `stage${glass ? ' is-glass' : ''}${glass && state.reduce ? ' is-solid' : ''}`;
+    for (const g of document.querySelectorAll('.seg')) for (const b of g.children) b.setAttribute('aria-pressed', String(state[g.dataset.key] === b.dataset.v));
+    for (const i of document.querySelectorAll('.controls input')) { i.checked = state[i.dataset.key]; i.disabled = !glass; }
+    if (shown !== state.page) { drawPage(); shown = state.page; setPop(false); }
+    $('page').style.setProperty('--dock-h', `${document.querySelector('.micbar').offsetHeight}px`);
+    if (state.page === 'agent') { // near the end, with some of the conversation behind the message box
+      const log = document.querySelector('.agent-log');
+      log.scrollTop = log.scrollHeight - log.clientHeight - 128;
+    } else if (state.page === 'files') document.querySelector('.preview').scrollTop = +(new URLSearchParams(location.hash.slice(1)).get('y') || 0);
+    fit();
+    if (glass && state.marks && state.page === 'agent') setPop(true);
+    marks();
+  }
+
+  // ---- callouts: a ring round each glass area on the page, and a card that says why
+  const MARKS = [
+    { n: 1, el: '.menu', r: 16, at: [10, 486], t: 'Left menu', w: 'Short labels, always there. The desktop shows through.' },
+    { n: 2, el: '.top-search', r: 19, at: [18, 48], t: 'Toolbar', w: 'Small buttons that float while the page scrolls under them.', also: ['.topbar .actions', '#back'] },
+    { n: 3, el: '.micbar', r: 28, at: [14, -84], t: 'Message box', w: 'Floats over the chat. Your words stay in a solid well.' },
+    { n: 4, el: '#pop', r: 18, at: [-228, 40], t: 'Pop-up menus', w: 'Brief layers over the page, gone after a click.' }];
+  function marks() {
+    const on = state.look === 'glass' && state.marks, box = $('marks');
+    box.hidden = !on;
+    box.replaceChildren();
+    if (!on) return;
+    const k = scale(), o = $('stage').getBoundingClientRect();
+    const rect = (sel) => { const e = document.querySelector(sel), r = e && e.getBoundingClientRect(); return r && r.width > 8 ? { x: (r.left - o.left) / k, y: (r.top - o.top) / k, w: r.width / k, h: r.height / k } : null; };
+    for (const m of MARKS) {
+      const r = rect(m.el);
+      if (!r) continue;
+      for (const q of [r, ...(m.also || []).map(rect).filter(Boolean)]) box.append(h('div', { class: 'mk-ring', style: `left:${q.x - 3}px;top:${q.y - 3}px;width:${q.w + 6}px;height:${q.h + 6}px;border-radius:${m.r}px` }));
+      box.append(h('div', { class: 'mk-card', style: `left:${r.x + m.at[0]}px;top:${r.y + m.at[1]}px` }, h('i', null, m.n), h('b', null, m.t), h('span', null, m.w)));
+    }
+  }
+  function fit() { $('scene').style.setProperty('--k', scale()); }
+
+  function set(k, v) {
+    if (k === 'look' || k === 'marks') setPop(false);
+    state[k] = v;
+    history.replaceState(null, '', '#' + Object.entries(state).map(([a, b]) => `${a}=${b === true ? 1 : b === false ? 0 : b}`).join('&'));
+    apply();
+  }
+  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => set(b.parentNode.dataset.key, b.dataset.v)));
+  document.querySelectorAll('.controls input').forEach((i) => i.addEventListener('change', () => set(i.dataset.key, i.checked)));
+  $('win').addEventListener('click', (e) => {
+    const a = e.target.closest('a');
+    if (a) { e.preventDefault(); if (a.dataset.tab) set('page', a.dataset.tab); }
+    if (!e.target.closest('#pop')) { setPop(false); marks(); }
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setPop(false); marks(); } });
+  const choose = (b) => { for (const x of $('pop').children) x.setAttribute('aria-checked', String(x === b)); document.querySelector('.agent-pick').firstChild.textContent = b.textContent; setPop(false); marks(); };
+  $('pop').append(...['~/notes', '~/projects/garden-site', '~/projects/recipe-box'].map((t, i) => h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(!i), onclick: (e) => choose(e.currentTarget) }, AV.icon('check'), t)));
+  const foot = document.getElementById('menu-foot'), badge = document.getElementById('agent-badge');
+  foot.hidden = false; badge.hidden = false; badge.textContent = '2';
+  foot.append(h('a', null, h('span', { class: 'dot ok' }), 'Answering · 3 endpoints'), h('a', null, h('span', { class: 'spin' }), '2 workers running'));
+  for (const a of document.querySelectorAll('#menu a')) { a.tabIndex = 0; if (a.dataset.tab) a.setAttribute('href', '#'); }
+  window.addEventListener('resize', () => { fit(); marks(); });
+  window.addEventListener('hashchange', () => { readHash(); apply(); });
+  readHash();
+  apply();
+})();
+</script>
+</body>
+</html>

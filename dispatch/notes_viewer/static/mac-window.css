@@ -72,12 +72,14 @@ html[data-mac-window] .topbar, html[data-mac-window] .brand, html[data-mac-windo
   html[data-mac-window] .preview .text-view, html[data-mac-window] .preview > .center { padding-top: calc(var(--top) + 14px); }
 
   html[data-mac-window] .topbar .search, html[data-mac-window] .topbar .actions, html[data-mac-window] .topbar .icon-btn,
+  html[data-mac-window] .topbar .speaking:not([aria-pressed="true"]),
   html[data-mac-window] .agent-ctx .agent-pick, html[data-mac-window] .micbar {
     background: var(--g-page); -webkit-backdrop-filter: blur(14px) saturate(1.7); backdrop-filter: blur(14px) saturate(1.7);
     box-shadow: inset 0 0 0 1px var(--g-line), inset 0 1.5px 1px -0.5px var(--g-rim), inset 0 0 10px -3px var(--g-rim), 0 3px 12px var(--g-shade);
   }
   html[data-mac-window] .topbar .search { border-radius: 17px; --ink-3: light-dark(#56625c, #a9b4af); }
   html[data-mac-window] .topbar .search:focus-within { box-shadow: inset 0 0 0 1.5px var(--teal), 0 3px 12px var(--g-shade); }
+  html[data-mac-window] .topbar .speaking { border-radius: 50%; }
   html[data-mac-window] .topbar .search kbd { background: none; box-shadow: none; }
   html[data-mac-window] .topbar .actions { gap: 0; height: 34px; border-radius: 17px; padding: 0 4px; }
   html[data-mac-window] .topbar .actions:empty { display: none; }
@@ -98,6 +100,7 @@ html[data-mac-window] .topbar, html[data-mac-window] .brand, html[data-mac-windo
   html[data-mac-window="solid"] .mac-edge { height: var(--top); background: var(--bg); border-bottom: 1px solid var(--rim); }
   html[data-mac-window="solid"] body.in-session .mac-edge { height: calc(var(--top) + 48px); background: var(--bg); }
   html[data-mac-window="solid"] .topbar .search, html[data-mac-window="solid"] .topbar .actions, html[data-mac-window="solid"] .topbar .icon-btn,
+  html[data-mac-window="solid"] .topbar .speaking:not([aria-pressed="true"]),
   html[data-mac-window="solid"] .agent-ctx .agent-pick, html[data-mac-window="solid"] .micbar {
     background: var(--well); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--rim-2);
   }

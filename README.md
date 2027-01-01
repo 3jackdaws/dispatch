@@ -42,7 +42,7 @@ empty for its default.
 | Home Assistant's address | `http://homeassistant.local:8123` | Settings, Agents and home |
 | Home Assistant's token | the file `~/.config/ha/token.txt` | put a long-lived access token in it |
 | Companion site: the https address for your phone | none: no phone setup until it's set | Settings, Companion and phone |
-| Where a wake phrase's agent works | the notes folder, until you change a wake phrase | Settings, Listening |
+| The [agents](#agents), and where each works | one in the notes folder | Settings, Agents and home |
 | The companion site's token file | `notes-viewer.token` in this folder | `notes.token_file` in the [config](#config) |
 
 The models take about 30 s to load (⏳ in the menu bar). Then say **"Computer"**, your request, and **"submit"**.
@@ -77,13 +77,14 @@ back, check out the older version and run its `make app notes-install watchdog-i
 
 ### Wake phrases
 
-A wake phrase counts at the start of what you say, not in the middle of a sentence. Each one has a target:
+A wake phrase counts at the start of what you say, not in the middle of a sentence. It is plain words, or a
+[pattern](#several-wordings-in-one-wake-phrase) that hears several wordings. Each one has a target:
 
 | Target | What happens |
 | --- | --- |
 | `type` | What you say is typed into the app in front |
-| `claude:<dir>` | A new Claude Code window opens in `<dir>` |
-| `agent:<dir>` | The prompt goes to a Claude Code session running in the background (`screen -r` to watch it). It keeps its context for 30 minutes between wakes |
+| `claude:<dir>` | A new Claude Code window opens in `<dir>` (or `claude:@<agent>`: one like that [agent](#agents)) |
+| `agent:<dir>` | The prompt goes to a Claude Code session running in the background (`screen -r` to watch it). It keeps its context for 30 minutes between wakes (**Keeps context for** in Settings). `agent:@<agent>` names one of your [agents](#agents), `agent:@` the default one |
 | `home` | A Claude agent that can only use Home Assistant handles it, and speaks the reply. Falls back to Home Assistant's Assist if the agent fails |
 | `ask` | A quick question: one sentence, sent as soon as it ends (no submit word; what's said after it is ignored), and answered aloud on the same speaker by Claude Sonnet. See [Quick questions](#quick-questions) |
 
@@ -97,6 +98,57 @@ Typed dictation (`type`) is only the words, and Assist gets the words as they we
 
 Dictation is sent when you say the submit word (`submit`), or by itself after a pause (`auto_submit`: `smart`, a
 number of seconds, or `off`).
+
+#### Several wordings in one wake phrase
+
+| Write | Hears |
+| --- | --- |
+| `(hey\|okay) claude` | "hey claude" or "okay claude": one of the words between the `\|`s. A choice can be a few words: `(hey\|good morning) claude` |
+| `[hey] claude` | "hey claude" or "claude": what's in `[ ]` may be left out. `[hey\|okay] claude` is either word, or neither |
+| `hey * claude` | "hey there claude", "hey big claude": `*` is any one word |
+
+- They combine, as in `(hey|okay) [there] claude`, and work wherever a wake phrase does. Each wording is heard as a plain phrase of
+  the same words is, misheard spellings of "Claude" too. The whole wording is left out of the prompt, with the word a `*` stood for.
+  The Transcripts tab shows the wording that was said.
+- When a pattern and another phrase fit at the same place, the one higher in the list counts. In one pattern, the longest wording does.
+- Settings refuses, and says why: brackets that don't match, a `*` or bracket stuck to a word (`comput*`), other punctuation in a
+  pattern (`?`, `.`), more than 100 wordings, or more than 8 words in one. Also what could match nothing (`[hey]`) or anything
+  (`*`), a `*` at the start (it would be heard in the middle of a sentence), and an optional one at the end (it would take the
+  first word of your request).
+- An endpoint with its own list of phrases knows each by how it is written: after you rewrite one, tick it again there.
+- With wake-word recordings, say each wording in turn while recording: a wake is judged against the closest one.
+
+#### Agents
+
+An agent is a Claude Code session that prompts go to. Settings, **Agents and home**, lists them, with what uses each; there you add,
+edit and remove them. Each one has:
+
+| | |
+| --- | --- |
+| **Name**, **Folder** | What it is called on the pages, and where it works |
+| **Model** | One that Claude Code offers you, or Claude Code's default |
+| **Reasoning effort** | Only the levels the model has (low to max); the page says so when it has none |
+| **Prompt cache** | How long the context stays ready: 5 minutes or 1 hour. An hour costs more to write, but saves re-reading the context after a pause |
+| **Default agent** | One of them: used where no other is chosen, such as a wake phrase that you point at an agent |
+
+"Claude Code's default" passes nothing on: the session starts exactly as `claude` does by itself. For the prompt cache that is an hour on
+a Claude subscription, within its included usage, and 5 minutes with an API key or on usage credits. The setting is for the main
+conversation; sub-agents keep 5 minutes, and so do [workers](#worker-agents-long-tasks-in-the-background), whatever the agent that started them has.
+
+**Which one a prompt goes to**: each wake phrase names an agent (Settings, Listening). An endpoint can pick one (Settings, Endpoints, Edit,
+**Agent**): then the phrases it shares with the other endpoints go to that one there, if they go to an agent at all. A phrase that has a target
+of its own on the endpoint keeps it, and new windows (`claude:`) aren't changed by the endpoint's pick.
+
+- **Folders in wake phrases** (`agent:~/notes`, `claude:~/code`) work as before. A folder that an `agent:` phrase names is in the list as an
+  agent named after it. Editing it there keeps its session, and the wake phrase as it is written.
+- **Agents in the same folder** have a session, a transcript and a queue each. The first is the folder's own: `agent:<dir>`, the companion site
+  on the phone and workers' reports go to it. A worker that another agent starts reports to that one.
+- **A change** of model, effort or cache reaches a running session with "new session", or with the first prompt after its context
+  has run out, unless it is working or has something running in the background. "Switch to Sonnet" changes only the session you say it to.
+- **Removing** one that something still goes to is refused, with the places; so is removing the default while there are others. Its session is
+  closed, unless it is the folder's own or it is working (then the removal is refused).
+- **A phone** can have another agent than the notes folder's, but its page goes on showing the notes agent, so typing there is off.
+- Workers, home control, quick questions and the Haiku check have their own settings, not these.
 
 #### Session commands
 
@@ -125,6 +177,9 @@ working, a command waits for it to finish and says so (10 minutes at most), and 
 context" but not "new session", and the default for other sessions stays as it is.
 
 #### Slash commands
+
+While the Agent page's text box shows what another endpoint (Kitchen, say) is hearing, its round button is a Send: one tap, and that endpoint
+sends what it has heard, without waiting for the pause or the submit word. Something you had typed yourself waits, and is back afterwards.
 
 A `/` at the start of the Agent page's text box opens a menu of commands, on the Mac and on the phone. It filters as you type;
 the arrow keys, Enter or Tab, a click or a tap write the marked one in the box, and Escape closes the menu. Picking never
@@ -168,6 +223,20 @@ The HUD stays away while Dispatch's window is open, also when the window is behi
 display. It shows when the window is minimized, closed or hidden (Cmd-H), in the middle of a prompt too, and goes again
 when the window is back. In the window, what you are saying shows on the Voice page, and on the Agent page when it is said
 to the agent picked there; other pages don't show it.
+
+### Stopping and muting speech
+
+- **The speaker button**, at the right end of the top bar on the Mac, in browsers and on phones, mutes Dispatch's speaking output on
+  every endpoint, phones too. Muted, it is red with a line through it. What is being said stops at once, and what would have been said
+  meanwhile is skipped, not kept for later: agents' replies, `speak`, home and quick answers, workers' reports, "Muted" and
+  "Unmuted". Dispatch goes on listening and working, and replies are there to read. Timers and alarms still ring and chimes still
+  play, without the words. It is one setting for all pages and devices, kept over a restart; an open page follows within 3 seconds.
+  It is not **Mute mic** or an endpoint's mute, which are about listening.
+- **`speak` while muted** succeeds at once and plays nothing, so an agent carries on. The service's answer says that it is muted.
+  (While the service isn't running, `speak` plays by other means, and those don't know about the mute.)
+- **Stop speaking** in Settings, Listening (on at first): when a wake phrase is heard, what Dispatch is saying stops on every speaker,
+  and what was waiting to be said is dropped. The talk buttons, hold to talk and **Listen** do it too. The menu bar item's **Stop speaking**
+  does the same by hand.
 
 ### Hold to talk from the keyboard
 
@@ -227,7 +296,8 @@ The window is glass where that helps: the left menu is macOS's own Liquid Glass,
 toolbar's buttons and the message box float over the page. Notes, the conversation, lists and cards stay solid. The page
 runs up under the title bar: drag the window by the empty part of its top. It is solid with **Reduce transparency** on
 (System Settings, Accessibility, Display), in full screen, and when narrower than 1000 px. Desktop browsers
-look as they did; the phone has [its own glass](#companion-site).
+look as they did; the phone has [its own glass](#companion-site). **View, Reload** (⌘R) loads the page again where it is. A link to another site opens in your browser, and a download asks where to
+save the file.
 
 - **Agent**: the Claude Code session that voice prompts go to (the notes agent, or any agent from the picker), and its
   sub-agents and workers (below). A text box under the conversation types to it as if said on the Mac's first
@@ -246,7 +316,7 @@ look as they did; the phone has [its own glass](#companion-site).
   What Dispatch dropped by itself, a false wake or its own voice, is marked "Dispatch dropped it", with what was
   heard and why, so a real request that was lost can be spotted.
 - **Activity**: recent events, the watchdog (below) and the log, each folding away (remembered in that browser). The
-  schedule is the **Schedule** page.
+  schedule is in the **Artifacts** tab, under **Schedule**.
 - **Status**: what is being heard now, with **Listen**, **Mute mic** and **Stop speaking**; then every part of Dispatch and what it
   depends on (the app and its processes, the watchdog, models, devices, the companion site, Home Assistant), each ok, warn or down,
   with a link to its settings; and the Restart buttons.
@@ -260,7 +330,7 @@ look as they did; the phone has [its own glass](#companion-site).
 | **Endpoints** | each [endpoint](#endpoints)'s microphone, speaker, permissions, wake phrases, mic test and [hold to talk](#hold-to-talk-from-the-keyboard) |
 | **Speech** | the [recognition models](#speech-recognition-models), how long prompt audio is kept, the voice and speed of the replies |
 | **Voices** | the [enrolled voices](#voices-speaker-recognition), recording and trying them, the voice check and its thresholds |
-| **Agents and home** | how long an agent keeps its context, the terminal for new sessions, the HUD, home control and Home Assistant's address |
+| **Agents and home** | the [agents](#agents): name, folder, model, reasoning effort, prompt cache and which is the default; how long an agent keeps its context, the terminal for new sessions, the HUD, home control and Home Assistant's address |
 | **Companion and phone** | the [companion site](#switching-the-companion-site-off) and its address, the notes folder, the phone's setup code |
 
 ## Endpoints
@@ -270,6 +340,7 @@ own speaker.
 
 - **Permissions**: `agent`, `terminal` (`claude:` windows), `type`, `home` and `ask`. A request it isn't allowed is
   refused out loud and runs nothing. Presets: **Private** (all five) and **Public** (`home` and `ask`).
+- **Agent**: which of your [agents](#agents) its wake phrases go to, or as each phrase says.
 - **Wake phrases**: each endpoint picks which phrases it hears and can give a phrase its own target. For example, the
   kitchen sends "Computer" to `home` while the office sends it to `agent:~/notes`.
 - **Devices are chosen by name and never swapped silently.** If one is missing, the menu bar shows ⚠️ and Dispatch
@@ -313,7 +384,7 @@ endpoint's speaker, and a later request runs as if it was said there, with its r
 
 - **Kinds**: a **timer** (`--in 10m`), an **alarm** (`--at 7:30`, the next 7:30; also `tomorrow 7:30`, `fri 18:00`,
   `2027-01-02 07:30`), or an **action**: `--prompt "..."` sent at that time to `--target agent` (the endpoint's agent
-  session, or `agent:<dir>`) or `--target home` (the house agent). Any of them can repeat: `--every "daily 7:30"`,
+  session, or `agent:<dir>` or `agent:@<agent>`) or `--target home` (the house agent). Any of them can repeat: `--every "daily 7:30"`,
   `"weekdays 6:30"`, `"mon,wed,fri 18:00"`, `"every 2h"`. Times are local and recomputed each time, so DST is handled.
 - **Permissions**: an action needs the endpoint's permission both when set and when it runs. A Public endpoint can only
   schedule `home` requests.
@@ -326,7 +397,7 @@ endpoint's speaker, and a later request runs as if it was said there, with its r
   it turns "in half an hour" into `30m`.
 - **API**: `GET /v1/schedule` (entries, done, and the latest `events`), `POST /v1/schedule`
   (`{"in"|"at"|"every", "endpoint", "label", "prompt", "target"}`), `DELETE /v1/schedule/{id|label|all}`. The app's
-  Schedule page lists entries with cancel buttons.
+  Artifacts tab lists entries under Schedule, with cancel buttons.
 - **Cards**: whatever sets or cancels an entry (voice, CLI, house agent, API, phone), the service publishes a
   `schedule` event: `set`, `cancelled`, `rang` (a timer or alarm), `ran` (an action; with the agent's `directory`),
   `refused` or `missed`. The HUD shows each as a card among the messages (icon, kind, label, endpoint, countdown,
@@ -626,12 +697,12 @@ A web app for the phone: browse and read the notes folder (`~/notes`, or [your o
 session and its workers, start or stop the voice service, mute endpoints, see and cancel what is scheduled, and talk or type to
 Dispatch.
 
-- **Menu**: the button left of the title slides a menu over from the left with **Files**, **Agent**, **Voice** and
-  **Schedule**. A tap outside it, a swipe to the left or Escape closes it. The app opens on the section used last
+- **Menu**: the button left of the title slides a menu over from the left with **Artifacts**, **Agent**, **Voice** and
+  **Camera**. A tap outside it, a swipe to the left or Escape closes it. The app opens on the section used last
   (Agent the first time).
 - **Layout**: on a touch screen under 1000 px wide (phones, folding phones, small tablets) the message box and the tabs are
   frosted glass that floats over the page; notes and the conversation stay on solid or nearly solid ground. From 640 px
-  there are two columns: the folder beside the note (about a third for the folder, the rest for the note), and the sub-agents
+  there are two columns: the list of files beside their previews or the open file (about a third for the list), and the sub-agents
   beside the conversation, meeting in the middle, where a folding phone has its crease. With little height (a closed folding phone) the tabs fold into one button beside the
   message box while you read. Opening, closing or turning the phone keeps the page, the place in it and a half-typed
   message. **Voice** has a **Look on this device** card: the colour behind the page (on unless switched off; the default is
@@ -643,7 +714,7 @@ Dispatch.
   conversation, and again when the app is come back to; images, PDFs, HTML notes and larger files load when opened. Back
   (the browser's or the app's), the folder trail and the tabs return to where you were on the page. When the network fails
   a saved copy stays on screen; a deleted file or a refused device is said.
-- **Animations**: another section fades in (120 ms); a folder or a note slides in from the right and back out again
+- **Animations**: another section fades in (120 ms); a folder in a folder or a note slides in from the right and back out again
   (250 ms), and where the note is beside its list only the note fades. The title, the tabs, the sidebar and the message box
   stay still. Only opening a page moves, never an update of it. None with Reduce motion, while a phone is opened, closed or
   turned, after iOS's own swipe back, or in a browser without View Transitions; a tap ends one. The durations are at the top
@@ -653,17 +724,33 @@ Dispatch.
   dark ground, Escape or Back, and the note is where it was. On the Mac the wheel, a trackpad's pinch and `+` `-` `0` zoom, and
   the arrow keys go from one to the next. A picture that is a link stays a link. Pictures leave their room in the note
   before they have loaded (PNG, JPEG, GIF, WebP), and one that fails to load is asked for again twice.
-- **Files**: the notes folder, newest first. A markdown note is listed by its title (its front matter's `title:`, else
+- **3D models**: an `.stl` file (binary or text) opens in a viewer, in the notes folder and in "From agents": drag to turn it, two fingers or the
+  right button to move it, pinch or the wheel to zoom, a double tap or **Reset view** to start over (keys: arrows, `+`, `-`, `0`). Its size is under it,
+  width × depth × height; an STL has no unit, so it is taken as millimetres. A device other than the Mac asks before it loads one over 40 MB,
+  and one over 400 MB (150 MB on a touch screen) can only be downloaded.
+- **Artifacts**: what you and your agents have made, and what is scheduled, in one tab. The switch at its top has two sides, **Files** and
+  **Schedule**, and the next timer, alarm or request within a day counts down in it. The tab opens on the side used last.
+- **Artifacts, Files**: everything in the notes folder and what your agents made for you to look at outside it, newest first, in Today, Yesterday and
+  Earlier. With room for two columns the list is on the left and a wall of previews on the right; a file you choose opens there
+  in place of the wall, and **All previews** brings the wall back where it was. A web page or a PDF has a button for the whole width.
+  On a phone today's files are previews and the older ones rows. The row over the list filters by folder (a folder's own folders are over
+  its files) and **From agents**. The magnifier (⌘K on the Mac) searches. A preview is the start of a note, text or code, a small
+  picture, a PDF's first page, or a web page's top with no script running; 3D models, audio and anything else have an icon. Each loads as it comes near the screen.
+  A markdown note is listed by its title (its front matter's `title:`, else
   its first `#` heading) with its file name under it, and its page has the title in the top bar and the file's path
   above the note; a note without a title shows its file name.
-- **From agents**, over the notes: the files your agents and their workers made, changed or named in a reply in the last 30 days, outside
-  the notes folder too, newest first, with the folder and who it was. You can only look: text and code (coloured), Markdown, HTML,
-  PDFs, pictures and audio. A file made by a shell command is there once a reply names it. Hidden files, secrets, `~/Library`, private folders,
+- **From agents**, in that row: what your agents and their workers made for you to look at in the last 30 days, and the notes they worked on,
+  newest first, with the folder and who it was. From outside the notes folder a file is shown when an agent made it (not only changed it),
+  pointed to it in a reply, and it is something to look at: a web page, PDF, picture, 3D model, audio, document or table. Code,
+  settings, patches, a project's own docs and pages, tests and screenshots aren't. A set is one entry: the index page for the pages in its folder, a report
+  for its pictures and sounds. The rules are in `dispatch/notes_viewer/for_viewing.py`. A path in a conversation opens as ever, shown here or not. You can only look: text and code (coloured), Markdown, HTML,
+  PDFs, pictures, 3D models and audio. Hidden files, secrets, `~/Library`, private folders,
   dependencies and temporary files never are; see [the rules](docs/notes-viewer-security.md). To keep files from outside the notes folder on
   this Mac, switch off **Files from agents on other devices** in Settings, Companion and phone.
 - **Files in a reply**, in the conversation and in a worker's transcript: a path (`~/site/app.py:12`, `docs/plan.md`, a link)
   opens that file, at its line, and Back returns to where you were reading. Pictures show as small previews that open full screen, and audio
-  as a player: nothing plays by itself, and only one at a time. A path that can't be opened stays plain text.
+  as a player: nothing plays by itself, and only one at a time. A path that can't be opened stays plain text. A link to the companion site
+  by its https address (such as `https://notes.example.com/#/view/...`) opens in the app, on the phone and on the Mac; other links open in the browser.
 - **Web pages in a reply**: an HTML file whose link (or path) stands alone, on a line of its own or in a list of nothing but links, shows as a
   small card: a zoomed-out thumbnail of the top of the page (1200 x 900), its title and its folder. A tap opens it. One named in a sentence, in a list with
   other words, or a second time in the same reply stays a link. The thumbnail runs no scripts and loads nothing from other sites, so a page
@@ -684,12 +771,16 @@ Dispatch.
   on the phone as for a voice prompt. It goes to the phone's hold-to-talk agent only, which must be the notes folder's
   agent. At most 2000 characters. While a worker's transcript is open the box is labelled "To the worker:" and sends a
   follow-up to it instead (no mic there); a worker whose session has ended (closed, failed) takes none.
-- **Schedule**: the timers, alarms and scheduled requests, counting down, each with a cancel button (asks first).
+- **Artifacts, Schedule**: the timers, alarms and scheduled requests by day, counting down, each with a cancel button (asks first). A long
+  request opens with **Full request**.
+- **Speaker button**, at the right end of the top bar on every page: [mutes what Dispatch says](#stopping-and-muting-speech), or plays it again.
 - **Voice**: the service (start, stop, restart) and each endpoint's mute and devices. Where there is room for two columns (an
   open phone), a short status stands on the left: what is wrong first, with its reason, then the service, the watchdog, the
   companion site, Home Assistant and the speech models, and the service's memory (a warning over 20 GB) and CPU (as in Activity
   Monitor: 100% is one core) and how busy the Mac's GPU is. It is read every 5 s, only while it is on screen; the checks
   every 30 s.
+- **Camera** (`/ar`): the phone's camera with a live panel on each of our QR codes it sees (lights, vacuum, 3D printer, server, a note), buttons and all. See
+  [below](#camera-page).
 - **Notifications**: see [below](#notifications-on-the-phone).
 - The **microphone button** says what it needs: a tap to allow the microphone, how to allow it when it is blocked, or that the
   speech models are still loading (only when the service says so).
@@ -710,6 +801,64 @@ Open the URL once on the phone; a cookie keeps you signed in. To add it to the h
 `launchd/local.dispatch-ui.plist`, then `make app`, or put it behind a proxy).
 
 Also: `make notes-status`, `notes-restart`, `notes-logs`, and `notes-stop` and `notes-start` (stopped, Dispatch's window is empty too).
+
+<a id="camera-page"></a>
+### Camera page and guest site
+
+Each printed code holds `https://<guest host>[:port]/t/<random id>` and nothing else. `/ar` on the companion site (the Camera tab) is the **owner's** page; the same page
+is on the **guest site**, a listener of its own (`notes_viewer/ar/guest.py`) for phones on the home Wi-Fi without a sign-in, where the phone's own camera app
+lands. The server decides what each sees and may do.
+
+- A panel follows its code, beside it and off the other codes. Where there isn't room for all of them, those furthest from the middle become chips with a name and one
+  line; a tap opens one. A tap on a panel, or the pin, holds it still at the bottom. A scanned code's panel shows at once, also when the camera is refused.
+- **Set up**: panels and their codes, what guests may do (hidden, view, control, and which controls), a code's switch, a new id in place of an old one, and the
+  guest site's switch. A new code: point at it and tap **Set it up**. New panels are hidden from guests. Guests never see notes or locks, and never control
+  heating, appliances, garage, cameras, network gear or a switch that isn't plainly a light or a fan (`store.risky`).
+- **The camera's picture never leaves the phone**: the codes are found on the phone itself, and only their ids are sent.
+- **Which way up**: Safari on an opened folding iPhone can give the picture turned ([webkit.org/b/329983](https://bugs.webkit.org/show_bug.cgi?id=329983)). Codes are stuck on
+  upright, so there the first one that is read for half a second decides the turn, once for each screen. **The round arrow** turns it a quarter counter-clockwise, and wins over
+  that. On other phones a turn is only offered. **Set up**, Camera details, has **Automatic**, which forgets every choice, and what the phone says; the log has it as `camera:`.
+  The page draws the picture itself and reads the codes from that same drawing, so outlines, panels and picture can't disagree.
+- **Camera and zoom**: at the bottom, for guests too. The camera button lists the phone's cameras; the choice stays on that phone, and the rear one is used when it is missing.
+  The steps or a pinch zoom, with the camera's own zoom where it has one, else by cropping picture and code reading alike; the zoom lasts until the page closes. Each camera
+  has its own turn. The front camera is shown mirrored.
+- **Panels as tiles** (on trial since 2026-12-31): a light is a tile beside its code, filled as far as it is bright. A tap turns it on or off, a drag along it sets the brightness, and
+  the round button opens its color at the bottom. Other panels are a tile too, and a tap opens all of it at the bottom. The cards from before: the owner's **Set up**, for one phone,
+  or `data-popups="cards"` in `ar.html` for everyone.
+- **Seen before**: on the guest site, the round clock button lists the codes that phone has seen, the last 30, newest first. A tap opens the panel with its live state, without the
+  code in view; an entry, or all of them, can be taken off. Only a code's id, the panel's title and when it was seen are kept, in that browser's storage. The server still decides:
+  a panel that is hidden, or a code that is off, replaced or deleted, isn't shown, and drops off the list when it is opened.
+- **Steady panels**: a panel stays put while its code moves less than about 7 pixels on the screen, which a hand always does, and follows closely once the phone really moves.
+- **Lights**: a light that can has a round button in its color, which opens its white tone (within its own kelvin range), a few colors, and a hue and saturation slider. They are
+  controls of their own ("tone" and "color") in what each role may do.
+- **TVs and speakers**: the tile says what it is doing and what is on, and is filled as far as the volume. A drag along it sets the volume, a third as fast as a light's brightness, so that
+  a slip isn't loud; the round button plays and pauses; a tap opens the rest, with **Turn off**. "Play and pause", "volume" and "on and off" are controls of their own in what each
+  role may do. There is no choosing of a source or of what plays. Many a TV can't be turned on through Home Assistant (the LG TV here can't: an LG needs an automation there that
+  wakes it, for its "turn on" trigger); then the page offers no button for it, and says that its own remote does it.
+- **Locks**: a lock shows its state, to the owner only. The owner can lock and unlock it too when its panel in `panels.json` names it: `"unlock": ["lock.front_door"]`, which is added by
+  hand, as the Set up page can't. Tap the tile, then **Lock**, or **Unlock** and within 8 seconds **Yes, unlock**: the server asks for that second step as well, with a word that is good
+  for one unlock. What the panel says is the lock's own state from Home Assistant. Nothing is tried twice, and a door can't be opened (unlatched) from here. Each request is in
+  `~/Library/Logs/dispatch-notes.log`. Guests never see a lock, whatever the settings say, and the guest site refuses these actions. Whoever has the companion site's token can unlock.
+- **How far it reads**: a code needs about 36 pixels of the camera's frame in the middle of the picture, about 46 elsewhere, 60 to 80 when seen at 45 to 60 degrees, and 70 or
+  more when out of focus (measured with rendered codes, `tests/ar_browser_check.py`). With a 5 cm code and a phone's main camera that should be roughly 1.5 to 2 m, or 1 m at an angle (worked out, not measured).
+  A code that moves a lot in one frame isn't read; its panel stays for 1.2 s.
+- **Print the codes** (`/ar/tags`): 5 cm each, at 100%.
+
+Settings: `~/.config/dispatch/ar/panels.json` (`notes_viewer/ar/store.py` describes it), or from a terminal:
+
+```sh
+.venv/bin/python -m dispatch.notes_viewer.ar status
+.venv/bin/python -m dispatch.notes_viewer.ar guest on      # or off
+.venv/bin/python -m dispatch.notes_viewer.ar address ar.example.com 8443
+```
+
+The address is `host` and `port`. When it changes, codes already printed hold the old one: the camera page still knows them (`old_hosts`), but a phone's own camera
+app opens the old address, which works only while that name still leads here with a certificate for it. So use a name of your own: when the Mac's LAN address changes,
+only the name's DNS record and `bind` do, and the codes stay good. The port is 8443 because macOS keeps 443 on a single address for root.
+The certificate is read again when its files change, and `renew` (a command) runs once a day, also while the guest site is off; the camera page warns the owner when that
+fails or under 14 days are left. Guests' actions are logged in `~/Library/Logs/dispatch-guest.log`.
+
+`tests/ar_browser_check.py` tries it in headless browsers with a stand-in camera (needs Playwright).
 
 <a id="switching-the-notes-site-off"></a>
 
@@ -769,7 +918,7 @@ phone is "open" or "closed" is guessed from the size; the numbers beside it are 
 
 **Security in short**: the token grants read access to the whole notes folder. Nothing can be changed except the voice
 controls (including cancelling a scheduled entry; nothing can be scheduled from the phone) and the text box, which
-reaches only the phone endpoint's notes agent, under the endpoint's permissions. HTML notes run in a sandbox and can't
+reaches only the phone endpoint's notes agent, under the endpoint's permissions, or sends what another endpoint is hearing for that agent. HTML notes run in a sandbox and can't
 reach other notes or the controls. Don't forward port 8890 on the router. Details: [docs/notes-viewer-security.md](docs/notes-viewer-security.md).
 
 ## Watchdog
@@ -818,14 +967,17 @@ only while the service is stopped.
      "wake_phrases": [{"phrase": "Computer", "action": "home"}, "Quick question"]}
   ],
   "tts": {"voice": "bm_george", "speed": 1.1},
+  "speaking_muted": false,
   "voice": {"enabled": true, "wake": true,
             "wake_phrases": [{"phrase": "Input", "action": "type"},
                              {"phrase": "Computer", "action": "agent:~/notes"},
                              {"phrase": "Quick question", "action": "ask"}],
             "submit_word": "submit", "auto_submit": "smart", "home_mode": "agent",
-            "on_wake": "speak --stop", "terminal": null,
+            "stop_on_wake": true, "terminal": null,
             "speaker_check": true, "speaker_threshold": 0.30, "speaker_wake": false,
             "speaker_wake_threshold": 0.60, "false_wake_rules": true, "haiku_check": "log"},
+  "agents": {"list": [{"id": "deep", "name": "Deep", "folder": "~/notes", "model": "opus", "effort": "high", "cache": "1h", "main": false}],
+             "default": "agent:~/notes"},
   "speech": {"main": "canary", "backup": "parakeet", "keep_minutes": 15},
   "hud": {"enabled": true, "height": 50},
   "notes": {"folder": "~/notes", "site": "https://notes.example.com", "site_on": true, "agent_files_everywhere": true, "token_file": ""},
@@ -833,8 +985,13 @@ only while the service is stopped.
 }
 ```
 
+- A `phrase` is plain words or a [pattern](#several-wordings-in-one-wake-phrase), such as `"(hey|okay) claude"`. One that can't be
+  read, written here by hand, is heard as its words in a row, with a warning in the log.
 - An endpoint's `wake_phrases`: `null` hears all of them. An entry is a phrase (uses its global target) or
   `{"phrase", "action"}` (its own target).
+- `agents`: the [agents](#agents) defined in Settings. `model`, `effort` (`low`, `medium`, `high`, `xhigh`, `max`) and `cache` (`5m`, `1h`)
+  may be empty: Claude Code's default. `main`: it has the folder's own session. `default` is an action. An endpoint's `agent` is an action
+  too (`agent:@deep`), or empty.
 - `home_mode`: `agent` (the house agent) or `assist` (Home Assistant's Assist).
 - `terminal`: `com.apple.Terminal`, `com.googlecode.iterm2`, or null for the default.
 - An endpoint's `hold_key`: [hold to talk](#hold-to-talk-from-the-keyboard), `{"enabled": false, "keys": ["AltRight"], "action": ""}`.
@@ -842,7 +999,9 @@ only while the service is stopped.
   phrase's action, or empty for the endpoint's first agent wake phrase's. A `hold_key` outside the endpoints, from when there was
   one for the whole Mac, goes to the endpoint it names (none: the first room).
 - An endpoint's `echo_cancel`: `true` turns on [echo cancellation](#endpoints). Missing means `false`, and it is always `false` on a phone.
-- `on_wake`: a command run on each wake phrase. The default is `~/.local/bin/speak --stop`, which stops speech, or nothing when `speak` isn't installed.
+- `stop_on_wake`: [speech stops](#stopping-and-muting-speech) when listening starts. The command that was run then before (`on_wake`) is
+  gone; one left in the file is ignored.
+- `speaking_muted`: [speaking output is muted](#stopping-and-muting-speech), on every endpoint.
 - `home`: `url` is Home Assistant's address, only the address, with nothing after it. Its token is in
   `~/.config/ha/token.txt`. Once set, it also takes the place of the address in the `home-assistant` MCP server of
   `~/.claude.json` when the house agent uses it, if that is Home Assistant's own (`/api/mcp`). The environment variable
@@ -914,9 +1073,9 @@ On the Mac (Dispatch.app's window):
 
 On a phone (the companion site):
 
-| Files | Note | Voice |
+| Artifacts | Note | Voice |
 | --- | --- | --- |
-| <img src="docs/screenshots/phone-files.png" width="260" alt="Files"> | <img src="docs/screenshots/phone-note.png" width="260" alt="A markdown note"> | <img src="docs/screenshots/phone-voice.png" width="260" alt="Voice controls"> |
+| <img src="docs/screenshots/phone-files.png" width="260" alt="Artifacts"> | <img src="docs/screenshots/phone-note.png" width="260" alt="A markdown note"> | <img src="docs/screenshots/phone-voice.png" width="260" alt="Voice controls"> |
 
 | Agent | Agent (dark) | Slash commands |
 | --- | --- | --- |

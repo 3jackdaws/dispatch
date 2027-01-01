@@ -1,5 +1,5 @@
-"""HTTP server for the companion site. Read-only, except the voice controls: GET and HEAD everywhere, POST on
-/api/voice/... and /api/desk/..., and DELETE on /api/desk/... only. Every route is behind the shared-secret token, except /n/, which a pass in the path opens.
+"""HTTP server for the companion site. Read-only, except the voice controls and the camera page: GET and HEAD everywhere, POST on
+/api/voice/..., /api/ar/... and /api/desk/..., and DELETE on /api/desk/... only. Every route is behind the shared-secret token, except /n/, which a pass in the path opens.
 
 Routes:
   /                      app shell (index.html)
@@ -10,6 +10,9 @@ Routes:
   /api/tree              every folder's listing and the text of the markdown and text notes in them (within files.py's
                          TREE_ limits), for the page to keep in memory (ETag: a 304 while nothing in the folder changed)
   /api/raw?path=         one file, as stored (add &download=1 to force a download)
+                         (&texts=0: the listings only)
+  /api/preview?path=     what a file's card on the Artifacts tab shows of it (previews.py): a small JPEG of a picture or a PDF,
+                         {text} (its start) of a text, {title, thumb} of a web page
   /api/search?q=         files whose name, title or (a note's) content has every word, with the line found on
   /api/backlinks?path=   the markdown notes that link to that file, each with the line its link is on
   /api/pass?path=        an HTML note's URL under /n/ and when its pass expires (passes.py)
@@ -22,6 +25,7 @@ Routes:
   /api/agent-files/raw?path=    its bytes, looked at again each time (&download=1 to force a download)
   /api/agent-files/thumb?path=  an HTML one's for its thumbnail in a reply: no script, nothing from another site (thumbs.py).
                          ?note=  an HTML note's: goes on to its /n/ address, with ?thumb=1
+  /api/agent-files/preview?path=   as /api/preview, with the checks for opening the file
   /api/agents            the agents the Agent page can show, and whether the request is from the Mac itself (local):
                          only the notes agent, except from the Mac (_local), where every agent Dispatch knows
   /api/agent[?dir=]      an agent's current session only (the one Dispatch has it in): its prompts, replies and
@@ -33,12 +37,15 @@ Routes:
   /api/voice/events      server-sent events: only Dispatch's transcription (what is being dictated), read-only
   POST /api/voice/service/<start|stop|restart>   the voice service, by the app (supervisor.py)
   POST /api/voice/site                           {"on": false}: switch the companion site off (places.site_on)
+  /api/voice/speaking    whether speaking output is muted (the top bar's button, static/speaking.js); POST {"muted": bool} sets it
   POST /api/voice/endpoints/<id>                 an endpoint's enabled (the mute), input and output, and nothing else
   /api/voice/schedule    Dispatch's active timers, alarms and scheduled requests (voice_control.py)
   POST /api/voice/schedule/cancel                {id}: cancel that one entry (no adding from here)
   /api/voice/prompt      whether the Agent tab's text box can send, and the notes agent's session it goes to
   /api/voice/slash       the slash commands the text box offers (?dir= for another agent's, from the Mac itself only)
   POST /api/voice/prompt                         {text}: typed to the notes agent as if said on the phone endpoint
+  POST /api/voice/send-heard                     {endpoint, listen}: that endpoint sends what it is hearing now, as its own prompt
+                         (the text box's Send while it shows it); ?dir= for another agent's, from the Mac itself only
   POST /api/voice/asks/<id>                      {allow} or {answers}: the user's answer to a question of the notes agent or a worker
                          of its (dispatch/asks.py; /api/agent and /api/voice/workers/<id> have the open ones as asks); ?dir= for
                          another agent's, from the Mac itself only; from a phone, only while it may type to the notes agent
@@ -64,6 +71,9 @@ Routes:
   POST /api/voice/push/<on|state|events|off|test>   the asking device's own, named by its push address: turned on, read, its
                          switches, turned off, and a test sent to it
   POST /api/voice/push/send  {text, title?, open?}: a message to every device (dispatch notify); from the Mac itself only
+  /ar, /ar/t/<id>, /ar/tags   the camera page: live panels on the QR codes it sees, and the codes to print (ar/, which has a guest site too,
+                         on a port of its own: nothing of it is served here without the token)
+  /api/ar/<path>         the camera page's own GETs and POSTs (ar/routes.py)
   /download/dispatch-assistant.apk   the Android assistant app (android/), built by `make android`, to sideload
   /download/dispatch.shortcut        the iPhone Shortcut (iphone/), built by `make shortcut`; it holds the token
   /healthz               liveness, no content
@@ -98,9 +108,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from .. import places
+from .. import claude_options, places
 from ..voice import claude_info
-from . import agent_files, agent_view, auth, desk, files, passes, push, screen_log, shortcut, summary, thumbs, voice_control
+from . import agent_files, agent_view, auth, desk, files, passes, previews, push, screen_log, shortcut, summary, thumbs, voice_control
+from .ar import page as ar_page, routes as ar_routes, store as ar_store
 
 STATIC = Path(__file__).resolve().parent / "static"
 SHARED = {n: STATIC.parents[1] / "static" / n for n in ("asks.js", "asks.css")}  # the HUD's too, so they are kept with it
@@ -194,6 +205,8 @@ def make_handler(token: str):
             line = redact(fmt % args)
             if "/api/voice/web/" in line and "/audio" in line:  # a phone's audio: several a second, so not logged
                 return
+            if ('"GET /api/voice/speaking ' in line or '"GET /api/ar/state ' in line) and '" 200 ' in line:  # every open page asks every few seconds
+                return
             access.info("%s %s", self.client_address[0], line)
 
         def parse_request(self):
@@ -254,7 +267,7 @@ def make_handler(token: str):
             """The ?dir= a request names (an agent other than the notes agent), or None for the notes agent. Raises
             PermissionError for one from anywhere but the Mac itself."""
             d = query.get("dir", [""])[0]
-            if not d or os.path.realpath(os.path.expanduser(d)) == str(files.NOTES_ROOT):
+            if not d or claude_options.real(d) == str(files.NOTES_ROOT):
                 return None
             if not self._local():
                 raise PermissionError(LOCAL_ONLY)
@@ -302,6 +315,11 @@ def make_handler(token: str):
                     return self._manifest(head, extra)
                 if path == "/sw.js":
                     return self._static("sw.js", head, extra, no_cache=True)
+                if path in ("/ar", "/ar/tags") or path.startswith("/ar/t/"):
+                    return self._ar_page(path, head, extra)
+                if path.startswith("/api/ar/"):
+                    status, result = ar_routes.shared.get(path[len("/api/ar"):], query)
+                    return self._json(status, result, head, {**extra, "Cache-Control": "no-store"})
                 if path == APK_ROUTE:
                     return self._apk(head, extra)
                 if path == SHORTCUT_DOWNLOAD:
@@ -312,7 +330,7 @@ def make_handler(token: str):
                     body = files.list_dir(query.get("path", [""])[0])
                     return self._json(200, body, head, extra)
                 if path == "/api/tree":
-                    return self._tree(head, extra)
+                    return self._tree(head, extra, query.get("texts", [""])[0] != "0")
                 if path == "/api/search":
                     return self._json(200, files.search(query.get("q", [""])[0]), head, extra)
                 if path == "/api/backlinks":
@@ -320,6 +338,14 @@ def make_handler(token: str):
                 if path == "/api/raw":
                     return self._raw(query.get("path", [""])[0], query.get("download", [""])[0] == "1",
                                      head, extra)
+                if path == "/api/preview":
+                    target = files.resolve(query.get("path", [""])[0])
+                    if not target.is_file():
+                        raise files.NotFound("not found")
+                    with open(target, "rb") as f:
+                        st, kind = os.fstat(f.fileno()), files.kind_of(target)
+                        data = None if kind in files.MEDIA else f.read(previews.TEXT_MAX + 1)
+                        return self._preview(target, f, st, kind, data, head, extra)
                 if path == "/api/pass":
                     return self._pass_url(query.get("path", [""])[0], head, extra)
                 if path.startswith("/api/agent-files"):
@@ -336,6 +362,8 @@ def make_handler(token: str):
                     return self._json(200, voice_control.status(), head, extra)
                 if path == "/api/voice/summary":
                     return self._json(200, summary.reader.get(), head, {**extra, "Cache-Control": "no-store"})
+                if path == "/api/voice/speaking":
+                    return self._json(200, voice_control.speaking(), head, extra)
                 if path == "/api/voice/levels":
                     status, result = voice_control.levels()
                     return self._json(status, result, head, {**extra, "Cache-Control": "no-cache"})
@@ -381,13 +409,19 @@ def make_handler(token: str):
             headers = dict(extra)
             # private: a proxy in front (Cloudflare, say) must not keep a copy, or a change to the app takes hours to show
             headers["Cache-Control"] = "private, no-cache" if no_cache else "private, max-age=3600"
+            if rel.startswith("ar/"):
+                headers["Content-Security-Policy"] = ar_page.CSP  # a worker has the one its script came with
             if rel == "sw.js":
                 headers["Service-Worker-Allowed"] = "/"
             body = target.read_bytes()
             if rel == "index.html":
                 body = _versioned(body)
+            if rel == "index.html":
+                site = _site()
+                if site:  # so a link to the site by its address stays in the app, also on the Mac (agent-files.js, ownLink)
+                    body = body.replace(b"<body", f'<body data-site="{site}"'.encode(), 1)
                 if self._local():  # the app on the Mac itself: the picker of agents, no phone microphone (app.js)
-                    body = body.replace(b"<body>", b'<body class="on-mac">', 1)
+                    body = body.replace(b"<body", b'<body class="on-mac"', 1)
             return self._send(200, body, ctype, headers, head)
 
         def _manifest(self, head, extra):
@@ -433,21 +467,42 @@ def make_handler(token: str):
             given = (self.headers.get("If-None-Match") or "").split(",")
             return etag in [g.strip().removeprefix("W/") for g in given]
 
-        def _tree(self, head, extra):
+        def _tree(self, head, extra, texts=True):
             """The whole folder for the page to keep. The listings have each file's time and size, so the ETag is theirs
             and the notes are read only when something changed."""
             found = files.tree()
-            etag = '"' + hashlib.sha1(json.dumps(found, sort_keys=True).encode()).hexdigest()[:20] + '"'
+            etag = '"' + hashlib.sha1(json.dumps(found, sort_keys=True).encode()).hexdigest()[:20] + ('"' if texts else '-l"')
             headers = {**extra, "ETag": etag, "Cache-Control": "private, no-cache"}
             if self._unchanged(etag):
                 return self._send(304, b"", headers=headers, head=head)
-            return self._json(200, {**found, "texts": files.tree_texts(found["folders"])}, head, headers)
+            return self._json(200, {**found, "texts": files.tree_texts(found["folders"]) if texts else {}}, head, headers)
 
         def _raw(self, rel, download, head, extra):
             target = files.resolve(rel)
             if not target.is_file():
                 return self._json(404, {"error": "not found"}, head=head)
             return self._file(target, head, extra, download)
+
+        def _preview(self, path, f, st, kind, data, head, extra):
+            """What a file's card shows (previews.py), of a file the caller has opened and checked: data is its bytes, None for a
+            picture, a PDF and such. A kind with nothing to show, and one too large, is a 404: the card keeps its icon."""
+            etag = '"p-' + "-".join(f"{n:x}" for n in previews.mark(st)) + '"'
+            headers = {**extra, "Cache-Control": "private, no-cache", "ETag": etag, "Cross-Origin-Resource-Policy": "same-origin",
+                       "Content-Security-Policy": CSP_AGENT_FILE}
+            if kind in ("image", "pdf"):
+                if self._unchanged(etag):
+                    return self._send(304, b"", headers=headers, head=head)
+                if path.suffix.lower() == ".svg":
+                    made, ctype = f.read() if st.st_size <= previews.SVG_MAX else None, "image/svg+xml"
+                else:
+                    size = files.picture_size(path, st) if kind == "image" else None
+                    made, ctype = previews.still(str(path), f, st, size), "image/jpeg"
+                if made:
+                    return self._send(200, made, ctype, headers, head)
+            elif data is not None and len(data) <= previews.TEXT_MAX and kind in ("markdown", "text", "html"):
+                found = thumbs.of(str(path), lambda: data) if kind == "html" else {"text": previews.start(data)}
+                return self._json(200, found, head, headers)
+            raise files.NotFound("no preview")
 
         def _file(self, target, head, extra, download):
             """One file as stored, with the headers for its kind: the CSP, the disposition and the length."""
@@ -456,7 +511,7 @@ def make_handler(token: str):
             headers = dict(extra)
             headers["Cache-Control"] = "no-cache"
             headers["Content-Security-Policy"] = CSP_HTML if kind == "html" else CSP_OTHER
-            disposition = "attachment" if download or kind == "binary" else "inline"
+            disposition = "attachment" if download or kind in ("binary", "model") else "inline"  # no browser shows a model by itself
             headers["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(target.name)}"
             with open(target, "rb") as f:
                 return self._stream(f, os.fstat(f.fileno()), ctype, headers, head)
@@ -499,7 +554,7 @@ def make_handler(token: str):
             notes agent's list, or from the Mac itself that of another agent Dispatch knows."""
             directory = self._picked_dir(query)
             if directory is not None:
-                directory = os.path.realpath(os.path.expanduser(directory))
+                directory = claude_options.real(directory)
                 if not any(a["directory"] == directory for a in voice_control.agents(True)[1]["agents"]):
                     raise files.Forbidden("no such agent")
             outside = self._local() or places.agent_files_everywhere()
@@ -518,6 +573,15 @@ def make_handler(token: str):
                     return self._send(302, b"", headers={**headers, "Location": f"{url}?thumb=1"}, head=head)
                 return self._send(200, agent_files.thumb(path, directory, outside), "text/html; charset=utf-8",
                                   {**headers, **thumbs.HEADERS[False], "Cross-Origin-Resource-Policy": "same-origin"}, head)
+            if what == "/preview":
+                entry = agent_files.find(path, directory, outside)
+                if agent_files.asks_first(entry["real"]):  # it loads by itself, and macOS would ask about it
+                    raise agent_files.Refused("private")
+                if entry["kind"] not in files.MEDIA and entry["size"] > previews.TEXT_MAX:
+                    raise agent_files.Refused("large")
+                f, st, kind, data = agent_files.open_file(entry["real"])
+                with f:
+                    return self._preview(Path(entry["real"]), f, st, kind, data, head, extra)
             if what not in ("/info", "/raw"):
                 return self._json(404, {"error": "not found"}, head=head)
             entry, f, st, kind, data = agent_files.opened(path, directory, outside)
@@ -528,7 +592,7 @@ def make_handler(token: str):
                 ctype = files.content_type(Path(entry["real"]), kind)
                 headers = {**extra, "Cache-Control": "private, no-cache", "Cross-Origin-Resource-Policy": "same-origin",
                            "Content-Security-Policy": {"html": CSP_HTML, "pdf": CSP_OTHER}.get(kind, CSP_AGENT_FILE)}
-                disposition = "attachment" if query.get("download", [""])[0] == "1" else "inline"
+                disposition = "attachment" if query.get("download", [""])[0] == "1" or kind == "model" else "inline"
                 headers["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(entry['name'])}"
                 if data is None:
                     return self._stream(f, st, ctype, headers, head)
@@ -692,6 +756,30 @@ def make_handler(token: str):
             log.info("desk: %s %s", method, service_path[:80])
             return self._desk(method, service_path, url.query, raw if method == "POST" else None, False, cookies)
 
+        def _ar_page(self, path, head, extra):
+            tag = path[len("/ar/t/"):] if path.startswith("/ar/t/") else ""
+            if tag and not ar_store.ID.fullmatch(tag) or path == "/ar/t/":
+                return self._json(404, {"error": "not found"}, head=head)
+            body = ar_page.sheet() if path == "/ar/tags" else ar_page.camera("owner", ar_store.shared.bases(), tag)
+            return self._send(200, body, "text/html; charset=utf-8",
+                              {**extra, "Cache-Control": "private, no-cache", "Content-Security-Policy": ar_page.CSP}, head)
+
+        def _ar_post(self):
+            """POST /api/ar/<path>: the token and the header, checked before the body is read."""
+            url = urlsplit(self.path)
+            path = url.path[len("/api/ar"):]
+            cookies = self._authorised(parse_qs(url.query, keep_blank_values=True))
+            length = self.headers.get("Content-Length") or ""
+            refused = (401, "not authorised") if cookies is None else \
+                (403, f"{CONTROL_HEADER}: 1 header required") if self.headers.get(CONTROL_HEADER) != "1" else \
+                (411, "Content-Length required") if not (length.isascii() and length.isdigit()) else \
+                (413, "too large") if int(length) > ar_routes.BODY else None
+            if refused:
+                self.close_connection = True  # its body isn't read
+                return self._json(refused[0], {"error": refused[1]}, headers=cookies)
+            status, result = ar_routes.shared.post(path, self.rfile.read(int(length)), self.client_address[0])
+            return self._json(status, result, headers={**cookies, "Cache-Control": "no-store"})
+
         def _web_post(self, rest, raw, query, cookies):
             """POST /api/voice/web/<id>/audio (the page's microphone, with ?session=) or /control (its talk button and
             listening): relayed to Dispatch, which checks the session (voice_control.py)."""
@@ -727,7 +815,7 @@ def make_handler(token: str):
             etag, body = found
             use = agent_view.context(sid, directory)
             if use:  # the window's size is Claude Code's own figure, once it is known (the page shows tokens until then)
-                use = body["context"] = {**use, **(claude_info.windows.get(directory or str(files.NOTES_ROOT), use["model"]) or {})}
+                use = body["context"] = {**use, **(claude_info.windows.get(claude_options.folder(directory or str(files.NOTES_ROOT)), use["model"]) or {})}
             mark = "-" + hashlib.sha1(json.dumps([commands, use, asked]).encode()).hexdigest()[:8] if commands or use or asked else ""
             etag = etag[:-1] + ("-busy" if busy else "") + mark + '"'
             body.update(busy=busy, **({"commands": commands} if commands else {}), **asked)
@@ -753,6 +841,8 @@ def make_handler(token: str):
                 return self._shortcut()
             if path.startswith("/api/desk/"):
                 return self._desk_write("POST")
+            if path.startswith("/api/ar/"):
+                return self._ar_post()
             self._control()
 
         def do_DELETE(self):
@@ -870,11 +960,24 @@ def make_handler(token: str):
                 log.info("the companion site: switched off from %s", self.client_address[0])
                 status, result = voice_control.site_off(body)
                 return self._json(status, result, headers=cookies)
+            if rest == "speaking":
+                status, result = voice_control.speaking_change(body)
+                log.info("speaking output from %s: %s -> %s", self.client_address[0], json.dumps(body)[:80], status)
+                return self._json(status, result, headers=cookies)
             if rest == "prompt":
                 status, result = voice_control.prompt_send(body)
                 text = body.get("text") if isinstance(body, dict) else None
                 log.info("typed prompt from %s: %s characters -> %s", self.client_address[0],
                          len(text) if isinstance(text, str) else "?", status)
+                return self._json(status, result, headers=cookies)
+            if rest == "send-heard":  # the text box's Send, while it shows what another endpoint hears
+                try:
+                    directory = self._picked_dir(query)
+                except PermissionError as e:
+                    return self._json(403, {"error": str(e)}, headers=cookies)
+                status, result = voice_control.send_heard(body, directory)
+                log.info("send what was heard, from %s: %s -> %s %s", self.client_address[0], json.dumps(body)[:80], status,
+                         result.get("outcome") or result.get("error"))
                 return self._json(status, result, headers=cookies)
             if rest == "desk-prompt":  # typed on the Mac, to any agent, as Dispatch's own page did
                 if not self._local():
@@ -938,13 +1041,21 @@ UNAUTHORISED = """<!doctype html><meta charset="utf-8"><meta name="viewport" con
 
 
 
+def _site():
+    """The site's public address (a plain https origin, so nothing in it needs escaping), or ""."""
+    try:
+        return places.site()
+    except ValueError:  # an edit by hand
+        return ""
+
+
 def _versioned(html):
-    """index.html with ?v=<the file's modification time> on each /static/ file it loads, so a changed file has a new URL
+    """index.html with ?v=<the file's modification time> on each /static/ file it loads (or names, for later: data-...), so a changed file has a new URL
     that no cache (the browser's, the service worker's, Cloudflare's) has seen yet."""
     def stamp(m):
         f = SHARED.get(m.group(2)) or STATIC / m.group(2)
         return f'{m.group(1)}/static/{m.group(2)}?v={int(f.stat().st_mtime)}"' if f.is_file() else m.group(0)
-    return re.sub(r'((?:src|href)=")/static/([^"?]+)"', stamp, html.decode()).encode()
+    return re.sub(r'((?:src|href|data-[a-z]+)=")/static/([^"?]+)"', stamp, html.decode()).encode()
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True

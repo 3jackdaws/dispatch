@@ -104,7 +104,6 @@ def make_vi(wake_on=None):
     vi.chime = lambda name: None
     vi.permit = lambda action: (True, None)  # an endpoint that may do anything (the permissions are in test_endpoints)
     vi.name, vi.say = "test", (lambda text: None)
-    vi.on_wake = ""
     vi.commands = Commands([wake_phrase("Computer")], "submit")
     vi.target = FakeTarget()
     vi.dictation = Dictation(vi.target)

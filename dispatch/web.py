@@ -11,15 +11,16 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import numpy as np
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import (endpoints, hold_key, judge, log as logmod, places, schedule, speech_models, status as status_checks, supervisor,
+from . import (agent_list, endpoints, hold_key, judge, log as logmod, places, schedule, speech_models, status as status_checks, supervisor,
                watchdog as wdog)
 from .tts import Job, SR, blend
 from .audio import OutputUnavailable
 from .service import SYSTEM_SOUNDS, VOICE_EVENTS, launch_terminals
+from .voice import claude_info, wake_pattern
 from .voice.launch import in_home
 
 STATIC = Path(__file__).with_name("static")
@@ -57,29 +58,35 @@ def local_page(request):
 def no_foreign_page(request: Request):
     """Refuses what a website open in a browser on this Mac sends here. A browser puts a page's address in Origin with every
     POST, and sends one with plain-text JSON to another site without asking first; the service has no login, and its
-    settings include a shell command. speak, the companion site and the menu bar send no Origin, and the HUD's page is this
+    settings say what a wake phrase runs. speak, the companion site and the menu bar send no Origin, and the HUD's page is this
     server's own."""
     origin = request.headers.get("origin")
     if origin is not None and urlsplit(origin).hostname not in LOOPBACK:
         raise HTTPException(403, "not from a web page")
 
 
-def action_error(action):
+def action_error(action, cfg=None):
     """Why a wake phrase's action can't be used, or None if it can: "type", "home" or "ask", or agent:/claude: with a folder
-    that exists (in the home folder, ~ or relative to it). Used for the global phrases and an endpoint's own."""
+    that exists (in the home folder, ~ or relative to it), or with an agent of cfg, the settings ("agent:@sonnet", agent_list.py). Used for
+    the global phrases and an endpoint's own."""
     if action in ("type", "home", "ask"):
         return None
     if not action.lower().startswith(ACTIONS_OK):
         return f"unknown action {action!r}"
+    what = agent_list.parse(action)[1]
+    if what.startswith("@"):
+        if cfg and agent_list.find(cfg, action):
+            return None
+        return "there is no agent yet: add one in Settings, Agents" if what == "@" else f"there is no agent {what}: choose one from Settings, Agents"
     if not os.path.isdir(in_home(action.split(":", 1)[1])):
         return f"no directory {action.split(':', 1)[1].strip() or '~'}"
     return None
 
 
-def check_voice(voice):
-    """Voice settings from the web UI (or another client) -> (the ones to save, errors). Only the keys given."""
+def check_voice(voice, cfg=None):
+    """Voice settings from the web UI (or another client) -> (the ones to save, errors). Only the keys given. cfg: the settings there are."""
     out, errors = {}, []
-    for key in ("enabled", "wake"):
+    for key in ("enabled", "wake", "stop_on_wake"):
         if key in voice:
             out[key] = bool(voice[key])
     if "wake_phrases" in voice:
@@ -91,7 +98,9 @@ def check_voice(voice):
                 continue
             if action.lower() in ("type", "home", "ask"):
                 action = action.lower()
-            elif (error := action_error(action)):
+            elif (error := action_error(action, cfg)):
+                errors.append(f"wake phrase '{phrase}': {error}")
+            if (error := wake_pattern.problem(phrase)):
                 errors.append(f"wake phrase '{phrase}': {error}")
             if phrase.lower() in (p["phrase"].lower() for p in phrases):
                 errors.append(f"wake phrase '{phrase}' is there twice")
@@ -120,8 +129,6 @@ def check_voice(voice):
         if sound != "none" and sound not in SYSTEM_SOUNDS:
             errors.append(f"no sound {sound!r}")
         out["submit_sound"] = sound
-    if "on_wake" in voice:
-        out["on_wake"] = str(voice["on_wake"] or "").strip()
     if "home_mode" in voice:
         mode = str(voice["home_mode"] or "").strip().lower()
         if mode not in ("agent", "assist"):
@@ -391,6 +398,8 @@ def create_app(svc):
                     changes.setdefault(group, {})[key] = clean(body[group][key])
                 except ValueError as e:
                     errors.append(str(e))
+        if "speaking_muted" in body and not isinstance(body["speaking_muted"], bool):
+            errors.append("speaking_muted is true or false")
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
         before = svc.config.get().get("notes") or {}
@@ -399,6 +408,8 @@ def create_app(svc):
             svc.config.update(changes)
             svc.audio.poke()
             logmod.get("service").info("settings changed: %s", json.dumps(changes))
+        if "speaking_muted" in body:
+            svc.set_speaking_muted(body["speaking_muted"])
         if "muted" in body:
             svc.set_mute(bool(body["muted"]))
         elif changes:
@@ -424,16 +435,21 @@ def create_app(svc):
         if name and any(e["id"] != eid and e["name"].lower() == name.lower() for e in cfg["endpoints"]):
             errors.append(f"another endpoint is called {name!r}")
         phrases = cfg["voice"]["wake_phrases"]
+        if changes.get("agent"):
+            if agent_list.parse(changes["agent"])[0] != "agent":
+                errors.append("an endpoint's agent is one of those in Settings, Agents")
+            elif (error := action_error(changes["agent"], cfg)):
+                errors.append(f"the endpoint's agent: {error}")
         known = {w["phrase"].lower() for w in phrases}
         for w in changes.get("wake_phrases") or []:
             if w["phrase"].lower() not in known:
                 errors.append(f"no wake phrase {w['phrase']!r}")
-            elif w["action"] and (error := action_error(w["action"])):
+            elif w["action"] and (error := action_error(w["action"], cfg)):
                 errors.append(f"wake phrase {w['phrase']!r}: {error}")
         if "wake_phrases" in changes or "permissions" in changes:
             errors += endpoints.target_errors(wake, phrases, perms)
         if talk:
-            if (error := action_error(talk)):
+            if (error := action_error(talk, cfg)):
                 errors.append(f"talk action {talk!r}: {error}")
             ok, cap = endpoints.allowed(perms, talk)
             if not ok:
@@ -495,7 +511,7 @@ def create_app(svc):
             eid, n = f"{base}-{n}", n + 1
         ep = endpoints.normalise({"id": eid, "kind": kind, "enabled": changes.get("enabled", True),
                                   "name": changes["name"], "input": changes["input"], "output": changes["output"],
-                                  "echo_cancel": changes.get("echo_cancel", False),
+                                  "echo_cancel": changes.get("echo_cancel", False), "agent": changes.get("agent"),
                                   "permissions": perms, "talk_action": talk, "wake_phrases": changes.get("wake_phrases")})
         return JSONResponse(_endpoints_saved([*eps, ep], f"endpoint added: {ep['name']} {json.dumps(ep)}"),
                             status_code=201)
@@ -684,12 +700,13 @@ def create_app(svc):
         logmod.get("service").info("settings request from %s UA=%r origin=%r ref=%r body=%s", request.client,
                                    request.headers.get("user-agent"), request.headers.get("origin"),
                                    request.headers.get("referer"), json.dumps(body))
-        voice, errors = check_voice(body.get("voice", body))
+        voice, errors = check_voice(body.get("voice", body), svc.config.get())
         if errors:
             return JSONResponse({"errors": errors}, status_code=400)
         return {"ok": True, "voice": svc.voice_settings(voice)}
 
     hold_key.add_routes(app, svc)
+    agent_list.add_routes(app, svc)
     speech_models.add_routes(app, svc)
 
     # -- enrolled voices (voice/speaker.py)
@@ -759,6 +776,22 @@ def create_app(svc):
             return {"ok": False, "ignored": "voice input is off"}
         return {"ok": True}
 
+    @app.post("/v1/voice/send-heard")
+    def send_heard(body: dict = Body(...)):
+        """The companion site's Send button for what an endpoint is hearing: {endpoint, listen, expect?} (Service.send_heard)
+        -> {outcome: sent|command|empty|dropped|over}."""
+        eid, listen, expect = body.get("endpoint"), body.get("listen"), body.get("expect")
+        if not (isinstance(eid, str) and isinstance(listen, str) and listen and (expect is None or isinstance(expect, str))):
+            return JSONResponse({"error": "expected {endpoint, listen}"}, status_code=400)
+        try:
+            return svc.send_heard(eid, listen, expect)
+        except LookupError as e:
+            return JSONResponse({"error": str(e)}, status_code=404)
+        except PermissionError as e:
+            return JSONResponse({"error": str(e)}, status_code=403)
+        except TimeoutError as e:
+            return JSONResponse({"error": str(e)}, status_code=504)
+
     @app.get("/v1/voice/events")
     async def voice_events():
         q, entry = svc.bus.subscribe("voice")
@@ -773,8 +806,18 @@ def create_app(svc):
 
     @app.get("/v1/agents")
     def agents():
-        """Each agent's conversation so far (agent-transcript events add to them)."""
-        return {"agents": list(svc.agents.values())}
+        """Each agent's conversation so far (agent-transcript events add to them), and where the wake phrases' agents are
+        (Service.agent_places)."""
+        return {"agents": list(svc.agents.values()), "places": svc.agent_places()}
+
+    @app.get("/v1/claude/models")
+    def claude_models():
+        """The models Claude Code offers, with the effort levels of each, for Settings: {models: [{value, name, about, efforts}], default:
+        the one it uses by itself} (claude_info.Models). 503 when it doesn't answer."""
+        try:
+            return claude_info.models()
+        except OSError as e:
+            return JSONResponse({"error": str(e)}, status_code=503)
 
     @app.get("/v1/agents/commands")
     def agent_commands(directory: str):
@@ -1019,7 +1062,7 @@ def create_app(svc):
             return bad
         return {"voices": sorted(svc.tts.voices)}
 
-    def _parse(body):
+    def _parse(body, any_voice=False):
         text = str(body.get("input", "")).strip()
         if not text:
             raise ValueError("input is empty")
@@ -1027,7 +1070,7 @@ def create_app(svc):
         voice = body.get("voice") or dv
         parts = [v.strip() for v in voice.replace("+", ",").split(",")]
         for v in parts:
-            if v not in svc.tts.voices:
+            if v not in svc.tts.voices and not any_voice:
                 raise ValueError(f"unknown voice {v!r}")
         speed = float(body.get("speed", ds))
         if not 0.25 <= speed <= 4.0:
@@ -1036,12 +1079,13 @@ def create_app(svc):
 
     @app.post("/v1/audio/play")
     async def play(request: Request):
-        bad = await _tts_ready()
-        if bad:
-            return bad
         body = await request.json()
+        muted = svc.config.get().get("speaking_muted")
+        # muted: skipped below, whatever state the model is in. A 503 would make speak play it by its other ways
+        if not muted and (bad := await _tts_ready()):
+            return bad
         try:
-            text, voice, speed = _parse(body)
+            text, voice, speed = _parse(body, any_voice=muted)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         output, bad_ref = _speaker(body)
@@ -1053,6 +1097,8 @@ def create_app(svc):
                 b.spoke(text)  # an iPhone Shortcut's reply shows what was said (Browser.spoken)
         job = Job(text, voice, speed, capture=False, output=output)
         svc.tts.submit(job)
+        if job.skipped:  # a success, or an agent would take it for a failure and try again
+            return {"id": job.id, "status": "muted", "muted": True, "message": "Speaking output is muted: nothing was played."}
         if not bool(body.get("wait", True)):
             return {"id": job.id, "status": "queued", "position": svc.tts.queued()}
         await asyncio.get_running_loop().run_in_executor(None, job.done.wait)
@@ -1066,7 +1112,7 @@ def create_app(svc):
 
     @app.post("/v1/audio/stop")
     def stop():
-        return {"cancelled": svc.tts.stop_all(), "queued": svc.tts.queued()}
+        return {"cancelled": svc.stop_speaking(), "queued": svc.tts.queued()}
 
     @app.post("/v1/audio/speech")
     async def speech(request: Request):

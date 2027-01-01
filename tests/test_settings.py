@@ -121,19 +121,19 @@ class ForeignPages(unittest.TestCase):
         svc, _ = fake_service()
         client = TestClient(create_app(svc), base_url="http://127.0.0.1:8881")
         # what a page may send to another site without the browser asking first: JSON as plain text
-        r = client.post("/v1/voice/settings", content='{"voice": {"on_wake": "touch /tmp/x"}}',
+        r = client.post("/v1/voice/settings", content='{"voice": {"submit_word": "gotcha"}}',
                         headers={"Content-Type": "text/plain", **headers})
-        return r.status_code, svc.config.get()["voice"]["on_wake"]
+        return r.status_code, svc.config.get()["voice"]["submit_word"]
 
     def test_a_websites_post_changes_nothing(self):
         for origin in ("https://evil.example", "null", "http://127.0.0.1.evil.example"):
-            status, on_wake = self.post(Origin=origin)
+            status, word = self.post(Origin=origin)
             self.assertEqual(status, 403, origin)
-            self.assertNotEqual(on_wake, "touch /tmp/x")
+            self.assertNotEqual(word, "gotcha")
 
     def test_programs_and_this_macs_own_pages_go_through(self):
         for headers in ({}, {"Origin": "http://127.0.0.1:8881"}, {"Origin": "http://localhost:8881"}):
-            self.assertEqual(self.post(**headers), (200, "touch /tmp/x"), headers)
+            self.assertEqual(self.post(**headers), (200, "gotcha"), headers)
 
 
 class AgentWindow(unittest.TestCase):

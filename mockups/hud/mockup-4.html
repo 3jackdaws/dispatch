@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HUD Ember Matrix</title>
+<style>
+/* ---------- page chrome (the desktop the HUD floats on) ---------- */
+:root {
+  --page-bg: #e4e9e4; --page-ink: #1c2320; --page-muted: #5c6862; --page-line: rgba(0,0,0,.1);
+  --wall: radial-gradient(70% 90% at 12% 8%, #b7c6bb 0%, transparent 60%),
+          radial-gradient(60% 80% at 88% 12%, #6f8b88 0%, transparent 65%),
+          radial-gradient(90% 70% at 55% 105%, #a8bf8c 0%, transparent 60%), #82978c;
+
+  /* the HUD: warm glass, one amber accent, a dot-matrix for every state */
+  --glass: rgba(255, 247, 238, .84);
+  --rim: rgba(255, 255, 255, .8);
+  --edge: rgba(70, 40, 20, .12);
+  --ink: #2b1d15;
+  --ink-2: rgba(43, 29, 21, .62);
+  --ink-3: rgba(43, 29, 21, .38);
+  --amber: #c25f0a;
+  --dot-off: rgba(43, 29, 21, .12);
+  --rule: rgba(43, 29, 21, .16);
+  --ok: #2f8a4a;
+  --bad: #c9372c;
+  --chip: rgba(43, 29, 21, .06);
+  --shadow: 0 22px 50px -18px rgba(60, 35, 20, .45), 0 2px 6px rgba(60, 35, 20, .12);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page-bg: #0e1210; --page-ink: #e7ebe8; --page-muted: #8d9892; --page-line: rgba(255,255,255,.1);
+    --wall: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%),
+            radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+            radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18;
+    --glass: rgba(70, 48, 38, .80);
+    --rim: rgba(255, 220, 190, .14);
+    --edge: rgba(0, 0, 0, .45);
+    --ink: #fbf1e7;
+    --ink-2: rgba(251, 241, 231, .64);
+    --ink-3: rgba(251, 241, 231, .38);
+    --amber: #ffc27a;
+    --dot-off: rgba(255, 210, 170, .16);
+    --rule: rgba(255, 210, 170, .18);
+    --ok: #6ed39a;
+    --bad: #ff7b6e;
+    --chip: rgba(255, 220, 190, .08);
+    --shadow: 0 24px 54px -16px rgba(0, 0, 0, .7), 0 2px 6px rgba(0, 0, 0, .3);
+  }
+}
+:root[data-theme="dark"] {
+  --page-bg: #0e1210; --page-ink: #e7ebe8; --page-muted: #8d9892; --page-line: rgba(255,255,255,.1);
+  --wall: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%),
+          radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+          radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18;
+  --glass: rgba(70, 48, 38, .80);
+  --rim: rgba(255, 220, 190, .14);
+  --edge: rgba(0, 0, 0, .45);
+  --ink: #fbf1e7;
+  --ink-2: rgba(251, 241, 231, .64);
+  --ink-3: rgba(251, 241, 231, .38);
+  --amber: #ffc27a;
+  --dot-off: rgba(255, 210, 170, .16);
+  --rule: rgba(255, 210, 170, .18);
+  --ok: #6ed39a;
+  --bad: #ff7b6e;
+  --chip: rgba(255, 220, 190, .08);
+  --shadow: 0 24px 54px -16px rgba(0, 0, 0, .7), 0 2px 6px rgba(0, 0, 0, .3);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page-bg); color: var(--page-ink);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+.page-head { max-width: 1320px; margin: 0 auto; padding: 28px 16px 8px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; }
+.page-head h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+.page-head p { margin: 4px 0 0; color: var(--page-muted); max-width: 70ch; }
+.page-head a { color: inherit; }
+.theme { margin-left: auto; display: flex; border: 1px solid var(--page-line); border-radius: 999px; padding: 2px; }
+.theme button { border: 0; background: none; color: var(--page-muted); font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+.theme button[aria-pressed="true"] { background: var(--page-line); color: var(--page-ink); }
+.board { max-width: 1320px; margin: 0 auto; padding: 16px 16px 48px; display: grid; gap: 28px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 620px), 1fr)); }
+.frame h2 { font-size: 13px; margin: 0 0 2px; }
+.frame .note { color: var(--page-muted); font-size: 12.5px; margin: 0 0 10px; }
+.stage { position: relative; min-height: 300px; border-radius: 14px; overflow: hidden; background: var(--wall);
+  padding: 34px 12px 24px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.stage::before { content: "Sat Dec 26  9:41 PM"; position: absolute; inset: 0 0 auto 0; height: 22px; padding: 0 14px;
+  display: flex; align-items: center; justify-content: flex-end; font-size: 11.5px; font-weight: 500; color: rgba(255,255,255,.9);
+  background: rgba(0,0,0,.12); backdrop-filter: blur(20px); }
+.stage::after { content: ""; position: absolute; left: -40px; top: 70px; width: 62%; height: 260px; border-radius: 12px; z-index: 0;
+  background: linear-gradient(#f5f5f3 0 26px, #fff 26px); opacity: .55; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+.stage > * { position: relative; z-index: 1; }
+.mono, code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+/* ---------- direction 4: warm glass, dot matrix ---------- */
+.hud { width: 560px; max-width: 100%; color: var(--ink); background: var(--glass); border-radius: 22px; padding: 14px 16px 16px;
+  backdrop-filter: blur(30px) saturate(160%); -webkit-backdrop-filter: blur(30px) saturate(160%);
+  box-shadow: inset 0 0 0 .5px var(--rim), inset 0 1px 0 var(--rim), 0 0 0 .5px var(--edge), var(--shadow); }
+.hud.slim { width: auto; min-width: 300px; }
+.top { display: flex; align-items: center; gap: 12px; }
+.top .who { flex: 1; min-width: 0; }
+.state { font: 600 10.5px/1.2 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; color: var(--amber); }
+.state.ok { color: var(--ok); } .state.bad { color: var(--bad); }
+.name { font: 600 15px/1.3 ui-rounded, -apple-system, sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name small { font: 400 12px/1 -apple-system, sans-serif; color: var(--ink-3); margin-left: 6px; }
+.btn { flex: none; font: 600 11.5px/1 -apple-system, sans-serif; color: var(--ink-2); background: var(--chip); padding: 6px 11px; border-radius: 8px; }
+.stopsq { flex: none; width: 26px; height: 26px; border-radius: 8px; background: var(--amber); opacity: .9; }
+
+/* the matrix glyph: 5 x 5 dots, a different pattern per state (script below) */
+.dm { flex: none; display: grid; grid-template-columns: repeat(5, 5px); grid-auto-rows: 5px; gap: 3px; padding: 6px; border-radius: 10px; background: var(--chip); }
+.dm i { border-radius: 50%; background: var(--dot-off); }
+.dm i.on { background: var(--amber); }
+.dm.ok i.on { background: var(--ok); } .dm.bad i.on { background: var(--bad); }
+.dm i.lv { animation: lv var(--t) ease-in-out var(--d) infinite; }
+@keyframes lv { 0%, 100% { background: var(--dot-off); } 50% { background: var(--amber); } }
+
+.said { margin-top: 12px; font: 500 18px/1.38 ui-rounded, -apple-system, sans-serif; letter-spacing: -.01em; }
+.said .partial { color: var(--ink-3); }
+/* a wide strip of dots under the transcript: the voice level */
+.strip { margin-top: 14px; display: grid; grid-template-columns: repeat(48, 1fr); grid-auto-rows: 4px; gap: 3px 4px; }
+.strip i { width: 4px; height: 4px; border-radius: 50%; background: var(--dot-off); }
+.strip i.lv { animation: lv var(--t) ease-in-out var(--d) infinite; }
+/* the countdown: a row of dots that go out one by one */
+.countdown { margin-top: 12px; display: flex; gap: 5px; align-items: center; }
+.dots { position: relative; width: 110px; height: 6px; background: radial-gradient(circle, var(--dot-off) 3px, transparent 3.5px) 0 0 / 11px 6px repeat-x; }
+.dots::after { content: ""; position: absolute; inset: 0; background: radial-gradient(circle, var(--amber) 3px, transparent 3.5px) 0 0 / 11px 6px repeat-x;
+  animation: out 3s steps(10, end) infinite; }
+@keyframes out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 0 100%); } }
+.countdown span:last-child { margin-left: 8px; font: 11px ui-monospace, "SF Mono", Menlo, monospace; color: var(--ink-2); }
+
+/* prompt, steps, answer */
+.prompt { margin-top: 12px; font-size: 13.5px; color: var(--ink-2); }
+.prompt small { display: block; margin-top: 3px; font-size: 11px; color: var(--ink-3); }
+.tl { list-style: none; margin: 12px 0 0; padding: 0 0 0 4px; position: relative; display: grid; gap: 6px; font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
+.tl::before { content: ""; position: absolute; left: 6.5px; top: 6px; bottom: 6px; border-left: 1.5px dotted var(--rule); }
+.tl li { position: relative; padding-left: 20px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl li::before { content: ""; position: absolute; left: 0; top: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.tl li.now { color: var(--ink); }
+.tl li.now::before { background: var(--amber); box-shadow: 0 0 0 0 var(--amber); animation: ping 1.4s ease-out infinite; }
+@keyframes ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--amber) 60%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
+.tl li.sub { padding-left: 34px; font-family: -apple-system, sans-serif; font-size: 12.5px; }
+.tl li.sub::before { left: 14px; background: none; border: 1.5px solid var(--amber); width: 8px; height: 8px; top: 4px; }
+.tl li.sub::after { content: ""; position: absolute; left: 4px; top: 8px; width: 10px; border-top: 1.5px dotted var(--rule); }
+.tl li.sub b { color: var(--ink); font-weight: 600; }
+.tl .w { font: 600 10px/1 -apple-system, sans-serif; letter-spacing: .04em; text-transform: uppercase; color: var(--amber); border: 1px solid currentColor; border-radius: 4px; padding: 1px 4px; margin-left: 4px; }
+.rule { margin: 14px 0 12px; height: 2px; background: radial-gradient(circle, var(--rule) 1px, transparent 1.5px) 0 0 / 6px 2px repeat-x; }
+.answer { font-size: 14.5px; line-height: 1.52; }
+.answer p { margin: 0 0 8px; }
+.answer ul { margin: 0 0 8px; padding-left: 18px; }
+.answer :last-child { margin-bottom: 0; }
+.answer code { font-size: 12.5px; background: var(--chip); padding: 1px 5px; border-radius: 5px; }
+.folded { margin-top: 10px; font: 11.5px ui-monospace, "SF Mono", Menlo, monospace; color: var(--ink-3); }
+.err { margin-top: 10px; font-size: 13.5px; color: var(--bad); }
+.big { font: 600 30px/1 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.sub2 { font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
+</style>
+</head>
+<body>
+<header class="page-head">
+  <div>
+    <h1>4 · Ember Matrix</h1>
+    <p>Takes the listening pill's warmth and dot-matrix meter and makes them the whole system: warm brown glass, one amber accent,
+      a 5×5 dot glyph that changes pattern per state (levels, orbit, check, cross, clock), a dot strip for your voice, a dotted
+      timeline for steps, rounded type for what was said. <a href="index.html">All directions</a></p>
+  </div>
+  <div class="theme" role="group" aria-label="Theme">
+    <button data-t="">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button>
+  </div>
+</header>
+
+<main class="board">
+  <section class="frame">
+    <h2>Listening</h2>
+    <p class="note">The glyph is a live level meter; a wide dot strip echoes your voice under the words.</p>
+    <div class="stage">
+      <div class="hud">
+        <div class="top"><div class="dm" data-p="listen"></div><div class="who"><div class="state">Listening</div><div class="name">dispatch<small>Office mic</small></div></div><span class="stopsq" title="Done"></span></div>
+        <div class="said">Make the HUD look more like Perplexity's <span class="partial">overlay but keep</span></div>
+        <div class="strip"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>About to auto-send</h2>
+    <p class="note">The countdown is a row of dots going out, one per tenth of the wait.</p>
+    <div class="stage">
+      <div class="hud">
+        <div class="top"><div class="dm" data-p="listen"></div><div class="who"><div class="state">Sending in 1.5s</div><div class="name">dispatch</div></div><span class="stopsq"></span></div>
+        <div class="said">Make the HUD look more like Perplexity's overlay, but keep the tool call lines and the schedule cards</div>
+        <div class="countdown"><span class="dots"></span><span>keep talking to add more</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Working</h2>
+    <p class="note">Dots orbit the glyph. Tool calls run down a dotted timeline; sub-agents and workers branch off it.</p>
+    <div class="stage">
+      <div class="hud">
+        <div class="top"><div class="dm" data-p="orbit"></div><div class="who"><div class="state">Working · 0:31</div><div class="name">dispatch</div></div><span class="btn">Done</span></div>
+        <div class="prompt">“Make the HUD look more like Perplexity's overlay but keep the tool call lines”<small>Office · 96% agree</small></div>
+        <ul class="tl">
+          <li>Read dispatch/static/hud.css</li>
+          <li>Grep "sched-" dispatch/static/chat.css</li>
+          <li>Edit dispatch/static/hud.css</li>
+          <li class="now">Bash pytest tests/test_chat_js.py -q</li>
+          <li class="sub"><b>Survey HUD states</b> · Explore · 42s · Read chat.js</li>
+          <li class="sub"><b>Research the overlay</b><span class="w">worker</span> · 1m 12s · WebSearch</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Answer</h2>
+    <p class="note">The glyph settles into a check; the timeline folds to one mono line; a dotted rule, then the reply.</p>
+    <div class="stage">
+      <div class="hud">
+        <div class="top"><div class="dm ok" data-p="check"></div><div class="who"><div class="state ok">Done · 48s</div><div class="name">dispatch</div></div><span class="btn">Done</span></div>
+        <div class="prompt">“Make the HUD look more like Perplexity's overlay but keep the tool call lines”</div>
+        <div class="folded">● 6 tool calls · 1 worker finished</div>
+        <div class="rule"></div>
+        <div class="answer">
+          <p>Done. The HUD now uses warm glass with a dot-matrix status glyph, and the tool calls run down a timeline.</p>
+          <ul><li><b>3 files changed:</b> <code>hud.css</code>, <code>hud.js</code>, <code>chat.css</code></li><li>Tests pass (<code>41 passed</code>)</li></ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Failed</h2>
+    <p class="note">A red cross in dots; the words you said stay.</p>
+    <div class="stage">
+      <div class="hud">
+        <div class="top"><div class="dm bad" data-p="cross"></div><div class="who"><div class="state bad">Not sent</div><div class="name">dispatch</div></div><span class="btn">Done</span></div>
+        <div class="prompt">“Make the HUD look more like Perplexity's overlay but keep the tool call lines”</div>
+        <div class="err">dispatch's tmux session isn't running.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Notices</h2>
+    <p class="note">Schedule cards use the same frame: the glyph shows the kind, the state is the eyebrow.</p>
+    <div class="stage">
+      <div class="hud">
+        <div class="top"><div class="dm ok" data-p="clock"></div><div class="who"><div class="state ok">Timer rang · 4:05 PM</div><div class="name">Tea<small>Kitchen</small></div></div><span class="btn">Done</span></div>
+      </div>
+      <div class="hud">
+        <div class="top"><div class="dm" data-p="clock"></div><div class="who"><div class="state">Timer set</div><div class="name">Pasta<small>Kitchen · rings 9:49 PM</small></div></div><span class="big">7:42</span></div>
+      </div>
+      <div class="hud">
+        <div class="top"><div class="dm ok" data-p="repeat"></div><div class="who"><div class="state ok">Scheduled request ran</div><div class="name">Morning brief<small>→ notes</small></div></div></div>
+        <div class="sub2">“Summarise today's calendar and mail” · repeats weekdays 7:30 · next Mon 7:30 AM</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  // the 5x5 glyphs: '#' lit, '.' unlit, '~' a level dot (animated), '*' part of the orbit
+  const P = {
+    listen: ['.....', '..~..', '.~~~.', '~~~~~', '~~~~~'],
+    orbit: ['.***.', '*...*', '*...*', '*...*', '.***.'],
+    check: ['.....', '....#', '...#.', '#.#..', '.#...'],
+    cross: ['#...#', '.#.#.', '..#..', '.#.#.', '#...#'],
+    clock: ['.###.', '#.#.#', '#.##.', '#...#', '.###.'],
+    repeat: ['.###.', '#...#', '#.###', '#..#.', '.##..']
+  }
+  const ORBIT = [1, 2, 3, 9, 14, 19, 23, 22, 21, 15, 10, 5] // the ring's cells, clockwise
+  const rnd = (a, b) => (a + Math.random() * (b - a)).toFixed(2)
+  for (const dm of document.querySelectorAll('.dm')) {
+    const rows = P[dm.dataset.p].join('')
+    for (let i = 0; i < 25; i++) {
+      const c = rows[i], d = document.createElement('i')
+      if (c === '#') d.className = 'on'
+      if (c === '~') { d.className = 'lv'; d.style.setProperty('--t', rnd(.45, 1)); d.style.setProperty('--d', `-${rnd(0, 1)}s`) }
+      if (c === '*') { d.className = 'lv'; d.style.setProperty('--t', '1.2s'); d.style.setProperty('--d', `${(ORBIT.indexOf(i) * 0.1 - 1.2).toFixed(2)}s`) }
+      dm.append(d)
+    }
+  }
+  // the voice strip: 48 columns, 3 rows; the middle row is busiest
+  for (const s of document.querySelectorAll('.strip')) {
+    for (let i = 0; i < 144; i++) {
+      const row = Math.floor(i / 48), col = i % 48, d = document.createElement('i')
+      const loud = Math.sin(col / 47 * Math.PI) // louder in the middle
+      if (Math.random() < (row === 1 ? 0.9 : 0.55) * (0.4 + loud)) {
+        d.className = 'lv'; d.style.setProperty('--t', `${rnd(.4, 1.1)}s`); d.style.setProperty('--d', `-${rnd(0, 1)}s`)
+      }
+      s.append(d)
+    }
+  }
+
+  const btns = document.querySelectorAll('.theme button')
+  const setTheme = t => {
+    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme
+    btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === t)))
+    try { localStorage.setItem('hud-mock-theme', t) } catch (e) {}
+  }
+  btns.forEach(b => b.onclick = () => setTheme(b.dataset.t))
+  let saved = ''
+  try { saved = localStorage.getItem('hud-mock-theme') || '' } catch (e) {}
+  setTheme(saved)
+</script>
+</body>
+</html>

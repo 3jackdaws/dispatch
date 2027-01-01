@@ -123,6 +123,28 @@ body:not(.has-back) .topbar h1 { font-size: 30px; font-weight: 700; letter-spaci
   padding: 4px 8px 4px 0;
   cursor: pointer;
 }
+/* speaking output, at the right end (speaking.js): muted, it is red with a line through it */
+.speaking {
+  --under: var(--well);
+  flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin: 0; padding: 0; border: 0; border-radius: 12px;
+  background: var(--under); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rim-2), var(--shadow); cursor: pointer;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.speaking svg { width: 25px; height: 25px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.speaking .body { fill: currentColor; }
+.speaking .gap, .speaking .off { display: none; }
+.speaking[aria-pressed="true"] { --under: color-mix(in srgb, var(--bad) 14%, var(--well)); color: var(--bad); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--bad) 45%, transparent); }
+.speaking[aria-pressed="true"] :is(.gap, .off) { display: block; }
+.speaking .gap { stroke: var(--under); stroke-width: 6; }
+.speaking .off { stroke-width: 2.2; }
+.speaking:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+/* its tooltip, on the page itself, so that no bar or panel cuts it off; speaking.js places it, --at is the arrow's place */
+.speaking-tip {
+  position: fixed; z-index: 60; max-width: calc(100vw - 16px); padding: 6px 11px; border-radius: 9px; pointer-events: none;
+  background: var(--ink); color: var(--bg); font-size: 13px; font-weight: 550; line-height: 1.4; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+}
+.speaking-tip::before { content: ""; position: absolute; top: -4px; left: calc(var(--at) - 5px); width: 10px; height: 10px; border-radius: 2px; background: inherit; transform: rotate(45deg); }
+.speaking-tip[hidden] { display: none; }
 .btn {
   border: 0;
   box-shadow: inset 0 0 0 1px var(--rim-2), var(--shadow);
@@ -526,37 +548,7 @@ details.step[open] > summary > .ico:last-child { transform: rotate(180deg); }
 .push .switch, .site .switch { margin-top: 8px; color: var(--ink); }
 .push .switch input:checked + .track, .site .switch input:checked + .track { background: var(--teal); }
 
-/* schedule: one well, a row each: its kind and due time on top, what and where under it, the time left large on the
-   right; one due soon tinted */
-.sitem {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: start;
-  padding: 14px 18px; border-top: 1px solid var(--rim);
-}
-.sitem:first-child { border-top: 0; }
-.sitem > :not(.sright) { grid-column: 1; }
-.sitem.soon { background: var(--teal-soft); }
-.s-top { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
-.s-top .tile { color: var(--teal); }
-.s-top .sk { flex: 1; min-width: 0; font-weight: 600; letter-spacing: 0.03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.s-due { font-variant-numeric: tabular-nums; }
-.sitem .stitle { margin-top: 6px; font-weight: 500; font-size: 15px; overflow-wrap: anywhere; }
-.sitem .meta { margin-top: 2px; font-size: 12.5px; color: var(--ink-2); }
-.s-foot { display: flex; align-items: center; gap: 14px; margin-top: 4px; min-width: 0; }
-.s-foot .meta { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn.ghost { background: transparent; box-shadow: none; }
-.s-foot .btn { height: 26px; padding: 0 8px; margin-left: -8px; font-size: 12.5px; }
-.sright { grid-column: 2; grid-row: 1 / span 5; align-self: center; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.sched-left { font: 600 32px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-/* a long request's full text */
-.s-more { margin-top: 6px; font-size: 13px; color: var(--ink-2); }
-.s-more summary { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; cursor: pointer; list-style: none; color: var(--ink); }
-.s-more summary::-webkit-details-marker { display: none; }
-.s-more[open] summary > .ico { transform: rotate(180deg); }
-.sitem:has(.s-more[open]) .sright { align-self: start; }
-.sitem > .s-more[open] { grid-column: 1 / -1; }
-.s-full { padding: 4px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.sitem.soon .sched-left { color: var(--teal); }
-@media (max-width: 599px) { .sched-left { font-size: 22px; } .sitem .stitle { font-size: 14px; } }
 
 /* ---- the composer (phone.js, app.js syncPrompt): a glass slab floating over the bottom of the conversation, above
    the tab bar, with a status row over the text well; the button in the well is the microphone until there is text,
@@ -632,6 +624,14 @@ body.can-type .prompt:not(.has-text) .prompt-send { display: none; }
 body.can-type .prompt .phone-mic { width: 40px; height: 40px; margin-bottom: 1px; border: 0; background: var(--teal); color: #000; }
 body.can-type .prompt.has-text .phone-mic { display: none; }
 body.to-worker .prompt:not(.has-text) .prompt-send { display: grid; } /* no microphone in its place */
+/* while the well shows another endpoint's words, its Send is the round button, whatever else would be (heard-send.js); just
+   after the button became another one, a tap meant for the one before does nothing */
+.heard-send[hidden], .prompt.to-send .phone-mic, .prompt.to-send .prompt-send:not(.heard-send) { display: none !important; }
+.prompt.to-send .heard-send { display: grid !important; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.prompt.swapping > button { pointer-events: none; }
+.heard-send .spin { display: none; width: 18px; height: 18px; border-color: rgba(0, 0, 0, 0.25); border-top-color: #000; }
+.heard-send[aria-busy="true"] .spin { display: block; }
+.heard-send[aria-busy="true"] svg { display: none; }
 .prompt-note { grid-area: note; margin: 0 4px; font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 .prompt-note.error { color: var(--bad); }
 .prompt-note[hidden] { display: none; }

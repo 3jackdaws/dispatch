@@ -29,9 +29,10 @@ class Match:
         """Whether the transcript is the held speech."""
         return bool(self.runs) and sum(r > 0 for r in self.runs) >= SHARE * len(self.runs)
 
-    def wake(self, start, count):
-        """Whether the wake phrase at words start..start+count is: the held microphone heard it too, or most of the rest."""
-        runs = self.runs[start:start + count]
+    def wake(self, start, count, skip=()):
+        """Whether the wake phrase at words start..start+count is: the held microphone heard it too, or most of the rest.
+        skip: as in echo.Match.wake."""
+        runs = [r for i, r in enumerate(self.runs[start:start + count]) if i not in skip]
         return bool(runs) and all(runs) or self.all()
 
 

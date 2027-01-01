@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Artifacts tab: three mockups</title>
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#e6e9e5, #0b0d0c); --ink: light-dark(#1b2320, #e8ece9); --dim: light-dark(#4f5b56, #a5b0ab); --card: light-dark(#fff, #181c1a); --line: light-dark(rgba(20,30,25,.13), rgba(255,255,255,.13)); --teal: light-dark(#0b6f6a, #4fd1c5); }
+:root[data-theme="light"] { color-scheme: light; } :root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; } body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+main { max-width: 1800px; margin: 0 auto; padding: 30px clamp(14px, 2.5vw, 40px) 70px; } h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 6px; } .lede { margin: 0; max-width: 78ch; color: var(--dim); }
+.bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 0; margin: 10px 0 8px; background: var(--bg); } .seg { display: flex; padding: 3px; border-radius: 21px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); } button { font: 600 14px/1 inherit; font-family: inherit; color: inherit; border: 0; background: none; height: 36px; padding: 0 15px; border-radius: 18px; cursor: pointer; } .seg [aria-pressed="true"] { background: var(--ink); color: var(--bg); } .solo { background: var(--card); box-shadow: inset 0 0 0 1px var(--line); height: 42px; border-radius: 21px; }
+button:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px clamp(14px, 2vw, 32px); } .three h2 { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 4px; font-size: 21px; letter-spacing: -.01em; } .three h2 b { color: var(--teal); font-size: 30px; } .three p { margin: 0 0 8px; } .three ul { margin: 0; padding: 0; list-style: none; color: var(--dim); font-size: 14px; } .three li { margin: 4px 0; } .three li b { color: var(--ink); }
+.dev { min-width: 0; } .dev > button { height: 32px; padding: 0 12px; margin-top: 8px; color: var(--teal); } .fit { position: relative; overflow: hidden; margin: 0 auto; background: #000; box-shadow: 0 0 0 1px var(--line), 0 18px 44px -18px rgba(0,0,0,.45); } iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; } h3 { margin: 34px 0 12px; font-size: 17px; }
+#big { position: fixed; inset: 0; z-index: 9; background: light-dark(rgba(214,219,215,.97), rgba(5,6,6,.97)); display: grid; place-items: center; } #big[hidden] { display: none; } #big > button { position: absolute; z-index: 2; right: 14px; top: 12px; background: var(--ink); color: var(--bg); }
+@media (max-width: 900px) { .three { grid-template-columns: minmax(0, 1fr); } }
+</style></head><body><main>
+<h1>Artifacts tab: three mockups</h1>
+<p class="lede">Files and Schedule in one tab, drawn three ways. Everything below is live: scroll, tap a file, cancel a timer, use the switch and the filters. The files and timers are made up, and nothing here touches Dispatch.</p>
+<div class="bar"><div class="seg" id="theme"><button data-v="light">Light</button><button data-v="dark">Dark</button></div><div class="seg" id="side"><button data-v="files" aria-pressed="true">A: Files side</button><button data-v="sched" aria-pressed="false">A: Schedule side</button></div><button class="solo" id="ring">Let the pasta timer ring</button></div>
+<div class="three">
+<section><h2><b>A</b>Switch</h2><p>Files and Schedule stay two pages behind one switch. On Files, the next timer floats at the bottom like a music player.</p><ul><li><b>For:</b> nearest to what you know, and full room for each part. Reads files best on the Mac.</li><li><b>Against:</b> you see one part at a time.</li><li><b>Work:</b> the least.</li></ul></section>
+<section><h2><b>B</b>Board</h2><p>One page to glance at: countdown dials on a shelf, and every file as a small picture of itself.</p><ul><li><b>For:</b> the best looking, and you find things by sight.</li><li><b>Against:</b> fewer files per screen, and a note opens over the board instead of beside it.</li><li><b>Work:</b> about twice A. Most of it is the file pictures.</li></ul></section>
+<section><h2><b>C</b>Timeline</h2><p>One line of time. What is coming stands above Now, what was made stands below it. The Mac also gets the day as a ribbon.</p><ul><li><b>For:</b> the two parts truly become one, and “what happened while I was out” is easy.</li><li><b>Against:</b> finding an old note needs search or Folders, and files start lower on a phone.</li><li><b>Work:</b> about two and a half times A.</li></ul></section>
+</div><div id="rows"></div></main><div id="big" hidden><button>Close</button></div>
+<script>
+const P = /*PAGES*/, Z = { phone: ['Phone', 402, 874, 50], fold: ['Folding phone, open', 951, 640, 40], desktop: ['Mac window', 1440, 900, 22] };
+const root = document.documentElement, all = []; let theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+const tell = (m) => document.querySelectorAll('iframe').forEach((f) => f.contentWindow.postMessage(m, '*'));
+function device(k, z, room) { const [, w, h, r] = Z[z], d = document.createElement('div'), f = document.createElement('iframe'); d.className = 'fit'; f.title = `${k.toUpperCase()}, ${Z[z][0]}`; f.width = w; f.height = h; f.srcdoc = P[k].replace('<html ', `<html data-theme="${theme}" `); d.append(f);
+  d.size = () => { const s = Math.min(1, room(d) / w); f.style.transform = `scale(${s})`; d.style.width = `${w * s}px`; d.style.height = `${h * s}px`; d.style.borderRadius = `${r * s}px`; }; return d; }
+for (const z in Z) { const h = document.createElement('h3'), g = document.createElement('div'); h.textContent = Z[z][0]; g.className = 'three';
+  for (const k in P) { const c = document.createElement('div'), b = document.createElement('button'), d = device(k, z, () => c.clientWidth); c.className = 'dev'; b.textContent = `Open ${k.toUpperCase()} larger`; b.onclick = () => { big.querySelector('.fit')?.remove(); const [, w, hh] = Z[z], x = device(k, z, () => Math.min(innerWidth - 20, (innerHeight - 80) * w / hh)); big.append(x); big.hidden = false; x.size(); big.firstElementChild.focus(); }; c.append(d, b); g.append(c); all.push(d); }
+  rows.append(h, g); }
+const close = () => { big.hidden = true; big.querySelector('.fit')?.remove(); }; big.firstElementChild.onclick = close; addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+const fit = () => { all.forEach((d) => d.size()); big.querySelector('.fit')?.size(); }; addEventListener('resize', fit); fit();
+const look = (t) => { theme = t; root.dataset.theme = t; document.querySelectorAll('#theme button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === t)); tell({ theme: t }); };
+document.querySelectorAll('#theme button').forEach((b) => { b.onclick = () => look(b.dataset.v); }); look(theme); document.querySelectorAll('#side button').forEach((b) => { b.onclick = () => { document.querySelectorAll('#side button').forEach((x) => x.setAttribute('aria-pressed', x === b)); tell({ part: b.dataset.v }); }; });
+ring.onclick = () => tell({ ring: 1 });
+</script></body></html>

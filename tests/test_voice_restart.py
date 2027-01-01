@@ -33,8 +33,7 @@ class Restart(unittest.TestCase):
         svc.agent_targets, svc.race, svc.history = AgentRegistry(), None, SimpleNamespace(add=lambda *a: None)
         svc.quick = svc.haiku = svc.enrollment = None
         svc.no_voice = False
-        svc.audio.chime = lambda *a: None  # no sound and no command: this Mac's own Dispatch may be running
-        svc.config.update({"voice": {"on_wake": ""}})
+        svc.audio.chime = lambda *a: None  # no sound
         svc.models = SimpleNamespace(np=np, torch=None, vad=lambda: SimpleNamespace(reset_states=lambda: None), voices=[], speaker=object(),
                                      asr=object())
         self.live, self.most, self.heard = 0, 0, []

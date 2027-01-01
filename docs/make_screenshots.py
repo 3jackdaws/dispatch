@@ -54,7 +54,6 @@ def load(name):
 
 STATUS = load("status.json")
 STATUS["service"].update(started=NOW - 6 * 3600, uptime=6 * 3600)
-STATUS["voice"]["on_wake"] = STATUS["config"]["voice"]["on_wake"] = f"{HOME}/.local/bin/speak --stop"
 ENDPOINTS = load("v1_endpoints.json")
 for ep in ENDPOINTS["endpoints"] + STATUS["endpoints"]:
     if ep["id"] == "phone":

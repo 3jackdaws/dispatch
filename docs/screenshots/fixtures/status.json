@@ -452,7 +452,7 @@
    "auto_submit": "smart",
    "agent_window": 30.0,
    "submit_sound": "Blow",
-   "on_wake": "/Users/alex/.local/bin/speak --stop",
+   "stop_on_wake": true,
    "terminal": "com.googlecode.iterm2",
    "home_mode": "agent"
   },

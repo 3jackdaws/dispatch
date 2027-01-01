@@ -7,6 +7,7 @@ import os
 
 from .. import places, supervisor
 from . import agent_files, auth, files, push, server
+from .ar import guest
 
 log = logging.getLogger("notes_viewer")
 
@@ -32,6 +33,8 @@ def main():
         log.error("%s", files.MISSING)
     push.Watcher(push.shared).start()
     agent_files.warm()
+    guest.setup_log()
+    guest.shared.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

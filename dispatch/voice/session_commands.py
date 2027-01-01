@@ -219,7 +219,9 @@ def menu(text):
 
 
 def pick(rows, cmd):
-    """The row for the model asked for: its version when one was said, else the newest of its family; None: not there."""
+    """The row for the model asked for: its version when one was said, else the newest of its family; None: not there. A newer one the
+    menu says this Claude Code doesn't support can't be chosen."""
+    rows = [r for r in rows if "not supported" not in r.about.lower()]
     if cmd.arg == "default":
         return next((r for r in rows if r.label.lower().startswith("default")), None)
     found = [(version(r.label) or version(r.about), r) for r in rows if family(r.label) == cmd.arg]

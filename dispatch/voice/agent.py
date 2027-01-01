@@ -8,6 +8,9 @@ after `window` seconds without a prompt, the next one starts with /clear. What i
 context", "switch to sonnet") is session_commands.py, on this Agent. The first time in a directory, Claude Code asks whether to trust it:
 nothing is sent until the user has answered that themselves (screen -r).
 
+The model, effort and prompt cache it starts with are its agent's (agent_list.py). A folder can have more than one agent, with a session
+each: "/Users/me/notes [agent=haiku]" is a place like any folder here (claude_options.py).
+
 Claude Code writes each session's transcript to ~/.claude/projects/<directory, - for /.>/<session>.jsonl
 (/clear starts a new one); Transcript follows the one last active and turns it into messages for the app.
 """
@@ -23,7 +26,7 @@ import tempfile
 import time
 from datetime import datetime
 
-from .. import asks, pasted, prompt_meta
+from .. import asks, claude_options, pasted, prompt_meta
 from .launch import in_home
 
 log = logging.getLogger("dispatch.agent")
@@ -70,12 +73,16 @@ def is_agent(spec):
 
 
 def directory(spec):
-    """The directory an agent: spec runs Claude Code in (see launch.in_home)."""
+    """The directory an agent: spec runs Claude Code in (see launch.in_home), or the place of another agent's session in it (claude_options.py)."""
     return in_home(spec.strip()[len(PREFIX):])
 
 
 def session_name(path):
-    """The screen session's name for a directory: readable, and unique per directory."""
+    """The screen session's name for a directory: readable, and unique per directory, and for each other agent in it."""
+    folder, own = claude_options.split(claude_options.real(path))
+    if own:  # (short: the name is part of a socket's path, which has a limit)
+        base = re.sub(r"[^\w-]+", "-", "-".join([os.path.basename(folder)[:20], *own.values()])).strip("-")[:40]
+        return f"dispatch-{base}-{hashlib.sha1(claude_options.join(folder, own).encode()).hexdigest()[:6]}"
     base = re.sub(r"[^\w-]+", "-", os.path.basename(os.path.normpath(path))).strip("-") or "home"
     return f"dispatch-{base}-{hashlib.sha1(os.path.normpath(path).encode()).hexdigest()[:6]}"
 
@@ -92,11 +99,13 @@ def find_claude():
 class Agent:
     """One directory's Claude Code session. run is subprocess.run's stand-in for tests. name and args are for a
     session that isn't the directory's own (a dispatch work worker: its own screen name, and claude's arguments
-    instead of COMMAND's). asks: the folder of its open questions and of the prompts held for it (asks.py)."""
+    instead of COMMAND's). asks: the folder of its open questions and of the prompts held for it (asks.py). path: a directory or a
+    place (claude_options.py). options(place) -> the model, effort and cache to start with, asked each time it starts; without it, Claude Code's own."""
 
     def __init__(self, path, window=30 * 60, run=subprocess.run, sleep=time.sleep, clock=time.time,
-                 screen=None, claude=None, stamps=STAMPS, name=None, args=None, asks=None):
-        self.path, self.window = path, window
+                 screen=None, claude=None, stamps=STAMPS, name=None, args=None, asks=None, options=None):
+        self.place, self.path, self.window = path, claude_options.folder(path), window
+        self.options = options or (lambda place: {})
         self.run, self.sleep, self.clock = run, sleep, clock
         self.screen = screen or find_screen()
         self.claude = claude or find_claude()
@@ -109,9 +118,10 @@ class Agent:
         return self.run([self.screen, "-S", self.name, "-p", "0", *args], capture_output=True, text=True)
 
     def screen_pid(self):
-        """The process of the running screen session, or None."""
+        """The process of the running screen session, or None. One that crashed leaves its socket, which screen goes on listing as
+        "(Dead ???)", also beside a live one of the same name: that isn't running."""
         out = self.run([self.screen, "-ls", self.name], capture_output=True, text=True).stdout
-        m = re.search(rf"^\s*(\d+)\.{re.escape(self.name)}\s", out, re.M)
+        m = re.search(rf"^\s*(\d+)\.{re.escape(self.name)}\s(?!.*\bdead\b)", out, re.M | re.I)
         return int(m[1]) if m else None
 
     def running(self):
@@ -150,17 +160,59 @@ class Agent:
         """The transcript of the session in the screen: exactly that one when Claude Code says which it is (None until it's
         written), else the folder's last active one."""
         info = self.info()
-        return session_transcript(self.path, info["sessionId"], PROJECTS) if info else latest_transcript(self.path, PROJECTS)
+        return session_transcript(self.path, info["sessionId"], PROJECTS) if info else latest_transcript(self.place, PROJECTS)
 
     def start(self):
         if not self.screen:
             raise OSError("GNU screen isn't installed (brew install screen)")
         if not self.claude:
             raise OSError("can't find the claude command")
+        if os.path.basename(self.path).startswith("@") and not os.path.isdir(self.path):
+            raise OSError(f"there is no agent {os.path.basename(self.path)} any more: choose another one in Settings")
         env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
-        self.run([self.screen, "-dmS", self.name, self.claude, *self.args, *asks.claude_args(self.name)], cwd=self.path, env=env, check=True)
+        options, own = self.options(self.place), self.place != self.path
+        if own:
+            claude_options.keep(self.name, self.place)
+        self.run([self.screen, "-wipe", self.name], capture_output=True, text=True)  # the sockets of ones that crashed
+        self.run([self.screen, "-dmS", self.name, self.claude, *self.args, *claude_options.args(options), *asks.claude_args(
+            self.name, settings=claude_options.settings(options), hooks=claude_options.hook_settings(self.name) if own else None)],
+                 cwd=self.path, env=env, check=True)
+        self.note_options(options)
         self.forget()
         self.sleep(STARTUP_SEC)
+
+    def note_options(self, options):
+        """Keep what the session was started with (no file: nothing of its own)."""
+        path = f"{self.stamp}.options"
+        if options:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(options, f)
+        elif os.path.exists(path):
+            os.unlink(path)
+
+    def outdated(self):
+        """Whether the settings changed since the session started."""
+        try:
+            with open(f"{self.stamp}.options", encoding="utf-8") as f:
+                was = json.load(f)
+        except (OSError, ValueError):
+            was = {}
+        return was != self.options(self.place)
+
+    def renew(self):
+        """Start the session anew, for settings that changed -> whether it was: not while it works, or has something running in the
+        background."""
+        from .. import work
+        if self.status() != "idle" or work.footer_tasks(self.screen_text()):
+            return False
+        self.stop()
+        for _ in range(40):
+            if not self.running():
+                self.start()
+                return True
+            self.sleep(0.2)
+        return False
 
     def screen_text(self):
         """What the session's window shows now."""
@@ -301,7 +353,10 @@ class Agent:
         elif not data.get("raw") and not held:  # (one that was held goes on in the conversation that asked)
             last = self.last_prompt()
             if last is not None and self.clock() - last > self.window:
-                self.type("/clear")
+                if not (self.outdated() and self.renew()):
+                    self.type("/clear")
+                elif self.holding():
+                    return False
         if meta:
             try:
                 prompt_meta.write(text, meta, self.path)
@@ -343,13 +398,17 @@ def session_info(session):
 
 def transcript_dirs(path, projects=PROJECTS):
     """Where Claude Code keeps the transcripts of sessions in path (as given, and with symlinks resolved)."""
-    return [os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", p)) for p in dict.fromkeys([path, os.path.realpath(path)])]
+    return [os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", p)) 
+            for p in dict.fromkeys([claude_options.folder(path), os.path.realpath(claude_options.folder(path))])]
 
 
 def latest_transcript(path, projects=PROJECTS, workers=None):
     """The session transcript in path that was last active (last_active), leaving out dispatch work workers' sessions (they run in the same folders
-    but are sessions of their own; workers: their session ids, default worker_sessions())."""
-    skip = worker_sessions() if workers is None else workers
+    but are sessions of their own; workers: their session ids, default worker_sessions()), and those of the other agents in the
+    folder. Of such an agent's place: its own latest session that has a transcript."""
+    if claude_options.split(path)[1]:
+        return next((t for s in claude_options.sessions(session_name(path)) if (t := session_transcript(path, s, projects))), None)
+    skip = (worker_sessions() if workers is None else workers) | set(claude_options.sessions())
     files = [f for d in transcript_dirs(path, projects) for f in glob.glob(os.path.join(d, "*.jsonl"))
              if os.path.basename(f)[:-len(".jsonl")] not in skip]
     return max(files, key=last_active, default=None)

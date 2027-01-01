@@ -1,0 +1,1324 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dispatch glass on iPhone and iPhone Duo</title>
+<style>
+:root { --p: #dfe3e0; --panel: #f4f6f4; --ink: #18201d; --dim: #4f5b56; --line: rgba(20,30,25,.16); --hot: #c2410c; --teal: #0b6f6a; color-scheme: light; }
+:root[data-theme="dark"] { --p: #0b0d0c; --panel: #181c1a; --ink: #e8ece9; --dim: #a5b0ab; --line: rgba(255,255,255,.16); --hot: #ff9b62; --teal: #5fd8cc; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--p); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+.wrap { max-width: 1440px; margin: 0 auto; padding: 24px clamp(14px, 3vw, 36px) 72px; }
+h1.t { font-size: 25px; line-height: 1.2; margin: 0 0 4px; letter-spacing: -.02em; } .sub { margin: 0 0 18px; color: var(--dim); max-width: 78ch; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-end; padding: 12px 0 14px; border-top: 1px solid var(--line); }
+.grp { display: flex; flex-direction: column; gap: 4px; } .grp > span { font-size: 12px; color: var(--dim); }
+.seg { display: flex; flex-wrap: wrap; border-radius: 11px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); padding: 3px; }
+.seg button, .act { border: 0; background: none; color: var(--ink); font: 500 13.5px/1 inherit; font-family: inherit; min-height: 34px; padding: 0 12px; border-radius: 8px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--p); } .seg button:disabled { opacity: .35; cursor: default; }
+.act { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); min-height: 40px; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.work { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 28px; align-items: start; }
+.stage { position: relative; display: grid; justify-items: center; align-content: start; padding: 26px 0 10px; }
+.fit { position: relative; }
+.device { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: #060707; transition: width .5s, height .5s; box-shadow: 0 0 0 1.5px #6d7471, 0 30px 60px rgba(0,0,0,.28); }
+.screen { position: absolute; left: 11px; top: 11px; overflow: hidden; background: var(--sys); color: var(--sysink); }
+.device { --sys: #f1f2ee; --sysink: #111; } [data-theme="dark"] .device { --sys: #121514; --sysink: #f2f2f2; }
+iframe { position: absolute; border: 0; display: block; background: var(--sys); }
+.sysui { position: absolute; inset: 0; pointer-events: none; font: 600 16px/1 -apple-system, system-ui; }
+.sysui > * { position: absolute; } .cam { background: #000; border-radius: 99px; } .home { height: 5px; border-radius: 3px; background: currentColor; opacity: .85; width: 136px; }
+.bar { background: color-mix(in srgb, var(--sysink) 9%, var(--sys)); border-radius: 22px; height: 44px; display: grid; place-items: center; font: 500 14px/1 -apple-system, system-ui; }
+.round { width: 44px; height: 44px; border-radius: 50%; background: color-mix(in srgb, var(--sysink) 9%, var(--sys)); }
+.kbd { left: 0; right: 0; bottom: 0; background: light-dark(#d6d9de, #2a2c2e); display: flex; flex-direction: column; gap: 9px; padding: 10px 6px 34px; border-radius: 18px 18px 0 0; }
+.kbd div { display: flex; gap: 6px; flex: 1; justify-content: center; } .kbd i { flex: 1; max-width: 88px; border-radius: 7px; background: light-dark(#fff, #5a5d60); font: 400 17px/1 -apple-system, system-ui; display: grid; place-items: center; font-style: normal; color: light-dark(#111, #fff); }
+.kbd i.sp { flex: 5; max-width: none; } .accessory { background: light-dark(#eceef1, #38393b); left: 0; right: 0; height: 44px; }
+.fold { background: repeating-linear-gradient(135deg, rgba(194,65,12,.22) 0 5px, transparent 5px 11px); outline: 1.5px dashed rgba(194,65,12,.8); outline-offset: -1px; }
+.mark { width: 24px; height: 24px; margin: -9px 0 0 -9px; border-radius: 50%; background: #c2410c; color: #fff; font: 700 13px/24px system-ui; text-align: center; box-shadow: 0 0 0 2px #fff; }
+.cap { margin: 12px 0 0; text-align: center; color: var(--dim); font-size: 13.5px; max-width: 72ch; }
+.side h2 { font-size: 16px; margin: 0 0 8px; } .side { padding-top: 18px; }
+.legend { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 11px; } .legend li { display: grid; grid-template-columns: 24px 1fr; gap: 10px; }
+.legend i { width: 22px; height: 22px; border-radius: 50%; background: #c2410c; color: #fff; font: 700 12px/22px system-ui; text-align: center; font-style: normal; } .legend b { display: block; } .legend span { color: var(--dim); font-size: 14px; line-height: 1.42; display: block; }
+.facts { font-size: 14px; color: var(--dim); border-top: 1px solid var(--line); padding-top: 12px; margin: 0; } .facts b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.doc { margin-top: 34px; border-top: 1px solid var(--line); padding-top: 8px; max-width: 1080px; } .doc h2 { font-size: 20px; margin: 30px 0 8px; letter-spacing: -.01em; } .doc p, .doc li { max-width: 80ch; } .doc li + li { margin-top: 6px; }
+.tw { overflow-x: auto; } table { border-collapse: collapse; font-size: 14px; min-width: 640px; width: 100%; } th, td { text-align: left; vertical-align: top; padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); } th { color: var(--dim); font-weight: 600; } td:not(:last-child) { font-variant-numeric: tabular-nums; }
+a { color: var(--teal); } code { font: .88em ui-monospace, Menlo, monospace; } pre { overflow: auto; padding: 14px; background: var(--panel); border-radius: 12px; font: 13px/1.5 ui-monospace, Menlo, monospace; box-shadow: inset 0 0 0 1px var(--line); }
+@media (max-width: 1000px) { .work { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .device { transition: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 class="t">Dispatch glass on iPhone and iPhone Duo</h1>
+  <p class="sub">The page in each device is a real web page at that size, with the app's own stylesheet, so its layout rules run as they would on the phone. The notes and messages are made up. Tap inside it: tabs, notes, sub-agents, the message box.</p>
+  <div class="controls" id="controls"></div>
+  <div class="work">
+    <div class="stage" id="stage"><div class="fit" id="fit"><div class="device" id="device"><div class="screen" id="screen"><iframe id="frame" title="Dispatch in the device"></iframe><div class="sysui" id="sysui"></div></div></div></div><p class="cap" id="cap"></p></div>
+    <aside class="side"><h2 id="lh">Where the glass is</h2><ol class="legend" id="legend"></ol><p class="facts" id="facts"></p></aside>
+  </div>
+  <div class="doc">
+<h2>How each Duo layout works</h2>
+<ul>
+<li><b>Closed.</b> One column, and little height. On the Agent page and in a note, the tabs fold into one round button at the bottom left, with the message box beside it. In Safari the conversation gets 438 pt of height instead of 299.</li>
+<li><b>Closed, with the keyboard.</b> The title and the hint line step aside, so only the message box and the conversation remain. The text box shows up to three lines.</li>
+<li><b>Open and wide.</b> Two columns that meet on the fold: notes list and note, or sub-agents and conversation. The middle 40 pt holds no text or buttons, so it also works half folded.</li>
+<li><b>Open and upright.</b> The same two columns, with more room for the note or conversation. The fold runs across the page here, so scrolling text crosses it, but no floating control sits on it.</li>
+<li><b>Half the screen, or closed and sideways.</b> Same as closed.</li>
+<li><b>With a side strip.</b> If iOS gives the Home Screen app the strip beside the camera, the tabs stand upright in it, where Apple puts its own.</li>
+</ul>
+
+<h2>Opening or closing it mid-use</h2>
+<p>It is one page that changes size, not a new page. The message you are typing stays, and its box is measured again for the new width. The place in a note or conversation is kept by the paragraph you were reading. "Open the phone" above types half a message and does it.</p>
+
+<h2>What the glass costs</h2>
+<p>At most two layers are blurred at once; today it is three. The blur is 14 px instead of 24, covers less of the page, and nothing animates it. The colour behind the page is a plain gradient. While the sub-agents sheet is open, only the sheet is blurred.</p>
+<div class="tw"><table><thead><tr><th>Agent page</th><th>Height for the conversation, today</th><th>With glass</th><th>Blurred area, today</th><th>With glass</th></tr></thead><tbody>
+<tr><td>iPhone</td><td>511 pt (247 with the keyboard)</td><td>557 pt (303 with the keyboard)</td><td>26%, 3 layers</td><td>18%, 2 layers</td></tr>
+<tr><td>Duo closed</td><td>299 pt (109 with the keyboard)</td><td>438 pt (258 with the keyboard)</td><td>36%, 3 layers</td><td>11%, 2 layers</td></tr>
+<tr><td>Duo open, wide</td><td>284 pt (2 with the keyboard)</td><td>398 pt (155 with the keyboard)</td><td>39%, 3 layers</td><td>13%, 2 layers</td></tr>
+<tr><td>Duo open, upright</td><td>566 pt (264 with the keyboard)</td><td>680 pt (320 with the keyboard)</td><td>27%, 3 layers</td><td>9%, 2 layers</td></tr>
+<tr><td>Duo closed, sideways</td><td>87 pt (0 with the keyboard)</td><td>226 pt (116 with the keyboard)</td><td>57%, 3 layers</td><td>18%, 2 layers</td></tr>
+<tr><td>Half the screen</td><td>290 pt (90 with the keyboard)</td><td>429 pt (239 with the keyboard)</td><td>37%, 3 layers</td><td>11%, 2 layers</td></tr>
+</tbody></table></div>
+
+<h2>Problems in today's layout on the Duo</h2>
+<p>Found by running the real app, with made-up notes, in WebKit 27.2 at these sizes.</p>
+<ol>
+<li><b>Open, it is still the phone layout.</b> The two-column layout starts at 1000 pt and the Duo's widest page is 951, so everything is one stretched column with a message box as wide as the screen.</li>
+<li><b>A half-typed message gets cut off.</b> Two lines that need 89 pt stay in a 44 pt box after closing the phone. After opening it, the box stays too tall. The cause is that the box is only measured while typing.</li>
+<li><b>Closed, the bars take half the page.</b> Title, sub-agents, message box and tabs use 281 of 580 pt. With the keyboard open, about 109 pt is left.</li>
+<li><b>Open and wide with the keyboard, almost nothing is left</b> of the conversation: about 2 pt, if the keyboard is as tall as I estimate.</li>
+<li><b>Closed and sideways, the sub-agents panel opens past the top of the page</b>, over the title.</li>
+<li><b>The place in a note drifts</b> each time the phone opens or closes, by about a paragraph in my test.</li>
+<li><b>Small targets.</b> Back is 20 × 38 pt, Raw and Download are 33 pt high, the microphone is 40 pt, and folder links are 20 pt high.</li>
+<li><b>Faint grey text.</b> File details, times and tab names have 2.6:1 contrast on white; 4.5:1 is the usual minimum.</li>
+<li><b>Narrow tables split words.</b> In a note on the closed Duo, a column headed “Day” wraps as “Da / y”.</li>
+</ol>
+
+<h2>Device numbers</h2>
+<div class="tw"><table><thead><tr><th>What</th><th>Number</th><th>How sure</th></tr></thead><tbody>
+<tr><td>Displays</td><td>5.4 in, 1398 × 2034 px, 460 ppi; 7.6 in, 1878 × 2670 px, 430 ppi</td><td>Confirmed: <a href="https://www.apple.com/iphone-duo/specs/">Apple's specs</a></td></tr>
+<tr><td>Safari page, closed</td><td>382 × 580 upright, 594 × 368 sideways (618 and 406 high once its controls shrink)</td><td>Confirmed: <a href="https://webkit.org/blog/18486/webkit-features-for-safari-27-1/">WebKit</a></td></tr>
+<tr><td>Safari page, open</td><td>951 × 585 wide, 669 × 867 upright, 385 × 571 for half the screen</td><td>Confirmed: WebKit, same post</td></tr>
+<tr><td>Whole display in points</td><td>Closed 466 × 678; open 951 × 669</td><td>Measured in Apple's simulator by others: <a href="https://safearea.info/iphone-duo">safearea.info</a>, <a href="https://individuation.dev/guides/iphone-duo-screen-sizes/">individuation.dev</a>. The first guess of 626 × 890 was wrong: the open screen draws 2007 × 2853 px and scales down.</td></tr>
+<tr><td>Safe areas in full-screen apps</td><td>Closed and open wide: 84 right, 34 bottom. Open upright: 82 top, 34 bottom</td><td>Measured in the simulator, same sources. For native apps, not web pages.</td></tr>
+<tr><td>Camera</td><td>Closed: a 37 pt circle at the top right. Open: under the display, hidden until used</td><td>Behaviour: <a href="https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo">Apple's design guide</a>. Size: simulator.</td></tr>
+<tr><td>Fold</td><td>40 pt across the middle, kept clear only when half folded</td><td>Behaviour: Apple's guide. Size: simulator.</td></tr>
+<tr><td>Safari and the side strip</td><td>A page can't draw there yet, and Safari fills it with the page's background colour</td><td>Confirmed: WebKit, same post</td></tr>
+<tr><td>Fold information for web pages</td><td>Two features, both off unless the user turns on Safari's feature flags</td><td>Confirmed: WebKit, same post. So this design doesn't depend on them.</td></tr>
+<tr><td>Reduce transparency</td><td>Safari on iPhone doesn't tell web pages</td><td><a href="https://caniuse.com/wf-prefers-reduced-transparency">Can I use</a>. The app needs its own switch. Increase contrast does reach the page.</td></tr>
+<tr><td>Home Screen app on the Duo, keyboard heights, Safari's bar over the keyboard, the bottom inset in Safari when open</td><td>As drawn</td><td>My estimates. I found no published figures.</td></tr>
+<tr><td>iPhone 18 Pro</td><td>402 × 874, 62 top, 34 bottom</td><td>Measured by <a href="https://screens.guide/">screens.guide</a></td></tr>
+</tbody></table></div>
+
+<h2>Only a real phone can settle</h2>
+<ul>
+<li>How the glass looks and scrolls in Safari, and what it does to the battery. The blur in these pictures was drawn by Chrome.</li>
+<li>What size and insets iOS gives the Home Screen app on the Duo, closed and open.</li>
+<li>Whether the keyboard and the text cursor stay put when the phone is opened or closed while typing.</li>
+<li>How tall the keyboard is in each position, and how much of the page is left.</li>
+<li>Whether the glass is readable outdoors, and how the crease looks beside the middle gap.</li>
+</ul>
+<p>To try the page alone on a phone, serve this folder and open <code>index.html?page=agent</code> (or <code>list</code>, <code>note</code>). It then uses the phone's own size, insets and keyboard.</p>
+
+  </div>
+</div>
+<script type="text/plain" id="page-css">/* Calm Well: a soft page, white wells for what matters, teal for the one thing to press; glass only where something
+   floats over the page (the composer, the phone's tab bar). The older names (--panel, --fg, ...) still work. */
+:root {
+  --bg: #f1f2ee;
+  --side: #e9ebe6;
+  --well: #fff;
+  --well-2: #f7f8f5;
+  --rim: rgba(20, 30, 25, 0.09);
+  --rim-2: rgba(20, 30, 25, 0.14);
+  --ink: #1b2320;
+  --ink-2: #5d6964;
+  --ink-3: #98a29d;
+  --teal: #0d7f7a;
+  --teal-soft: #dff1ee;
+  --ok: #1d8a4e;
+  --bad: #cc3b31;
+  --warn: #a86d12;
+  --glass: rgba(246, 247, 243, 0.72);
+  --glass-rim: rgba(255, 255, 255, 0.9);
+  --code: #f3f5f2;
+  --code-ink: #24302b;
+  --shadow: 0 1px 2px rgba(20, 30, 25, 0.05);
+  color-scheme: light;
+
+  --panel: var(--well);
+  --fg: var(--ink);
+  --muted: var(--ink-2);
+  --line: var(--rim-2);
+  --accent: var(--teal);
+  --code-bg: var(--code);
+  --bar-bg: var(--glass);
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --radius: 16px;
+  --top: 52px;
+  --menu-w: min(280px, 82vw);
+  /* the space under the composer: most of the home indicator's inset is given back */
+  --bottom: max(4px, calc(var(--sab) - 26px));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121514; --side: #0e1110; --well: #1b1f1d; --well-2: #171a19;
+    --rim: rgba(255, 255, 255, 0.07); --rim-2: rgba(255, 255, 255, 0.12);
+    --ink: #e8ece9; --ink-2: #98a39e; --ink-3: #5f6a65;
+    --teal: #4fd1c5; --teal-soft: rgba(79, 209, 197, 0.12);
+    --ok: #4cd38a; --bad: #ff6b61; --warn: #f0b75a;
+    --glass: rgba(30, 33, 32, 0.7); --glass-rim: rgba(255, 255, 255, 0.12);
+    --code: #111413; --code-ink: #dfe6e2; --shadow: none;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121514; --side: #0e1110; --well: #1b1f1d; --well-2: #171a19;
+  --rim: rgba(255, 255, 255, 0.07); --rim-2: rgba(255, 255, 255, 0.12);
+  --ink: #e8ece9; --ink-2: #98a39e; --ink-3: #5f6a65;
+  --teal: #4fd1c5; --teal-soft: rgba(79, 209, 197, 0.12);
+  --ok: #4cd38a; --bad: #ff6b61; --warn: #f0b75a;
+  --glass: rgba(30, 33, 32, 0.7); --glass-rim: rgba(255, 255, 255, 0.12);
+  --code: #111413; --code-ink: #dfe6e2; --shadow: none;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { height: 100%; margin: 0; background: var(--bg); }
+/* the page is the whole screen (fixed, so the home-screen app's bottom edge is the device's, not the document's):
+   the top bar starts under the status bar; the composer and the tab bar float over the bottom of the page */
+body {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* the tab bar's height, and the composer's (app.js measures it) */
+  --tab-h: calc(54px + max(6px, calc(var(--sab) - 8px)));
+  --dock-h: 0px;
+}
+body.kb { --tab-h: 0px; }
+a { color: var(--teal); text-decoration: none; }
+button, input { font: inherit; }
+@media (display-mode: standalone) {
+  body { bottom: auto; height: 100dvh; }
+}
+.muted { color: var(--ink-2); }
+.pad { padding: 16px; }
+.small { font-size: 13px; }
+svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.ico { display: inline-grid; place-items: center; flex: none; }
+
+/* the top bar: on a phone a section's own page has the large title, a page inside it the usual small one and back */
+.topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(var(--top) + var(--sat));
+  padding: var(--sat) max(16px, var(--sar)) 0 max(16px, var(--sal));
+  background: var(--bg);
+  position: relative;
+  z-index: 2;
+}
+body.has-back .topbar { border-bottom: 1px solid var(--rim); }
+.topbar h1 {
+  font-size: 17px;
+  font-weight: 650;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body:not(.has-back) { --top: 60px; }
+body:not(.has-back) .topbar h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; padding-top: 6px; }
+.actions { display: flex; gap: 8px; align-items: center; }
+.icon-btn {
+  border: 0;
+  background: none;
+  color: var(--teal);
+  font-size: 30px;
+  line-height: 1;
+  padding: 4px 8px 4px 0;
+  cursor: pointer;
+}
+.btn {
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--rim-2), var(--shadow);
+  background: var(--well);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn.primary { background: var(--teal); color: #000; box-shadow: none; }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.danger { color: var(--bad); }
+
+/* the sections: on a phone the tab bar at the bottom (the Mac's own tabs in the menu its Mac tab opens), on a wide
+   screen a sidebar */
+.menu-btn { display: none; }
+.menu-btn svg { width: 24px; height: 24px; fill: currentColor; }
+.scrim {
+  position: fixed; inset: 0; z-index: 9; background: rgba(0, 0, 0, 0.35);
+  opacity: 0; pointer-events: none; transition: opacity 0.2s;
+}
+.scrim.open { opacity: 1; pointer-events: auto; }
+.menu {
+  position: fixed; top: 0; bottom: 0; left: 0; z-index: 10; width: calc(var(--menu-w) + var(--sal));
+  display: flex; flex-direction: column; gap: 2px; overflow-y: auto; overscroll-behavior: contain;
+  padding: calc(var(--sat) + 8px) 10px max(12px, var(--sab)) calc(10px + var(--sal));
+  background: var(--side); border-right: 1px solid var(--rim); box-shadow: 0 0 24px rgba(0, 0, 0, 0.2);
+  transform: translateX(-105%); visibility: hidden; transition: transform 0.2s, visibility 0s 0.2s;
+}
+.menu.open { transform: none; visibility: visible; transition: transform 0.2s; }
+.menu.dragging { transition: none; }
+.brand { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 8px 16px; font-size: 15px; font-weight: 700; }
+.brand .logo { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--teal); color: #000; }
+.brand .logo svg.i { width: 16px; height: 16px; }
+.menu-head { margin: 0; padding: 18px 10px 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.05em; }
+.menu a {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 9px;
+  color: var(--ink-2); font-size: 16px; font-weight: 500;
+}
+.menu a:active { background: var(--well-2); }
+.menu .mac-only { display: none; }
+body.on-mac .menu a.mac-only { display: flex; }
+body.on-mac .menu p.mac-only { display: block; }
+/* the selected section: a well under it and a teal icon; the focus ring is for the keyboard only */
+.menu a.on { background: var(--well); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); }
+.menu a.on svg.i { color: var(--teal); }
+.menu .nbadge { margin-left: auto; min-width: 18px; padding: 1px 6px; border-radius: 9px; font-size: 11px; font-weight: 700; text-align: center; background: var(--teal-soft); color: var(--teal); }
+.menu-foot { display: none; }
+.menu a:focus { outline: none; }
+.menu a:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+@media (display-mode: standalone) {
+  .menu, .scrim { bottom: auto; height: 100dvh; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu, .menu.open, .scrim { transition: none; }
+}
+
+.tabbar {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; height: var(--tab-h);
+  display: flex; align-items: flex-start; justify-content: space-around;
+  padding: 6px max(8px, var(--sar)) 0 max(8px, var(--sal));
+  background: var(--glass); box-shadow: inset 0 1px 0 var(--rim);
+  -webkit-backdrop-filter: saturate(1.6) blur(24px); backdrop-filter: saturate(1.6) blur(24px);
+}
+body.kb .tabbar { display: none; }
+.tabbar a, .tabbar button {
+  flex: 1 1 0; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; padding: 2px 0;
+  border: 0; background: none; color: var(--ink-3); font-size: 10.5px; font-weight: 600; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.tabbar svg.i { width: 24px; height: 24px; }
+.tabbar a.on { color: var(--teal); }
+.tabbar .mac-only { display: none; }
+body.on-mac .tabbar .mac-only { display: flex; }
+
+.app {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-left: max(0px, var(--sal));
+  padding-right: max(0px, var(--sar));
+  padding-bottom: calc(var(--tab-h) + 8px);
+}
+body.in-session .app, body.to-worker .app { padding-bottom: calc(var(--tab-h) + var(--dock-h)); }
+.column { max-width: 820px; margin: 0 auto; padding: 8px 16px 32px; }
+
+/* folder listing: one well, a row per entry with a coloured tile for its kind */
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 13px; color: var(--ink-2); margin: 0 4px 10px; word-break: break-all; }
+.crumbs a { color: var(--ink-2); }
+.crumbs a:hover { color: var(--teal); }
+.crumbs b { color: var(--ink); font-weight: 600; }
+.crumbs .sep { display: grid; color: var(--ink-3); }
+.crumbs .sep svg.i { width: 12px; height: 12px; }
+.file-path { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; font-size: 12.5px; color: var(--ink-2); margin: 0 0 14px; }
+.file-path > :first-child { overflow-wrap: anywhere; min-width: 0; }
+.list { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: var(--radius); overflow: hidden; }
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--rim);
+  color: var(--ink);
+  min-height: 58px;
+}
+.row:first-child { border-top: 0; }
+.row:active { background: var(--well-2); }
+.row .main { flex: 1; min-width: 0; }
+.row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; font-size: 15px; }
+.row .meta { font-size: 12.5px; color: var(--ink-3); margin: 0; }
+.row .chev { color: var(--ink-3); font-size: 20px; }
+.ftile {
+  flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px;
+  color: #fff; background: #7b8681;
+}
+.ftile svg.i { width: 17px; height: 17px; }
+.ftile.folder { background: #3a9f98; }
+.ftile.markdown { background: #7d5bc6; }
+.ftile.html { background: #d4702a; }
+.ftile.image { background: #2f8b55; }
+.ftile.pdf { background: #c8463d; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink-2);
+  background: var(--well-2);
+  box-shadow: inset 0 0 0 1px var(--rim);
+  border-radius: 999px;
+  padding: 5px 9px;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+.pill.ok, .pill.live { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: none; }
+.pill.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); box-shadow: none; }
+.pill.running { color: var(--teal); background: var(--teal-soft); box-shadow: none; }
+
+/* search: a box with a lens; what it finds are rows, each with the line it was found on */
+.search {
+  display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; margin: 0 0 12px; border-radius: 12px;
+  background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); color: var(--ink-3);
+}
+.search svg.i { width: 16px; height: 16px; }
+.search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font: inherit; font-size: 15px; color: var(--ink); }
+.search input::placeholder { color: var(--ink-3); }
+.search:focus-within { box-shadow: inset 0 0 0 1.5px var(--teal); }
+.search kbd { font: 600 11px var(--mono); padding: 2px 6px; border-radius: 6px; background: var(--well-2); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--rim); }
+.top-search { display: none; }
+.row .found { font-size: 13px; color: var(--ink-2); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* beside a note (a wide screen): its headings, and the notes that link to it */
+.outline { padding: 28px 18px; font-size: 13px; position: sticky; top: 0; align-self: start; max-height: 100%; overflow: auto; }
+.outline .ohead { margin: 0 0 6px; padding: 0 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); }
+.outline nav { display: flex; flex-direction: column; gap: 1px; margin-bottom: 22px; }
+.outline nav a { padding: 4px 8px; border-radius: 7px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline nav a.lv3 { padding-left: 20px; }
+.outline nav a:hover { color: var(--ink); }
+.outline nav a.on { color: var(--teal); background: var(--teal-soft); font-weight: 600; }
+.outline .blink { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); color: var(--ink); }
+.outline.below { position: static; max-height: none; overflow: visible; padding: 18px 0 8px; margin-top: 26px; border-top: 1px solid var(--rim); }
+.outline.below:not(:has(nav, .blink)) { display: none; }
+.outline.below summary { cursor: pointer; padding: 6px 8px; margin-bottom: 4px; list-style: none; }
+.outline.below summary::-webkit-details-marker { display: none; }
+.outline.below summary::after { content: " ▸"; }
+.outline.below details[open] summary::after { content: " ▾"; }
+.outline.below nav a { padding: 7px 8px; white-space: normal; }
+.outline .blink span { color: var(--ink-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+/* rendered markdown */
+.md { overflow-wrap: anywhere; line-height: 1.6; }
+.md > :first-child { margin-top: 0; }
+.md h1, .md h2, .md h3, .md h4 { line-height: 1.25; margin: 1.4em 0 0.5em; letter-spacing: -0.01em; }
+.md h1 { font-size: 1.75em; font-weight: 700; }
+.md h2 { font-size: 1.3em; font-weight: 650; padding-bottom: 0.25em; border-bottom: 1px solid var(--rim); }
+.md h3 { font-size: 1.1em; font-weight: 650; }
+.md p, .md ul, .md ol, .md blockquote, .md table, .md pre { margin: 0.7em 0; }
+.md ul, .md ol { padding-left: 1.5em; }
+.md li + li { margin-top: 0.25em; }
+.md li::marker { color: var(--ink-3); }
+.md input[type="checkbox"] { margin-right: 0.4em; accent-color: var(--teal); }
+.md li:has(> input[type="checkbox"]) { list-style: none; margin-left: -1.2em; }
+.md blockquote { color: var(--ink-2); background: var(--well-2); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 12px; padding: 2px 16px; margin-left: 0; margin-right: 0; }
+.md code { font-family: var(--mono); font-size: 0.86em; background: var(--code); color: var(--code-ink); padding: 0.15em 0.4em; border-radius: 6px; }
+.md pre { background: var(--code); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 12px; padding: 12px 14px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.md pre code { background: none; padding: 0; font-size: 13px; }
+.md table { display: block; overflow-x: auto; border-collapse: collapse; max-width: 100%; font-size: 0.94em; }
+.md th, .md td { border-bottom: 1px solid var(--rim); padding: 7px 12px 7px 0; text-align: left; }
+.md th { color: var(--ink-2); font-weight: 600; border-bottom-color: var(--rim-2); }
+.md img { max-width: 100%; height: auto; border-radius: 10px; }
+.md hr { border: 0; border-top: 1px solid var(--rim); margin: 1.5em 0; }
+.md strong { font-weight: 650; }
+
+.text-view {
+  margin: 0;
+  padding: 14px 16px;
+  font: 13px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 16px; text-align: center; }
+.image-view { display: block; max-width: 100%; margin: 0 auto; padding: 12px; }
+.fill { width: 100%; height: 100%; min-height: 0; border: 0; display: block; background: #fff; }
+.frame-wrap { position: absolute; inset: 0; }
+.app.full { overflow: hidden; position: relative; }
+.app.full > .fill { position: absolute; inset: 0; }
+
+/* ---- the conversation (agent.js): what was said in a well, the steps as tiles, the answer flat on the page ---- */
+.chat { padding: 4px 16px 24px; }
+.turn { display: flex; flex-direction: column; margin: 18px 0; max-width: 100%; }
+.turn.user { align-items: flex-end; }
+.turn.assistant, .turn.report { align-items: stretch; }
+.bubble { border-radius: 18px; padding: 11px 16px; max-width: 88%; }
+.turn.user .bubble {
+  background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow);
+  font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* a prompt sent and not yet in the transcript (app.js, renderAgent: waiting) */
+.turn.pending .bubble { opacity: 0.6; }
+.bubble.answer { max-width: 100%; padding: 0 2px; border-radius: 0; font-size: 16px; line-height: 1.6; }
+.turn .steps + .bubble.answer { margin-top: 12px; }
+.turn .stamp { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-3); margin: 6px 4px 0; }
+.turn .stamp .ico svg.i { width: 13px; height: 13px; }
+.turn.user .stamp { margin-right: 8px; }
+
+/* a turn's steps: a quiet list, a tile per step; a Bash call opens to its command and output */
+.steps {
+  display: flex; flex-direction: column; background: var(--well-2); box-shadow: inset 0 0 0 1px var(--rim);
+  border-radius: 14px; padding: 4px; font-size: 13px; color: var(--ink-2);
+}
+.steps + .steps { margin-top: 8px; }
+.step { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px; min-height: 38px; border-radius: 10px; min-width: 0; }
+details.step { display: block; padding: 0; }
+details.step > summary { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px; min-height: 38px; cursor: pointer; list-style: none; border-radius: 10px; }
+details.step > summary::-webkit-details-marker { display: none; }
+details.step > summary:hover, .step.fold:hover { background: var(--well); }
+.tile {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
+  background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); color: var(--ink-2);
+}
+.tile svg.i { width: 15px; height: 15px; }
+.tile.wk { width: 32px; height: 32px; border-radius: 10px; background: var(--teal-soft); color: var(--teal); box-shadow: none; }
+.tile.wk svg.i { width: 18px; height: 18px; }
+.what { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
+.what b { color: var(--ink); font-weight: 600; flex: none; }
+.what code, .what span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.what code { font: 12px var(--mono); color: var(--ink-2); }
+.step.fold { width: 100%; border: 0; background: none; color: var(--ink-2); font: inherit; text-align: left; cursor: pointer; }
+.step.fold .tiles { display: flex; flex: none; }
+.step.fold .tiles .tile { width: 22px; height: 22px; border-radius: 7px; }
+.step.fold .tiles .tile + .tile { margin-left: -8px; }
+.step.fold .tiles svg.i { width: 12px; height: 12px; }
+.step.fold .what { color: var(--ink-2); font-weight: 500; }
+.clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+.step > .ico, details.step > summary > .ico { color: var(--ink-3); }
+.step > .ico svg.i, summary > .ico svg.i { width: 16px; height: 16px; }
+details.step[open] > summary > .ico:last-child { transform: rotate(180deg); }
+.io { margin: 2px 6px 8px 42px; border-radius: 10px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--rim); background: var(--code); }
+.io pre {
+  margin: 0; padding: 8px 12px; max-height: 320px; overflow: auto; color: var(--code-ink);
+  font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.io .tool-command { font-weight: 600; border-bottom: 1px solid var(--rim); }
+.io .tool-output.bad { color: var(--bad); }
+.tool-pending { padding: 8px 12px; font-style: italic; color: var(--ink-3); }
+.spin {
+  flex: none; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--rim-2); border-top-color: var(--teal); animation: nv-spin 0.9s linear infinite;
+}
+@keyframes nv-spin { to { transform: rotate(360deg); } }
+.working { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-2); margin: 4px 4px 16px; }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+
+/* a worker's report to the agent (agent.js reportNode): one line until tapped; its title opens the worker's session */
+.report-card { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: var(--radius); font-size: 14px; }
+.report-card summary { display: flex; align-items: center; gap: 12px; padding: 10px 14px 10px 10px; min-height: 54px; cursor: pointer; list-style: none; }
+.report-card summary::-webkit-details-marker { display: none; }
+.report-card summary > .ico { color: var(--ink-3); }
+.report-card[open] summary > .ico { transform: rotate(180deg); }
+.rmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rtop { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.rtop .name { min-width: 0; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rtop a.name:hover { color: var(--teal); }
+.report-card .clip { font-size: 13px; color: var(--ink-2); }
+.report-card[open] .clip { display: none; }
+.report-full { padding: 0 16px 14px 54px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; color: var(--ink-2); }
+.more { display: block; margin: 0 auto 12px; }
+
+/* a session command (agent.js commandNode): a plate across the middle of the conversation, so it isn't taken for a prompt */
+.turn.command { align-items: center; margin: 22px 0; }
+.command-card {
+  display: flex; align-items: center; gap: 12px; max-width: 100%; min-width: min(300px, 100%); padding: 10px 14px 10px 10px;
+  border-radius: var(--radius); background: var(--teal-soft); font-size: 14px;
+}
+.command-card .tile.wk { background: var(--well); }
+.cmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow-wrap: anywhere; }
+.cmain b { font-size: 15px; font-weight: 600; color: var(--ink); }
+.cdetail { font-size: 13px; color: var(--ink-2); }
+.csrc { font-size: 12px; color: var(--ink-2); }
+.command-card .okmark { flex: none; color: var(--ok); }
+.command-card .okmark svg.i { width: 18px; height: 18px; }
+.turn.command.failed .command-card { background: color-mix(in srgb, var(--bad) 10%, var(--well)); }
+.turn.command.failed .tile.wk { color: var(--bad); }
+
+/* what's being said to the agent, as a bubble after the conversation (app.js startLive) */
+.live-turn { margin: 0 0 14px; padding: 0 16px; }
+.live-turn[hidden] { display: none; }
+.live-turn .bubble .partial { opacity: 0.6; }
+.sub-report .md { max-height: 40vh; overflow: auto; font-size: 14px; }
+.sub-report .md > :first-child { margin-top: 0; }
+
+/* voice tab: the service and the endpoints, as wells */
+.card { background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.card-head > span:first-child { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink-3); flex: 0 0 auto; }
+.dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--bad); }
+.meta { font-size: 13px; color: var(--ink-2); margin-top: 4px; overflow-wrap: anywhere; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.section { font-size: 12px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.05em; margin: 22px 4px 8px; }
+.note { color: var(--ink-2); margin: 0 4px 12px; }
+.lede { margin: 0 4px 12px; max-width: 70ch; }
+/* the service and each endpoint: a tile, the name with what it is under it, then a pill for its state */
+.ep-top { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ep-name { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.ep-name b { font-weight: 600; font-size: 15px; }
+.ep-name span { font-size: 12.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-top .pill { margin: 0; text-transform: uppercase; letter-spacing: 0.06em; font-size: 10.5px; font-weight: 700; }
+.pill.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); box-shadow: none; }
+.tile.big { width: 42px; height: 42px; border-radius: 12px; }
+.tile.big svg.i { width: 21px; height: 21px; }
+.tile.big.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: none; }
+.tile.big.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); box-shadow: none; }
+.tile.big.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); box-shadow: none; }
+.svc .btn { display: inline-flex; align-items: center; gap: 6px; }
+.svc .btn svg.i { width: 14px; height: 14px; }
+.wave { flex: none; display: inline-flex; gap: 3px; align-items: center; height: 18px; color: var(--teal); }
+.wave i { width: 2.5px; height: 6px; border-radius: 2px; background: currentColor; animation: nv-wave 0.9s ease-in-out infinite; }
+.wave i:nth-child(2) { animation-delay: -0.3s; }
+.wave i:nth-child(3) { animation-delay: -0.55s; }
+.wave i:nth-child(4) { animation-delay: -0.15s; }
+.wave i:nth-child(5) { animation-delay: -0.7s; }
+@keyframes nv-wave { 50% { height: 17px; } }
+@media (prefers-reduced-motion: reduce) { .wave i { animation: none; } }
+.wave.lv i { animation: none; height: 4px; transition: height 0.14s linear; } /* real levels (app.js followLevels) */
+
+/* the Voice page's top: what is being said, in a well, and under it who is listening (app.js liveWell) */
+.live { background: var(--well-2); border-radius: 22px; padding: 6px; box-shadow: inset 0 0 0 1px var(--rim); margin-bottom: 16px; }
+.cwell { display: flex; gap: 12px; align-items: center; background: var(--well); padding: 14px 16px; border-radius: 18px;
+  box-shadow: inset 0 0 0 1px var(--rim); min-height: 56px; }
+.cwell .glyph { flex: none; display: grid; place-items: center; color: var(--ink-3); align-self: flex-start; padding-top: 2px; }
+.live.listening .cwell .glyph { color: var(--teal); }
+.cwell .glyph svg.i { width: 20px; height: 20px; }
+.cwell .words { flex: 1; min-width: 0; font-size: 17px; line-height: 1.4; overflow-wrap: anywhere; }
+.cwell .words.ph { color: var(--ink-3); font-size: 15.5px; }
+.cwell .partial { color: var(--ink-3); }
+.caret { display: inline-block; width: 2px; height: 1.1em; margin-left: 2px; vertical-align: -0.18em; background: var(--teal);
+  animation: nv-caret 1s steps(1) infinite; }
+@keyframes nv-caret { 50% { opacity: 0; } }
+.cbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; padding: 7px 12px 5px;
+  font-size: 13px; color: var(--ink-2); }
+.cbar b { color: var(--ink); font-weight: 600; }
+.cbar .sep { width: 3px; height: 3px; border-radius: 50%; background: var(--rim-2); }
+.ep { padding: 14px 16px; border-top: 1px solid var(--rim); }
+.ep:first-child { border-top: 0; }
+.ep.listening .ep-top .tile { color: var(--teal); }
+.ep.offline { opacity: 0.55; }
+.ep.muted .ep-name b { color: var(--ink-2); }
+.ep-top .switch { margin-left: 4px; }
+.ep-msg { margin: 6px 0 0 54px; font-size: 12px; color: var(--warn); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.switch { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; color: var(--ink-2); cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.track { position: relative; width: 42px; height: 26px; border-radius: 13px; background: var(--rim-2); flex: 0 0 auto; transition: background 0.2s; }
+.track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); transition: transform 0.2s; }
+.switch input:checked + .track { background: var(--bad); }
+.switch input:checked + .track::after { transform: translateX(16px); }
+.switch input:focus-visible + .track { outline: 2px solid var(--teal); outline-offset: 2px; }
+.switch input:disabled + .track { opacity: 0.5; }
+.pill.muted-pill { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); box-shadow: none; }
+
+/* schedule: one well, a row each: its kind and due time on top, what and where under it, the time left large on the
+   right; one due soon tinted */
+.sitem {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: start;
+  padding: 14px 18px; border-top: 1px solid var(--rim);
+}
+.sitem:first-child { border-top: 0; }
+.sitem > :not(.sright) { grid-column: 1; }
+.sitem.soon { background: var(--teal-soft); }
+.s-top { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
+.s-top .tile { color: var(--teal); }
+.s-top .sk { flex: 1; min-width: 0; font-weight: 600; letter-spacing: 0.03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-due { font-variant-numeric: tabular-nums; }
+.sitem .stitle { margin-top: 6px; font-weight: 500; font-size: 15px; overflow-wrap: anywhere; }
+.sitem .meta { margin-top: 2px; font-size: 12.5px; color: var(--ink-2); }
+.s-foot { display: flex; align-items: center; gap: 14px; margin-top: 4px; min-width: 0; }
+.s-foot .meta { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.ghost { background: transparent; box-shadow: none; }
+.s-foot .btn { height: 26px; padding: 0 8px; margin-left: -8px; font-size: 12.5px; }
+.sright { grid-column: 2; grid-row: 1 / span 4; align-self: center; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.sched-left { font: 600 32px/1.1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.sitem.soon .sched-left { color: var(--teal); }
+@media (max-width: 599px) { .sched-left { font-size: 22px; } .sitem .stitle { font-size: 14px; } }
+
+/* ---- the composer (phone.js, app.js syncPrompt): a glass slab floating over the bottom of the conversation, above
+   the tab bar, with a status row over the text well; the button in the well is the microphone until there is text,
+   then the send arrow */
+.micbar {
+  position: absolute; left: 0; right: 0; bottom: var(--tab-h); z-index: 3;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "note note" "hud hud" "status mic";
+  align-items: center; gap: 6px 10px;
+  padding: 8px max(12px, var(--sar)) 8px max(12px, var(--sal));
+  background: var(--glass); box-shadow: inset 0 1px 0 var(--glass-rim), 0 -1px 0 var(--rim);
+  -webkit-backdrop-filter: saturate(1.6) blur(24px); backdrop-filter: saturate(1.6) blur(24px);
+}
+body.kb .micbar { padding-bottom: calc(8px + var(--bottom)); }
+body:not(.in-session):not(.to-worker) .micbar { display: none; }
+/* a worker's transcript: the text box only (what's said goes to the agent, never to a worker) */
+body.to-worker .phone-mic, body.to-worker .phone-status { display: none; }
+body.can-type .micbar { grid-template-areas: "note note" "hud hud" "status status" "prompt prompt"; }
+/* the status row (app.js drawHud): on a phone, the microphone's own line gives way to it while it says something */
+.hud-bar { grid-area: hud; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 4px; font-size: 13px;
+  color: var(--ink-2); white-space: nowrap; overflow: hidden; }
+.hud-bar[hidden] { display: none; }
+.hud-bar b { color: var(--ink); font-weight: 600; }
+.hud-bar .sep { flex: none; width: 3px; height: 3px; border-radius: 50%; background: var(--rim-2); }
+.hud-bar .spin { width: 13px; height: 13px; }
+body.hud-on .phone-status { display: none; }
+.step-line { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
+.step-line .tile { width: 22px; height: 22px; border-radius: 7px; }
+.step-line .tile svg.i { width: 12px; height: 12px; }
+.step-line .what { display: flex; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.step-line .what b { font-weight: 600; color: var(--ink); }
+.step-line .what code, .step-line .what span { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.fold-mini { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--ink-3); }
+.fold-mini .tiles { display: flex; }
+.fold-mini .tiles .tile + .tile { margin-left: -9px; }
+.fold-mini .tiles .tile { background: var(--well); box-shadow: 0 0 0 2px var(--well-2), inset 0 0 0 1px var(--rim); }
+.fold-mini .short { display: none; }
+/* a phone: the step it is on, and how long, with the earlier ones as a small "+N" */
+@media (max-width: 599px) {
+  .fold-mini .tiles, .fold-mini .long { display: none; }
+  .fold-mini .short { display: inline; font-size: 11.5px; font-weight: 600; padding: 3px 7px; border-radius: 999px;
+    background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); }
+}
+/* the words being said, in the well where the text goes, with a caret after them */
+.prompt-live { flex: 1 1 0; min-width: 0; padding: 9px 0; font-size: 17px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.prompt-live[hidden], .prompt.dictating > textarea { display: none; }
+.prompt-live .partial { color: var(--ink-3); }
+.micbar .phone-status { grid-area: status; }
+.micbar .phone-mic { grid-area: mic; }
+/* without the text box, the form only wraps the button, so the button is laid out as it was */
+.prompt { grid-area: prompt; display: flex; align-items: flex-end; gap: 4px; min-width: 0; margin: 0; }
+body:not(.can-type) .prompt { display: contents; }
+body.can-type .prompt {
+  padding: 5px 5px 5px 16px; border-radius: 24px; background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--rim), 0 2px 8px rgba(20, 30, 25, 0.06);
+}
+body.can-type .prompt:focus-within { box-shadow: inset 0 0 0 1.5px var(--teal); }
+.prompt textarea {
+  flex: 1 1 0; min-width: 0; min-height: 42px; max-height: 132px; resize: none; margin: 0; padding: 9px 0;
+  /* at least 16px, so iOS doesn't zoom the page when it is focused */
+  font-family: inherit; font-size: 17px; line-height: 1.4; border: 0; outline: 0; border-radius: 0;
+  background: transparent; color: var(--ink);
+}
+.prompt textarea::placeholder { color: var(--ink-3); }
+.prompt textarea:disabled { opacity: 0.6; }
+.prompt-send {
+  flex: 0 0 auto; width: 40px; height: 40px; margin-bottom: 1px; padding: 0; border: 0; border-radius: 50%;
+  background: var(--teal); color: #000; display: grid; place-items: center; cursor: pointer;
+}
+.prompt-send svg { width: 22px; height: 22px; fill: currentColor; }
+.prompt-send:disabled { opacity: 0.4; cursor: default; }
+body:not(.can-type) .prompt > textarea, body:not(.can-type) .prompt-send { display: none; }
+body.can-type .prompt:not(.has-text) .prompt-send { display: none; }
+body.can-type .prompt .phone-mic { width: 40px; height: 40px; margin-bottom: 1px; border: 0; background: var(--teal); color: #000; }
+body.can-type .prompt.has-text .phone-mic { display: none; }
+body.to-worker .prompt:not(.has-text) .prompt-send { display: grid; } /* no microphone in its place */
+.prompt-note { grid-area: note; margin: 0 4px; font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+.prompt-note.error { color: var(--bad); }
+.prompt-note[hidden] { display: none; }
+.phone-mic {
+  flex: 0 0 auto; width: 52px; height: 52px; padding: 0; border-radius: 50%; border: 0;
+  box-shadow: inset 0 0 0 1px var(--rim-2); background: var(--well); color: var(--ink); display: grid; place-items: center; cursor: pointer;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; transition: transform 0.1s;
+}
+.phone-mic svg { width: 22px; height: 22px; fill: currentColor; }
+.phone-mic[data-state="listening"] { box-shadow: 0 0 0 4px var(--teal-soft); }
+.phone-mic[data-state="dictating"], body.can-type .prompt .phone-mic[data-state="dictating"] { background: var(--ok); color: #fff; box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 20%, transparent); }
+.phone-mic[data-state="holding"], body.can-type .prompt .phone-mic[data-state="holding"] { background: var(--bad); color: #fff; transform: scale(1.06); }
+.phone-mic[data-state="offline"] { opacity: 0.45; }
+.phone-status { margin: 0 4px; font-size: 12.5px; color: var(--ink-2); min-width: 0; text-align: left; }
+
+/* the Agent page (app.js renderAgent): the conversation, the status pill, and the panel of sub-agents and workers,
+   docked over the composer on a phone and beside the conversation on a wide screen */
+.agent-pill { margin: 0; }
+.pill.agent-pill.bad { color: var(--teal); background: var(--teal-soft); }
+.agent-page { min-height: 100%; display: flex; flex-direction: column; }
+.agent-log { flex: 1 0 auto; }
+.agent-panel {
+  /* the scroller's padding already keeps it above the composer and the tab bar */
+  position: sticky; bottom: 8px; z-index: 1; width: calc(100% - 24px); max-width: 796px;
+  margin: 0 auto 8px; border-radius: 16px; background: color-mix(in srgb, var(--well) 88%, transparent); box-shadow: inset 0 0 0 1px var(--rim), 0 2px 12px rgba(20, 30, 25, 0.08);
+  -webkit-backdrop-filter: saturate(1.6) blur(24px); backdrop-filter: saturate(1.6) blur(24px);
+}
+.panel-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 46px; padding: 6px 14px; border: 0;
+  background: none; color: var(--ink); font: inherit; cursor: pointer; text-align: left;
+}
+.panel-title { font-size: 14px; font-weight: 600; }
+.panel-head .pill { margin: 0; }
+.panel-chev { margin-left: auto; color: var(--ink-3); font-size: 12px; transition: transform 0.2s; }
+.agent-panel.open .panel-chev { transform: rotate(180deg); }
+.panel-list {
+  display: none; list-style: none; margin: 0; padding: 0 8px 8px; max-height: 42vh; overflow: auto;
+  flex-direction: column; gap: 6px;
+}
+.agent-panel.open .panel-list { display: flex; }
+.panel-list .empty { color: var(--ink-3); font-size: 13px; padding: 4px 6px 8px; }
+li.subagent {
+  padding: 10px 12px; border-radius: 12px; background: var(--well); box-shadow: inset 0 0 0 1px var(--rim), var(--shadow);
+  font-size: 13px; overflow-wrap: anywhere; cursor: pointer;
+}
+li.subagent.finished .top .title { color: var(--ink-2); }
+li.subagent:focus-visible { box-shadow: inset 0 0 0 1.5px var(--teal); outline: none; }
+li.subagent .top { display: flex; gap: 10px; align-items: center; font-weight: 600; font-size: 14px; min-width: 0; }
+li.subagent .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+li.subagent.worker .tile { background: var(--teal-soft); color: var(--teal); box-shadow: none; }
+li.subagent .okmark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); flex: none; }
+li.subagent .okmark svg.i { width: 13px; height: 13px; stroke-width: 2.4; }
+li.subagent .top .pill { margin: 0; }
+li.subagent .meta { color: var(--ink-3); font-size: 12px; margin: 2px 0 0 36px; }
+li.subagent .dismiss { /* the Mac's: a worker that is no longer working */
+  flex: none; width: 26px; height: 26px; margin: -4px -6px -4px 0; padding: 0; border: 0; border-radius: 7px;
+  background: none; color: var(--ink-3); font: 400 18px/1 system-ui, sans-serif; cursor: pointer;
+}
+li.subagent .dismiss:hover, li.subagent .dismiss:focus-visible { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); outline: none; }
+li.subagent .doing {
+  margin: 4px 0 0 36px; font: 12px/1.45 var(--mono); color: var(--ink-2); white-space: pre-wrap;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+li.subagent .sub-report { padding: 8px 0 0 36px; font-size: 14px; cursor: auto; }
+li.subagent:not(.clickable) { cursor: default; }
+
+/* a worker's transcript in place of the conversation: "Worker: title · status" (the desktop's viewhead) above it */
+.worker-head {
+  position: sticky; top: 0; z-index: 1; padding: 10px 16px; background: var(--glass); box-shadow: 0 1px 0 var(--rim);
+  -webkit-backdrop-filter: saturate(1.6) blur(24px); backdrop-filter: saturate(1.6) blur(24px);
+}
+.worker-head .viewhead {
+  display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11.5px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.05em; color: var(--ink-3);
+}
+.worker-head .viewhead .clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.worker-head .meta { margin: 2px 0 0; font-size: 13px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.worker-head .doing {
+  font: 12px/1.45 var(--mono); color: var(--ink); opacity: 0.85; margin-top: 4px;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.worker-head .doing.bad { color: var(--bad); opacity: 1; }
+
+/* the Agent page's picker (on the Mac, more than the notes agent) and its screen session */
+.agent-pick { width: auto; max-width: 32vw; padding: 4px 8px; font-size: 13px; }
+.agent-where { padding: 6px 16px 0; font-size: 12px; color: var(--ink-3); }
+.agent-where code { font: 12px var(--mono); color: var(--ink-2); background: var(--well); box-shadow: inset 0 0 0 1px var(--rim); padding: 3px 8px; border-radius: 7px; }
+.agent-ctx { display: none; }
+
+/* on the Mac itself (server.py adds on-mac): no phone microphone, typing goes to the agent as Dispatch's page sent it */
+body.on-mac .phone-mic, body.on-mac .phone-status { display: none; }
+body.on-mac.can-type .micbar { grid-template-areas: "note note" "hud hud" "prompt prompt"; }
+body.on-mac.can-type .prompt:not(.has-text) .prompt-send { display: grid; }
+
+/* ---- a wide window (the Mac's, a tablet's): the menu is a flat sidebar, no tab bar, the panel sits beside the
+   conversation and the composer floats over the conversation's column */
+@media (min-width: 1000px) {
+  :root { --menu-w: 232px; --top: 56px; }
+  body, body.kb { --tab-h: 0px; --pw: 340px; padding-left: var(--menu-w); }
+  body.to-worker { --pw: 0px; }
+  body:not(.has-back) { --top: 56px; }
+  body:not(.has-back) .topbar h1 { font-size: 18px; font-weight: 650; padding-top: 0; letter-spacing: 0; }
+  .topbar { padding: 0 24px; border-bottom: 1px solid var(--rim); }
+  .menu {
+    transform: none; visibility: visible; transition: none; box-shadow: none; z-index: 3;
+    padding-top: 12px; width: var(--menu-w);
+  }
+  .menu a { min-height: 34px; font-size: 14px; }
+  .menu a svg.i { width: 17px; height: 17px; }
+  .menu-head { padding-top: 20px; }
+  .menu-foot { display: flex; flex-direction: column; gap: 2px; margin-top: auto; padding: 10px 2px 0; border-top: 1px solid var(--rim); }
+  .menu-foot[hidden] { display: none; }
+  .menu .menu-foot a { min-height: 26px; gap: 8px; font-size: 12.5px; font-weight: 500; color: var(--ink-2); }
+  .menu-foot .dot { width: 7px; height: 7px; margin: 0 2px; }
+  .menu-foot .dot.ok { box-shadow: none; }
+  .menu-foot .spin { width: 11px; height: 11px; }
+  .menu-btn, .scrim, .tabbar { display: none; }
+  /* the conversation and the panel each scroll alone, the conversation's bar at its own right edge */
+  .app:has(> .agent-page) { overflow: hidden; padding-bottom: 0; }
+  .agent-page { display: grid; grid-template-columns: minmax(0, 1fr) var(--pw); grid-template-rows: minmax(0, 1fr); height: 100%; min-height: 0; }
+  .agent-log { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .agent-log .chat, .agent-where { max-width: 828px; margin: 0 auto; }
+  .agent-log .chat { padding: 8px 24px 24px; }
+  .agent-where { display: none; }
+  .agent-ctx { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 24px;
+    background: var(--bg); border-bottom: 1px solid var(--rim); font-size: 12.5px; color: var(--ink-2); }
+  .agent-ctx:empty { display: none; }
+  .agent-ctx b { font-size: 15px; font-weight: 650; color: var(--ink); }
+  .agent-ctx .pill { margin: 0; }
+  .agent-ctx .grow { flex: 1; }
+  .agent-ctx code { font: 12px var(--mono); padding: 3px 7px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--rim-2); }
+  .live-turn { max-width: 828px; margin: 0 auto 14px; padding: 0 24px; }
+  body.in-session .app, body.to-worker .app { padding-bottom: 0; }
+  .agent-log { padding-bottom: calc(var(--dock-h) + 28px); }
+  body.to-worker .chat { padding-bottom: calc(var(--dock-h) + 28px); }
+  .agent-panel {
+    position: static; width: auto; max-width: none; margin: 0; border-radius: 0;
+    height: auto; min-height: 0; display: flex; flex-direction: column; padding: 8px 12px;
+    background: var(--well-2); box-shadow: inset 1px 0 0 var(--rim); -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+  .agent-panel .panel-head { cursor: default; pointer-events: none; padding: 8px 6px; }
+  .agent-panel .panel-chev { display: none; }
+  .agent-panel .panel-list { display: flex; max-height: none; flex: 1; min-height: 0; padding: 0; gap: 8px; }
+  .micbar {
+    --cw: calc(100vw - var(--menu-w) - var(--pw));
+    --slab: min(780px, calc(var(--cw) - 48px));
+    left: calc(var(--menu-w) + (var(--cw) - var(--slab)) / 2); right: auto; width: var(--slab); bottom: 18px;
+    padding: 8px 10px 10px; border-radius: 22px;
+    box-shadow: inset 0 0 0 1px var(--glass-rim), 0 10px 40px rgba(20, 30, 25, 0.12), 0 1px 3px rgba(20, 30, 25, 0.08);
+  }
+  body.kb .micbar { padding-bottom: 10px; }
+  .worker-head { padding: 12px 24px; }
+  .chat { padding: 16px 24px 24px; }
+  .column { padding: 24px 24px 40px; }
+  /* a file beside its folder: the list in a soft column on the left, the file on the right, each scrolling alone */
+  .app:has(> .split) { overflow: hidden; padding-bottom: 0; }
+  .split { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); height: 100%; }
+  .fcol { overflow: auto; padding: 14px 16px 24px; background: var(--well-2); box-shadow: inset -1px 0 0 var(--rim); }
+  .fcol .crumbs { margin-top: 4px; }
+  .fcol .row { min-height: 52px; padding: 8px 12px; }
+  .fcol .row .name { font-size: 14.5px; }
+  .fcol .row .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fcol .row.on { background: var(--teal-soft); }
+  .preview { overflow: auto; min-width: 0; }
+  .preview .column { max-width: 840px; padding: 32px 40px 60px; }
+  .preview .text-view { margin: 0; min-height: 100%; }
+  /* the outline stays put while the note scrolls (sticky, scrolling on its own if long); its soft column and hairline
+     are the grid's background, so they run the note's full height */
+  .with-outline { display: grid; grid-template-columns: minmax(0, 1fr) 240px; min-height: 100%;
+    background: linear-gradient(to right, transparent calc(100% - 240px), var(--rim) 0 calc(100% - 239px), var(--well-2) 0); }
+  .with-outline .outline { max-height: calc(100dvh - var(--top)); }
+  .with-outline > .column { width: 100%; min-width: 0; } /* its own column's width, however wide a table or code line is */
+  .top-search { display: flex; width: 240px; height: 34px; margin: 0 0 0 8px; }
+  .top-search input { font-size: 14px; }
+}
+</script>
+<script type="text/plain" id="glass-css">/* ---- the proposed glass, for a phone's page. Everything is under :root[data-look="glass"], so "Today" is the app's own
+   stylesheet and nothing else. Colours and the blur come from mac-window.css; the fill is denser than the Mac's (0.62 for
+   0.44), because on a phone the page's own words run under it all the time. ---- */
+:root[data-look="glass"] {
+  --g-page: light-dark(rgba(255, 255, 255, 0.62), rgba(46, 52, 50, 0.64));
+  --g-sheet: light-dark(rgba(247, 249, 246, 0.8), rgba(27, 32, 30, 0.82));
+  --g-rim: light-dark(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.26));
+  --g-line: light-dark(rgba(20, 30, 25, 0.13), rgba(255, 255, 255, 0.1));
+  --g-shade: light-dark(rgba(20, 30, 25, 0.16), rgba(0, 0, 0, 0.45));
+  --g-sel: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.13));
+  --g-blur: blur(14px) saturate(1.7);
+  --g-edge: inset 0 0 0 1px var(--g-line), inset 0 1.5px 1px -0.5px var(--g-rim), inset 0 0 10px -3px var(--g-rim), 0 3px 12px var(--g-shade);
+  --ink-3: light-dark(#626d67, #97a29d); /* today's quiet grey is 2.6:1 on white */
+  --ok: light-dark(#17703f, #4cd38a); --bad: light-dark(#b52f26, #ff7d74);
+  --side-l: calc(16px + var(--sal)); --side-r: calc(16px + var(--sar));
+  --bot: max(10px, calc(var(--sab) - 12px)); /* the floating row's distance from the bottom edge */
+  --head: calc(var(--sat) + 58px);
+  --card: color-mix(in srgb, var(--well) 93%, transparent);
+
+  /* the optional colour behind the page: one plain gradient, not blurred, not animated; quiet at the top, where titles are */
+  & .scene { display: none; position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  &[data-wash] .scene { display: block; background:
+    radial-gradient(110% 46% at 0% 100%, light-dark(#8fd6c9, #145a54), transparent 72%),
+    radial-gradient(90% 40% at 100% 74%, light-dark(#f7c79f, #5c3a20), transparent 72%),
+    radial-gradient(85% 42% at 0% 48%, light-dark(#c9bdf3, #37306a), transparent 74%); }
+
+  /* in Safari the page stops short of the screen's edges, and iOS fills the rest with the plain page colour: the colour fades
+     out before it gets there, so there is no hard line */
+  @media (max-width: 639.98px) { &[data-browser] .scene { -webkit-mask: linear-gradient(to right, transparent, #000 26px calc(100% - 26px), transparent), linear-gradient(#000 calc(100% - 40px), transparent); -webkit-mask-composite: source-in; mask: linear-gradient(to right, transparent, #000 26px calc(100% - 26px), transparent), linear-gradient(#000 calc(100% - 40px), transparent); mask-composite: intersect; } }
+
+  & .app { position: absolute; inset: 0; overflow: hidden; padding: 0; }
+  & .split, & .agent-page { display: block; position: absolute; inset: 0; min-height: 0; }
+  & .fcol, & .preview, & .agent-log {
+    position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; background: none; box-shadow: none;
+    padding: calc(var(--head) + 2px) var(--side-r) calc(var(--dock, 90px) + 14px) var(--side-l); scroll-padding-top: var(--head);
+  }
+  & .column { max-width: none; padding: 0; margin: 0; }
+  & .chat { padding: 0; }
+  & .crumbs { margin: 0 2px 4px; } & .crumbs a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; } & .crumbs b { padding: 12px 0; }
+  &[data-wash] .reader, &[data-wash] .bubble.answer { background: var(--card); box-shadow: inset 0 0 0 1px var(--rim); border-radius: 20px; }
+  &[data-wash] .reader { padding: 16px 16px 8px; } &[data-wash] .bubble.answer { padding: 12px 16px; }
+  &[data-wash] .steps { background: var(--card); }
+  &[data-wash] .stamp { color: var(--ink-2); --ink-2: light-dark(#3f4a45, #c0c9c5); }
+  &[data-wash] .crumbs { --ink-2: light-dark(#3f4a45, #c0c9c5); }
+  & .outline.below summary { min-height: 44px; display: flex; align-items: center; }
+  & .outline.below nav a { min-height: 44px; display: flex; align-items: center; }
+  & .bubble.answer .md > :last-child { margin-bottom: 0; }
+  & .row.on { background: none; }
+  & .md :is(th, td) { overflow-wrap: break-word; } /* today a narrow table splits "Thu" into "Th / u" */
+  & .row .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* the top: no bar. Buttons float, the title sits on a fade of the page's own colour (a gradient, no blur) */
+  & .edge { position: absolute; left: 0; right: 0; top: 0; z-index: 2; height: calc(var(--sat) + 76px); pointer-events: none;
+    --fade: #000 calc(var(--sat) + 38px), rgba(0, 0, 0, 0.86) calc(var(--sat) + 52px), transparent;
+    background: var(--bg); -webkit-mask: linear-gradient(var(--fade)); mask: linear-gradient(var(--fade)); }
+  & .topbar { position: absolute; inset: 0 0 auto; height: 0; padding: 0; background: none; border: 0; z-index: 3; }
+  & .slot { position: absolute; top: calc(var(--sat) + 7px); left: var(--side-l); right: var(--side-r); height: 44px; display: flex; align-items: center; gap: 10px; }
+  & .slot h1 { padding: 0; font-size: 17px; font-weight: 650; letter-spacing: 0; }
+  & .slot h1.big { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; flex: 0 1 auto; }
+  & .slot .grow { flex: 1; } & .slot .pill { margin: 0; flex: none; }
+  & .gbtn { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 44px; height: 44px; padding: 0;
+    border: 0; border-radius: 22px; color: var(--ink); font: 600 14px/1 -apple-system, system-ui, sans-serif; cursor: pointer; }
+  & .gbtn svg.i { width: 21px; height: 21px; } & .gbtn.word { padding: 0 15px; }
+  /* the top buttons are drawn like the glass but not blurred: they sit on the fade, where almost nothing shows through */
+  & .gbtn { background: color-mix(in srgb, var(--well) 90%, transparent); box-shadow: var(--g-edge); }
+  & .micbar, & .tabbar { background: var(--g-page); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); box-shadow: var(--g-edge); }
+
+  /* the bottom: two rounded slabs that float, in place of two bars and a panel across the whole width */
+  & .tabbar { left: var(--side-l); right: var(--side-r); bottom: var(--bot); height: 60px; padding: 4px; border-radius: 30px; align-items: stretch; z-index: 5; }
+  & .tabbar a { position: relative; justify-content: center; padding: 0; border-radius: 26px; color: light-dark(#36413c, #d3dbd7); }
+  & .tabbar a.on { background: var(--g-sel); color: light-dark(#07625e, #7feadf); box-shadow: inset 0 0 0 0.5px var(--g-line); }
+  & .micbar { left: calc(10px + var(--sal)); right: calc(10px + var(--sar)); bottom: calc(var(--bot) + 60px + 8px); padding: 8px; border-radius: 32px; z-index: 4;
+    --ink-2: light-dark(#2f3935, #dde4e0); }
+  & .micbar .phone-status { margin: 0 10px; font-size: 13px; }
+  & body.can-type .prompt { border-radius: 26px; padding: 4px 4px 4px 16px; box-shadow: inset 0 0 0 1px var(--rim); }
+  & .prompt textarea { min-height: 44px; padding: 10px 0; }
+  & body.can-type .prompt .phone-mic, & .prompt-send { width: 44px; height: 44px; margin: 0; }
+  & body.kb .micbar { bottom: 8px; padding-bottom: 8px; }
+  & body.kb .tabbar { display: none; }
+  /* little room left over the keyboard: only the text box and the words */
+  & body.tight .slot { display: none; } & body.tight .edge { height: calc(var(--sat) + 18px); --fade: #000, transparent; }
+  & body.tight { --head: calc(var(--sat) + 6px); }
+  & body.tight .micbar .phone-status { display: none; }
+  & body.tight.can-type .micbar { grid-template-areas: "prompt prompt"; padding: 4px; }
+
+  /* the sub-agents: a sheet over the page (one column) */
+  & .scrim { position: absolute; z-index: 6; }
+  & .agent-panel { position: absolute; z-index: 7; left: calc(8px + var(--sal)); right: calc(8px + var(--sar)); bottom: max(8px, calc(var(--sab) - 14px)); width: auto; max-width: none; margin: 0; max-height: min(560px, calc(100% - var(--sat) - 24px));
+    display: flex; flex-direction: column; padding: 6px 8px 8px; border-radius: 30px; background: var(--g-sheet); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); box-shadow: var(--g-edge);
+    transform: translateY(calc(100% + 60px)); visibility: hidden; transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s 0.26s; }
+  & .panel-head { min-height: 48px; padding: 0 0 0 10px; } & .panel-title { font-size: 17px; }
+  & .panel-chev { display: none; } & .panel-x { display: grid; place-items: center; width: 44px; height: 44px; margin-left: auto; color: var(--ink); }
+  & .panel-list { display: flex; max-height: none; flex: 0 1 auto; min-height: 0; padding: 0; border-radius: 20px; gap: 8px; }
+  & li.subagent { border-radius: 18px; padding: 12px; box-shadow: inset 0 0 0 1px var(--rim); }
+  & body.sheet .agent-panel { transform: none; visibility: visible; transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  & body.sheet :is(.micbar, .tabbar) { -webkit-backdrop-filter: none; backdrop-filter: none; } /* under the scrim nobody sees it */
+  & .more-menu { position: absolute; z-index: 8; top: calc(var(--sat) + 57px); right: var(--side-r); width: 216px; padding: 6px; border-radius: 24px; display: none;
+    background: var(--g-sheet); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); box-shadow: var(--g-edge), 0 12px 34px var(--g-shade); }
+  & body.more .more-menu { display: block; }
+  & .more-menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 0 14px; border: 0; border-radius: 18px; background: none; color: var(--ink); font: 500 16px -apple-system, system-ui, sans-serif; text-align: left; }
+  & .more-menu button:active { background: var(--g-sel); }
+
+  /* one column: the list or the note, the conversation with its sub-agents on call */
+  @media (max-width: 639.98px) {
+    & body.v-list .slot-b, & body.v-note .slot-a, & body.v-agent .slot-a { display: none; }
+    & body.v-list .preview, & body.v-note .fcol { display: none; }
+  }
+  /* one column and little height (the closed Duo, half of a split screen, a phone on its side, an SE): while there is a note or a
+     conversation to read, the tabs fold into one button beside the message box, and open from it */
+  @media (max-width: 639.98px) and (max-height: 640px) {
+    & body:is(.v-note, .v-agent):not(.tabs-open) .tabbar { --mini: 1; right: auto; width: 60px; }
+    & body:is(.v-note, .v-agent):not(.tabs-open) .tabbar a:not(.on), & body:is(.v-note, .v-agent):not(.tabs-open) .tabbar a.on span { display: none; }
+    & .crumbs { display: none; } /* the title and the back button say the same */
+    & .micbar { left: calc(var(--side-l) + 68px); right: var(--side-r); bottom: var(--bot); padding: 4px; }
+    & .micbar .phone-status { display: none; }
+    & body.can-type .micbar { grid-template-areas: "note note" "hud hud" "prompt prompt"; }
+    & body.kb .micbar { left: calc(10px + var(--sal)); right: calc(10px + var(--sar)); padding: 4px; }
+    & body.tabs-open .micbar { opacity: 0; pointer-events: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  }
+
+  /* room for two: list | note, sub-agents | conversation. Wide, the two meet on the fold, with its 40 pt kept clear */
+  @media (min-width: 640px) and (max-width: 999.98px) {
+    --mid: 50vw; --gut: 20px;
+    & .fcol, & .agent-panel, & .slot-a { right: auto; width: var(--mid); }
+    & .fcol { padding-right: var(--gut); }
+    & .slot-a { left: var(--side-l); width: calc(var(--mid) - var(--side-l) - var(--gut)); }
+    & .preview, & .agent-log { left: var(--mid); padding-left: var(--gut); }
+    & .slot-b { left: calc(var(--mid) + var(--gut)); }
+    & .slot-b .back, & .slot-b .subs { display: none; }
+    & .slot h1.big { font-size: 22px; }
+    & .row.on { background: var(--teal-soft); }
+    & .agent-panel { inset: 0 auto 0 0; z-index: 0; max-height: none; padding: calc(var(--head) + 2px) var(--gut) calc(var(--dock-a, 90px) + 14px) var(--side-l); overflow: auto; border-radius: 0; background: none;
+      -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; transform: none; visibility: visible; transition: none; }
+    & .panel-head { display: none; } & .panel-list { overflow: visible; }
+    & .tabbar { right: auto; width: calc(var(--mid) - var(--side-l) - var(--gut)); max-width: 400px; }
+    & .micbar { left: calc(var(--mid) + var(--gut)); right: var(--side-r); bottom: var(--bot); }
+    & body.kb .micbar { left: calc(var(--mid) + var(--gut)); right: var(--side-r); }
+    /* without the colour, the left column has the Mac's soft ground and hairline */
+    &:not([data-wash]) .app::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--mid); background: var(--well-2); box-shadow: inset -1px 0 0 var(--rim); }
+    &:not([data-wash]) .edge { background: linear-gradient(to right, var(--well-2) var(--mid), var(--bg) 0); }
+  }
+  /* upright: the fold runs across, so nothing can meet on it; the note and the conversation get the larger share */
+  @media (min-width: 640px) and (max-width: 799.98px) { --mid: 41vw; --gut: 12px; & .crumbs { font-size: 12.5px; } & .row { padding: 10px; gap: 10px; } & .slot-b { gap: 8px; } }
+
+  /* iOS keeps a strip at the side for the camera and the time, and hands it to the page (html[data-strip], set from the
+     side insets): the tabs stand in it, as Apple's own bars do */
+  &[data-strip] .tabbar { left: auto; right: 10px; width: 64px; max-width: none; height: auto; bottom: max(16px, var(--sab)); flex-direction: column; border-radius: 32px; gap: 2px; }
+  &[data-strip] body:not(.x) .tabbar { width: 64px; right: 10px; }
+  &[data-strip] body:not(.x) .tabbar a { flex: 0 0 54px; display: flex !important; border-radius: 28px; font-size: 10px; }
+  &[data-strip] body:not(.x) .tabbar a span { display: inline !important; }
+  &[data-strip] .micbar { bottom: var(--bot); }
+  &[data-strip] body:not(.x) .micbar { left: var(--side-l); right: calc(var(--sar) + 8px); }
+  @media (min-width: 640px) and (max-width: 999.98px) { &[data-strip] body:not(.x) .micbar { left: calc(var(--mid) + var(--gut)); } }
+  &[data-strip] :is(.fcol, .preview, .agent-log) { padding-right: calc(var(--sar) + 8px); }
+  @media (min-width: 640px) { &[data-strip] .fcol { padding-right: var(--gut); } }
+  &[data-strip] .slot-b { right: calc(var(--sar) + 8px); }
+
+  /* Reduce transparency: the same shapes, filled, nothing blurred */
+  &:is([data-solid], [data-more]) :is(.gbtn, .micbar, .tabbar, .more-menu, body.sheet .agent-panel, .agent-panel) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  &:is([data-solid], [data-more]) { --g-page: var(--well); --g-sheet: var(--side); --g-sel: light-dark(#dff1ee, #17403c); --g-rim: transparent; --card: var(--well); }
+  &:is([data-solid], [data-more]) .micbar { background: var(--side); }
+  /* Increase contrast: solid too, with real outlines and stronger greys */
+  &[data-more] { --g-line: var(--ink); --rim: light-dark(rgba(20,30,25,.5), rgba(255,255,255,.45)); --rim-2: var(--rim); --ink-2: light-dark(#2b3531, #dbe2de); --ink-3: light-dark(#3a4540, #ccd5d0); --teal: light-dark(#075e5a, #7feadf); }
+}
+@media (prefers-reduced-motion: reduce) { :root[data-look="glass"] .agent-panel { transition: none !important; } }
+/* the keyboard's own top line in the mock-up's "today" */
+html[data-look="today"] .scene, html[data-look="today"] .edge { display: none; }
+</script>
+<script type="text/plain" id="page-js">// The page inside the device: the app's own markup and stylesheet with made-up content, and just enough script to use it.
+(function () {
+  const root = document.documentElement, body = document.body, $ = (s) => document.querySelector(s);
+  const SNAP = window.SNAP, ICON = { more: '<circle cx="6" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18" cy="12" r="1"/>', back: '<path d="m15 5-7 7 7 7"/>',
+    worker: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4"/>', down: '<path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>' };
+  const svg = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+  const st = { look: 'glass', view: 'agent', draft: '', scroll: {} };
+  let anchors = {}, built = false;
+
+  function build() {
+    built = true;
+    const v = st.view, sec = v === 'agent' ? 'agent' : 'files', glass = st.look === 'glass';
+    root.dataset.look = st.look;
+    body.className = `v-${v}` + (v === 'agent' ? ' can-type in-session' : '') + (!glass && v !== 'agent' ? ' has-back' : '');
+    const mic = SNAP.micbar, tabs = SNAP.tabbar;
+    if (!glass) {
+      const s = SNAP[v];
+      body.innerHTML = `<header class="topbar">${v === 'agent' ? '' : '<button id="back" class="icon-btn back" aria-label="Back">&#8249;</button>'}<h1 id="title">${s.title}</h1><div class="actions">${s.actions}</div></header><main id="app" class="app">${s.app}</main>${mic}${tabs}`;
+    } else {
+      const slots = sec === 'files'
+        ? `<div class="slot slot-a"><button class="gbtn up" aria-label="Back to Notes">${svg('back')}</button><h1>trips</h1></div>
+           <div class="slot slot-b"><button class="gbtn back" aria-label="Back to trips">${svg('back')}</button><h1>${SNAP.note.title}</h1><button class="gbtn dots" aria-label="More">${svg('more')}</button></div>`
+        : `<div class="slot slot-a"><h1 class="big">Sub-agents</h1><span class="pill running">1 running</span></div>
+           <div class="slot slot-b"><h1 class="big">Agent</h1><span class="pill ok">waiting</span><span class="grow"></span><button class="gbtn word subs" aria-label="Sub-agents, 1 running">${svg('worker')}1 running</button></div>`;
+      const main = sec === 'files' ? `<div class="split"><aside class="fcol">${SNAP.list.app}</aside><div class="preview">${SNAP.note.app}</div></div>` : SNAP.agent.app;
+      body.innerHTML = `<div class="scene"></div><main id="app" class="app">${main}</main><div class="edge"></div><header class="topbar">${slots}</header>${mic}${tabs}<div class="scrim"></div>
+        <div class="more-menu" role="menu"><button>${svg('list')}On this page</button><button>${svg('code')}Raw</button><button>${svg('down')}Download</button></div>`;
+      const row = [...document.querySelectorAll('.fcol .row')].find((r) => r.textContent.includes('Lisbon trip')); if (row) row.classList.add('on');
+      const chev = $('.panel-chev'); if (chev) chev.insertAdjacentHTML('afterend', `<span class="panel-x">${svg('x')}</span>`);
+      const panel = $('.agent-panel');
+      if (panel) $('.app').after($('.scrim')); // the sheet belongs over the scrim and the slabs
+    }
+    document.querySelectorAll('.tabbar a').forEach((a) => { a.classList.toggle('on', a.dataset.tab === sec); a.removeAttribute('href'); a.setAttribute('role', 'button'); a.tabIndex = 0; });
+    const t = $('#prompt-text'); if (t) { t.disabled = false; t.placeholder = 'Type to the agent'; t.value = st.draft; }
+    const m = $('#phone-mic'); if (m) m.dataset.state = 'idle';
+    wire(); sync(); fitText(); dock();
+    for (const s of scrollers()) { const y = st.scroll[key(s)]; s.scrollTop = y != null ? y : key(s) === 'agent' ? s.scrollHeight : 0; }
+    remember();
+  }
+  const scrollers = () => st.look === 'glass' ? [...document.querySelectorAll('.fcol, .preview, .agent-log')] : [$('#app')];
+  const key = (s) => s.matches('.fcol') ? 'list' : s.matches('.preview') ? 'note' : s.matches('.agent-log') ? 'agent' : st.view;
+
+  function sync() { const f = $('#prompt'), t = $('#prompt-text'); if (!f) return; const has = !!t.value.trim(); f.classList.toggle('has-text', has); $('#prompt-send').disabled = !has; }
+  function fitText() { const t = $('#prompt-text'); if (!t || !t.offsetParent) return; t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight + 2, !body.classList.contains('tight') ? 132 : body.clientHeight < 270 ? 68 : 92)}px`; t.scrollTop = t.scrollHeight; }
+  // what floats at the bottom of a column, so its last line can be scrolled clear (the app's --dock-h)
+  function dock() {
+    if (st.look !== 'glass') { const m = $('.micbar'); body.style.setProperty('--dock-h', `${m.offsetHeight}px`); return; }
+    const H = body.clientHeight, two = matchMedia('(min-width: 640px)').matches, strip = root.dataset.strip;
+    const top = (e) => e && getComputedStyle(e).display !== 'none' && e.offsetHeight ? H - e.getBoundingClientRect().top : 10;
+    const tabs = strip ? 16 : top($('.tabbar')), mic = st.view === 'agent' ? top($('.micbar')) : 10;
+    root.style.setProperty('--dock', `${two ? (st.view === 'agent' ? mic : strip ? 16 : 16) : Math.max(tabs, mic)}px`);
+    root.style.setProperty('--dock-a', `${tabs}px`);
+    const list = $('.fcol'); if (list) list.style.paddingBottom = `${tabs + 14}px`;
+  }
+
+  // Folding: the same page gets another size. The place is kept by the paragraph being read, not by a number of pixels.
+  const blocks = (s) => [...s.querySelectorAll('.md > *, .row, .turn.user, .steps, li.subagent')].filter((e) => e.offsetHeight);
+  function remember() {
+    if (st.look !== 'glass') return;
+    for (const s of scrollers()) {
+      if (!s.clientHeight) continue;
+      const edge = s.getBoundingClientRect().top + parseFloat(getComputedStyle(s).paddingTop);
+      const el = blocks(s).find((e) => e.getBoundingClientRect().bottom > edge + 1); if (!el) continue;
+      const r = el.getBoundingClientRect();
+      anchors[key(s)] = { end: key(s) === 'agent' && s.scrollHeight - s.scrollTop - s.clientHeight < 24 && s.scrollTop > 0, top: s.scrollTop < 4, el, frac: Math.max(0, (edge - r.top) / r.height), gap: Math.max(0, r.top - edge) };
+    }
+  }
+  function restore() {
+    if (st.look !== 'glass') return;
+    for (const s of scrollers()) {
+      const a = anchors[key(s)]; if (!a || !s.clientHeight || !a.el.isConnected) continue;
+      if (a.end) { s.scrollTop = s.scrollHeight; continue; } if (a.top) { s.scrollTop = 0; continue; }
+      const edge = s.getBoundingClientRect().top + parseFloat(getComputedStyle(s).paddingTop), r = a.el.getBoundingClientRect();
+      s.scrollTop += r.top + a.frac * r.height - a.gap - edge;
+    }
+  }
+  let hold = false, freed = 0; // only the reader's own scrolling moves the place, not the resize's
+  function strip() {
+    const cs = getComputedStyle(root), px = (n) => { const d = document.createElement('i'); d.style.cssText = `position:fixed;width:var(${n});height:0`; body.append(d); const w = d.getBoundingClientRect().width; d.remove(); return w; };
+    if (px('--sar') >= 60) root.dataset.strip = 'right'; else delete root.dataset.strip;
+  }
+  function relayout() { hold = true; strip(); body.classList.remove('tabs-open'); if (st.look === 'glass') fitText(); dock(); restore(); clearTimeout(freed); requestAnimationFrame(() => { restore(); freed = setTimeout(() => { hold = false; }, 150); }); }
+  addEventListener('resize', relayout);
+
+  // the keyboard: what is left of the page over it (the app reads visualViewport; the mock-up passes the height)
+  function keyboard(h) {
+    const kb = h != null && st.view === 'agent';
+    body.style.height = kb ? `${h}px` : ''; body.style.bottom = kb ? 'auto' : '';
+    body.classList.toggle('kb', kb); body.classList.toggle('tight', kb && h < 420);
+    if (st.look !== 'glass') { dock(); const s = $('#app'); s.scrollTop = s.scrollHeight; } else relayout();
+  }
+  function wire() {
+    document.querySelectorAll('.tabbar a').forEach((a) => a.onclick = () => {
+      if (getComputedStyle($('.tabbar')).getPropertyValue('--mini').trim() === '1' && !root.dataset.strip) { body.classList.add('tabs-open'); return changed(); }
+      if (body.classList.contains('tabs-open') && a.classList.contains('on')) { body.classList.remove('tabs-open'); return changed(); }
+      if (a.dataset.tab === 'files') go('list'); else if (a.dataset.tab === 'agent') go('agent');
+    });
+    document.querySelectorAll('.row').forEach((r) => { r.removeAttribute('href'); r.onclick = () => go('note'); });
+    const on = (s, f) => { const e = $(s); if (e) e.onclick = f; };
+    on('.back', () => go('list')); on('.subs', () => { body.classList.add('sheet'); $('.scrim').classList.add('open'); changed(); });
+    on('.dots', (e) => { e.stopPropagation(); body.classList.toggle('more'); changed(); });
+    on('.scrim', shut); on('.panel-head', () => { if (st.look === 'glass') shut(); else { $('.agent-panel').classList.toggle('open'); changed(); } });
+    document.querySelectorAll('.actions a, .crumbs a').forEach((a) => a.removeAttribute('href'));
+    on('.app', () => { if (body.classList.contains('more') || body.classList.contains('tabs-open')) { body.classList.remove('more', 'tabs-open'); changed(); } });
+    const f = $('#prompt'), t = $('#prompt-text');
+    f.onsubmit = (e) => e.preventDefault();
+    t.oninput = () => { st.draft = t.value; sync(); fitText(); dock(); changed(); };
+    for (const s of scrollers()) s.onscroll = () => { if (!hold) { remember(); st.scroll[key(s)] = s.scrollTop; } };
+  }
+  function shut() { body.classList.remove('sheet', 'more'); $('.scrim') && $('.scrim').classList.remove('open'); changed(); }
+  const changed = () => window.onpage && window.onpage(st);
+  function go(v) { st.view = v; build(); restore(); changed(); }
+  window.page = { st, go, set(o) { const again = o.look !== undefined && o.look !== st.look || o.view !== undefined && o.view !== st.view; Object.assign(st, o); if (again || !built) build(); strip(); dock(); restore(); }, keyboard, build,
+    draft(t) { st.draft = t; const e = $('#prompt-text'); e.value = t; sync(); fitText(); dock(); restore(); }, relayout,
+    open(what) { shut(); if (what === 'sheet') { if (st.look === 'glass') $('.subs').click(); else $('.panel-head').click(); } if (what === 'more' && $('.dots')) $('.dots').click(); if (what === 'tabs') { body.classList.add('tabs-open'); changed(); } } };
+})();
+</script>
+<script type="application/json" id="snap">{"list": {"app": "<div class=\"column\"><nav class=\"crumbs\" aria-label=\"Folders\"><a href=\"#\">Notes<\/a><span class=\"sep\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"m9 6 6 6-6 6\"><\/path><\/svg><\/span><\/span><b aria-current=\"page\">trips<\/b><\/nav><div class=\"list\"><a class=\"row\" href=\"#\"><span class=\"ftile markdown\" title=\"Markdown\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M6 3h8l4 4v14H6z\"><\/path><path d=\"M14 3v4h4M9 12h6M9 16h6\"><\/path><\/svg><\/span><\/span><span class=\"main\"><div class=\"name\">Flight options<\/div><div class=\"meta\">flight-options.md · 27 B · 15 min ago<\/div><\/span><span class=\"chev\">›<\/span><\/a><a class=\"row\" href=\"#\"><span class=\"ftile markdown\" title=\"Markdown\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M6 3h8l4 4v14H6z\"><\/path><path d=\"M14 3v4h4M9 12h6M9 16h6\"><\/path><\/svg><\/span><\/span><span class=\"main\"><div class=\"name\">Lisbon trip ideas<\/div><div class=\"meta\">lisbon-trip-ideas.md · 1.2 KB · 35 min ago<\/div><\/span><span class=\"chev\">›<\/span><\/a><a class=\"row\" href=\"#\"><span class=\"ftile markdown\" title=\"Markdown\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M6 3h8l4 4v14H6z\"><\/path><path d=\"M14 3v4h4M9 12h6M9 16h6\"><\/path><\/svg><\/span><\/span><span class=\"main\"><div class=\"name\">Packing list<\/div><div class=\"meta\">packing-list.md · 25 B · Dec 26, 3:55 PM<\/div><\/span><span class=\"chev\">›<\/span><\/a><a class=\"row\" href=\"#\"><span class=\"ftile markdown\" title=\"Markdown\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M6 3h8l4 4v14H6z\"><\/path><path d=\"M14 3v4h4M9 12h6M9 16h6\"><\/path><\/svg><\/span><\/span><span class=\"main\"><div class=\"name\">Sintra day trip<\/div><div class=\"meta\">sintra-day-trip.md · 28 B · Dec 25, 3:55 PM<\/div><\/span><span class=\"chev\">›<\/span><\/a><a class=\"row\" href=\"#\"><span class=\"ftile markdown\" title=\"Markdown\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M6 3h8l4 4v14H6z\"><\/path><path d=\"M14 3v4h4M9 12h6M9 16h6\"><\/path><\/svg><\/span><\/span><span class=\"main\"><div class=\"name\">Restaurants near the Alfama<\/div><div class=\"meta\">restaurants-alfama.md · 40 B · Dec 25, 3:55 PM<\/div><\/span><span class=\"chev\">›<\/span><\/a><a class=\"row\" href=\"#\"><span class=\"ftile markdown\" title=\"Markdown\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M6 3h8l4 4v14H6z\"><\/path><path d=\"M14 3v4h4M9 12h6M9 16h6\"><\/path><\/svg><\/span><\/span><span class=\"main\"><div class=\"name\">Apartment check-in<\/div><div class=\"meta\">apartment-check-in.md · 31 B · Dec 23, 3:55 PM<\/div><\/span><span class=\"chev\">›<\/span><\/a><a class=\"row\" href=\"#\"><span class=\"ftile image\" title=\"Image\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"><\/rect><circle cx=\"9\" cy=\"10\" r=\"2\"><\/circle><path d=\"m21 17-5-5-9 8\"><\/path><\/svg><\/span><\/span><span class=\"main\"><div class=\"name\">metro-map.png<\/div><div class=\"meta\">Image · 46.9 KB · Dec 22, 3:55 PM<\/div><\/span><span class=\"chev\">›<\/span><\/a><a class=\"row\" href=\"#\"><span class=\"ftile markdown\" title=\"Markdown\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M6 3h8l4 4v14H6z\"><\/path><path d=\"M14 3v4h4M9 12h6M9 16h6\"><\/path><\/svg><\/span><\/span><span class=\"main\"><div class=\"name\">Budget<\/div><div class=\"meta\">budget.md · 19 B · Dec 21, 3:55 PM<\/div><\/span><span class=\"chev\">›<\/span><\/a><\/div><\/div>", "body": "has-back", "title": "trips", "actions": ""}, "note": {"app": "<div class=\"column reader\"><div class=\"file-path\"><span>trips/lisbon-trip-ideas.md<\/span><span>Edited 35 min ago · 1.2 KB<\/span><\/div><div class=\"md\"><h1 id=\"h-0\">Lisbon trip ideas<\/h1>\n<p>Four nights in late March, Thursday to Monday. The plan is one fixed thing a day and the rest on foot.<\/p>\n<h2 id=\"h-1\">Days<\/h2>\n<table>\n<thead>\n<tr>\n<th>Day<\/th>\n<th>Plan<\/th>\n<\/tr>\n<\/thead>\n<tbody><tr>\n<td>Thu<\/td>\n<td>Arrive, walk the Alfama, dinner at a tasca<\/td>\n<\/tr>\n<tr>\n<td>Fri<\/td>\n<td>Belém: the tower, the monastery, pastéis<\/td>\n<\/tr>\n<tr>\n<td>Sat<\/td>\n<td>Day trip to Sintra (train from Rossio, 40 min)<\/td>\n<\/tr>\n<tr>\n<td>Sun<\/td>\n<td>LX Factory, sunset at Senhora do Monte<\/td>\n<\/tr>\n<\/tbody><\/table>\n<h2 id=\"h-2\">To book<\/h2>\n<ul>\n<li><input disabled=\"\" type=\"checkbox\"> Flights, out Thursday morning<\/li>\n<li><input disabled=\"\" type=\"checkbox\"> Pena Palace tickets (timed entry)<\/li>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> Apartment in Graça<\/li>\n<\/ul>\n<h2 id=\"h-3\">Getting around<\/h2>\n<p>A day ticket covers the metro, trams, buses and the hill lifts. Tram 28 is full from mid-morning, so ride it before nine or walk the same streets downhill from Graça instead.<\/p>\n<blockquote>\n<p>The train to Sintra leaves every 20 minutes. Sit on the right for the aqueduct.<\/p>\n<\/blockquote>\n<h2 id=\"h-4\">Food<\/h2>\n<p>Dinner starts around eight. Small places take no bookings, so go early or wait at the bar with a glass of vinho verde.<\/p>\n<ul>\n<li>Grilled sardines are a summer thing; in March ask for the sea bream.<\/li>\n<li>Pastéis de nata are best warm, with cinnamon.<\/li>\n<li>Most kitchens close on Sunday evening.<\/li>\n<\/ul>\n<h2 id=\"h-5\">Packing<\/h2>\n<p>One bag each. The apartment has a washing machine, and the forecast for late March is 12 to 18 degrees with some rain, so a light jacket matters more than a second pair of shoes.<\/p>\n<\/div><aside class=\"outline below\"><details><summary class=\"ohead\">On this page · 6<\/summary><nav><a href=\"#\" class=\"lv1\">Lisbon trip ideas<\/a><a href=\"#\" class=\"lv2\">Days<\/a><a href=\"#\" class=\"lv2\">To book<\/a><a href=\"#\" class=\"lv2\">Getting around<\/a><a href=\"#\" class=\"lv2\">Food<\/a><a href=\"#\" class=\"lv2\">Packing<\/a><\/nav><\/details><div class=\"linked\"><\/div><\/aside><\/div>", "body": "has-back", "title": "Lisbon trip ideas", "actions": "<a class=\"btn\">Raw<\/a><a class=\"btn\">Download<\/a>"}, "agent": {"app": "<div class=\"agent-page\"><div class=\"agent-log\"><div class=\"agent-ctx\"><\/div><div class=\"chat\"><div class=\"turn user\"><div class=\"bubble\">add oat milk and coffee filters to the grocery list<\/div><div class=\"stamp src\">3:13 PM<\/div><\/div><div class=\"turn assistant\"><div class=\"steps tool-run\"><div class=\"step\"><span class=\"tile\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z\"><\/path><circle cx=\"12\" cy=\"12\" r=\"2.5\"><\/circle><\/svg><\/span><\/span><span class=\"what\"><b>Read<\/b><\/span><\/div><\/div><div class=\"bubble answer\"><div class=\"md\"><p>Added <strong>oat milk<\/strong> and <strong>coffee filters<\/strong> to <code>groceries.md<\/code>, under Pantry.<\/p>\n<\/div><\/div><div class=\"stamp\">3:13 PM · 1 step<\/div><\/div><div class=\"turn user\"><div class=\"bubble\">what's on my list for this weekend<\/div><div class=\"stamp src\">3:28 PM<\/div><\/div><div class=\"turn assistant\"><div class=\"steps tool-run\"><div class=\"step\"><span class=\"tile\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z\"><\/path><circle cx=\"12\" cy=\"12\" r=\"2.5\"><\/circle><\/svg><\/span><\/span><span class=\"what\"><b>Read<\/b><\/span><\/div><\/div><div class=\"bubble answer\"><div class=\"md\"><p>Three things for the weekend:<\/p>\n<ol>\n<li>Pick up the bike from the shop (Saturday, before 4 pm)<\/li>\n<li>Book the Lisbon flights<\/li>\n<li>Clean the gutters if it stays dry<\/li>\n<\/ol>\n<\/div><\/div><div class=\"stamp\">3:28 PM · 1 step<\/div><\/div><div class=\"turn user\"><div class=\"bubble\">compare the flight prices for Lisbon, and check what we still need for the trip<\/div><div class=\"stamp src\">3:40 PM<\/div><\/div><div class=\"turn assistant\"><div class=\"steps tool-run\"><div class=\"step\"><span class=\"tile\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z\"><\/path><circle cx=\"12\" cy=\"12\" r=\"2.5\"><\/circle><\/svg><\/span><\/span><span class=\"what\"><b>Read<\/b><\/span><\/div><\/div><div class=\"bubble answer\"><div class=\"md\"><p>I started two workers: one compares fares for the last week of March, the other goes through the trip note for what is still open.<\/p>\n<p>While they run, two things stand out in the note:<\/p>\n<ul>\n<li><strong>Pena Palace<\/strong> needs a timed ticket, and Saturday mornings sell out about three weeks ahead.<\/li>\n<li>The apartment in Graça is booked, but check-in ends at 9 pm and the Thursday flight lands at 7:40 pm.<\/li>\n<\/ul>\n<\/div><\/div><div class=\"stamp\">3:40 PM · 1 step<\/div><\/div><div class=\"turn user\"><div class=\"bubble\">remind me what temperature the thermostat drops to at night<\/div><div class=\"stamp src\">3:53 PM<\/div><\/div><div class=\"turn assistant\"><div class=\"steps tool-run\"><div class=\"step\"><span class=\"tile\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z\"><\/path><circle cx=\"12\" cy=\"12\" r=\"2.5\"><\/circle><\/svg><\/span><\/span><span class=\"what\"><b>Read<\/b><\/span><\/div><\/div><div class=\"bubble answer\"><div class=\"md\"><p>It drops to <strong>64 °F at 10:30 pm<\/strong> on weeknights and 11:30 pm on weekends, and comes back up to 69 °F at 6:30 am.<\/p>\n<\/div><\/div><div class=\"stamp\">3:53 PM · 1 step<\/div><\/div><\/div><div class=\"turn user live-turn\" hidden=\"\"><div class=\"bubble\"><\/div><\/div><\/div><aside class=\"agent-panel\"><button type=\"button\" class=\"panel-head\" aria-expanded=\"false\"><span class=\"panel-title\">Sub-agents<\/span><span class=\"pill running\">1 running<\/span><span class=\"panel-chev\" aria-hidden=\"true\">▴<\/span><\/button><ol class=\"panel-list\"><li class=\"subagent worker run clickable\" role=\"button\" tabindex=\"0\"><div class=\"top\"><span class=\"tile\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\"><\/rect><path d=\"M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4\"><\/path><\/svg><\/span><\/span><span class=\"title\">Compare fares to Lisbon<\/span><span class=\"spin\" title=\"running\"><\/span><\/div><div class=\"meta\">w1 · running 14m 43s<\/div><div class=\"doing\">Reading the Thursday departures<\/div><\/li><li class=\"subagent worker finished clickable\" role=\"button\" tabindex=\"0\"><div class=\"top\"><span class=\"tile\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\"><\/rect><path d=\"M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4\"><\/path><\/svg><\/span><\/span><span class=\"title\">Check what the trip still needs<\/span><span class=\"okmark\" title=\"done\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"m5 12 5 5 9-10\"><\/path><\/svg><\/span><\/span><\/div><div class=\"meta\">w2 · idle, done after 4m 30s · started 14m 33s ago · 1 follow-up<\/div><\/li><li class=\"subagent worker finished clickable\" role=\"button\" tabindex=\"0\"><div class=\"top\"><span class=\"tile\"><span class=\"ico\" aria-hidden=\"true\"><svg class=\"i\" viewBox=\"0 0 24 24\"><rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\"><\/rect><path d=\"M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4\"><\/path><\/svg><\/span><\/span><span class=\"title\">Print the packing list<\/span><span class=\"pill bad\">failed<\/span><\/div><div class=\"meta\">w3 · failed after 3m 20s · started 1h 6m ago<\/div><div class=\"doing\">The printer did not answer.<\/div><\/li><\/ol><\/aside><\/div>", "body": "can-type in-session", "title": "Agent", "actions": "<span class=\"pill agent-pill ok\">waiting<\/span>"}, "micbar": "<div class=\"micbar\">\n  <p id=\"prompt-note\" class=\"prompt-note\" aria-live=\"polite\" hidden=\"\"><\/p>\n  \n  <div id=\"hud-bar\" class=\"hud-bar\" aria-live=\"polite\" hidden=\"\"><\/div>\n  <p id=\"phone-status\" class=\"phone-status\" aria-live=\"polite\">Hold to talk, or tap to keep listening<\/p>\n  \n  <form id=\"prompt\" class=\"prompt\" autocomplete=\"off\">\n    <div id=\"prompt-live\" class=\"prompt-live\" hidden=\"\"><\/div>\n    <textarea id=\"prompt-text\" rows=\"1\" maxlength=\"2000\" enterkeyhint=\"send\" placeholder=\"Type to the agent\" aria-label=\"Type a message to the agent, as if said on the phone\"><\/textarea>\n    <button id=\"prompt-send\" class=\"prompt-send\" type=\"submit\" aria-label=\"Send\" disabled=\"\" aria-busy=\"false\">\n      <svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.58L20 12l-8-8z\"><\/path><\/svg>\n    <\/button>\n    <button id=\"phone-mic\" class=\"phone-mic\" type=\"button\" data-state=\"off\" aria-pressed=\"false\" aria-label=\"Phone microphone: hold to talk, tap to keep listening\">\n      <svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z\"><\/path><\/svg>\n    <\/button>\n  <\/form>\n<\/div>", "tabbar": "<nav id=\"tabbar\" class=\"tabbar\" aria-label=\"Sections\">\n  <a href=\"#/files/\" data-tab=\"files\" class=\"\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"><\/path><\/svg><span>Files<\/span><\/a>\n  <a href=\"#/agent\" data-tab=\"agent\" class=\"on\" aria-current=\"page\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z\"><\/path><path d=\"M18 16l.7 1.8 1.8.7-1.8.7L18 21l-.7-1.8-1.8-.7 1.8-.7z\"><\/path><\/svg><span>Agent<\/span><\/a>\n  <a href=\"#/voice\" data-tab=\"voice\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z\"><\/path><path d=\"M5 11a7 7 0 0 0 14 0M12 18v3\"><\/path><\/svg><span>Voice<\/span><\/a>\n  <a href=\"#/schedule\" data-tab=\"schedule\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"><\/rect><path d=\"M3 10h18M8 3v4M16 3v4\"><\/path><\/svg><span>Schedule<\/span><\/a>\n  <button id=\"mac-tab\" type=\"button\" class=\"mac-only\" aria-controls=\"menu\" aria-expanded=\"false\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"12\" rx=\"2\"><\/rect><path d=\"M8 20h8M12 16v4\"><\/path><\/svg><span>Mac<\/span><\/button>\n<\/nav>"}</script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id), txt = (id) => $(id).textContent;
+  // Points. d: display; f: the page in it [x, y, w, h]; i: the insets the page is told [top, right, bottom, left]; kb: keyboard height from the bottom of the display
+  const DEV = {
+    iphone: { name: 'iPhone', r: [62, 62, 62, 62], app: { d: [402, 874], f: [0, 0, 402, 874], i: [62, 0, 34, 0], kb: 336 } },
+    closed: { name: 'Duo closed', r: [8, 59, 59, 8],
+      safari: { d: [466, 678], f: [0, 0, 382, 580], i: [0, 0, 0, 0], kb: 300, side: 1 }, app: { d: [466, 678], f: [0, 0, 466, 678], i: [0, 84, 34, 0], kb: 300, side: 1 } },
+    wide: { name: 'Duo open, wide', r: [59, 59, 59, 59], fold: 'v',
+      safari: { d: [951, 669], f: [0, 84, 951, 585], i: [0, 0, 34, 0], kb: 310, top: 1 }, app: { d: [951, 669], f: [0, 0, 951, 669], i: [0, 84, 34, 0], kb: 310, side: 1 } },
+    tall: { name: 'Duo open, upright', r: [59, 59, 59, 59], fold: 'h',
+      safari: { d: [669, 951], f: [0, 84, 669, 867], i: [0, 0, 34, 0], kb: 330, top: 1 }, app: { d: [669, 951], f: [0, 0, 669, 951], i: [82, 0, 34, 0], kb: 330, stat: 1 } },
+    turned: { name: 'Duo closed, sideways', r: [59, 59, 8, 8], safari: { d: [678, 466], f: [0, 0, 594, 368], i: [0, 0, 0, 0], kb: 230, side: 2 } },
+    split: { name: 'Duo, half the screen', r: [8, 59, 59, 8], safari: { d: [469, 669], f: [0, 0, 385, 571], i: [0, 0, 0, 0], kb: 310, side: 1 } },
+  };
+  const CTRL = [['size', 'Device', Object.entries(DEV).map(([k, v]) => [k, v.name])], ['where', 'Opened from', [['safari', 'Safari'], ['app', 'Home Screen']]], ['look', 'Look', [['today', 'Today'], ['glass', 'Glass']]],
+    ['page', 'Page', [['agent', 'Agent'], ['list', 'Files'], ['note', 'A note']]], ['theme', 'Theme', [['light', 'Light'], ['dark', 'Dark']]], ['wash', 'Colour behind', [['0', 'Off'], ['1', 'On']]],
+    ['kb', 'Keyboard', [['0', 'Closed'], ['1', 'Open']]], ['access', 'iPhone setting', [['none', 'None'], ['solid', 'Reduce transparency'], ['more', 'Increase contrast']]], ['open', 'On top', [['none', 'Nothing'], ['sheet', 'Sub-agents'], ['more', 'Menu']]], ['marks', 'Marks', [['0', 'None'], ['1', 'Numbers'], ['fold', 'Fold line']]]];
+  const S = { size: 'closed', where: 'safari', look: 'glass', page: 'agent', theme: 'light', wash: '1', kb: '0', access: 'none', open: 'none', marks: '1' };
+  const q = new URLSearchParams(location.hash.slice(1)); for (const k in S) if (q.get(k) && CTRL.find((c) => c[0] === k)[2].some((o) => o[0] === q.get(k))) S[k] = q.get(k);
+
+  const flags = () => `${S.where === 'safari' && DEV[S.size].safari ? ' data-browser' : ''}${S.wash === '1' ? ' data-wash' : ''}${S.access === 'solid' ? ' data-solid' : S.access === 'more' ? ' data-more' : ''}`;
+  const doc = (vars) => `<!doctype html><html lang="en" data-theme="${S.theme}" data-look="${S.look}"${flags()}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><style>:root{${vars}}</style><style>${txt('page-css')}</style><style>${txt('glass-css')}</style></head><body><script>window.SNAP=${txt('snap')}<\/script><script>${txt('page-js')}<\/script><script>page.set({look:'${S.look}',view:'${S.page}'})<\/script></body></html>`;
+  const inset = (i) => ['--sat', '--sar', '--sab', '--sal'].map((n, k) => `${n}:${i[k]}px`).join(';');
+
+  // index.html?page=agent (or list, note): only the page, with the phone's real insets, to look at on a real one
+  const bare = new URLSearchParams(location.search).get('page');
+  if (bare) {
+    const u = new URLSearchParams(location.search); S.page = ['agent', 'list', 'note'].includes(bare) ? bare : 'agent'; S.wash = u.get('wash') === '0' ? '0' : '1'; S.look = u.get('look') === 'today' ? 'today' : 'glass';
+    S.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; if (matchMedia('(prefers-contrast: more)').matches) S.access = 'more'; else if (matchMedia('(prefers-reduced-transparency: reduce)').matches) S.access = 'solid';
+    const html = doc(['top', 'right', 'bottom', 'left'].map((s) => `--sa${s[0]}:env(safe-area-inset-${s})`).join(';')).replace('</body>', "<script>if(window.visualViewport)visualViewport.addEventListener('resize',()=>{const v=visualViewport,k=document.activeElement&&document.activeElement.id==='prompt-text'&&v.height<innerHeight-40;page.keyboard(k?v.height:null);document.body.style.top=k?v.offsetTop+'px':''})<\/script></body>");
+    document.open(); document.write(matchMedia('(display-mode: standalone)').matches || navigator.standalone ? html : html.replace('data-look', 'data-browser data-look')); document.close(); return;
+  }
+
+  $('controls').innerHTML = CTRL.map(([k, l, o]) => `<div class="grp"><span id="l-${k}">${l}</span><div class="seg" role="group" aria-labelledby="l-${k}">${o.map(([v, t]) => `<button data-k="${k}" data-v="${v}">${t}</button>`).join('')}</div></div>`).join('') + '<div class="grp"><span>Mid-use</span><button class="act" id="foldbtn">Open the phone</button></div>';
+  const frame = $('frame'), win = () => frame.contentWindow, idoc = () => frame.contentDocument;
+  const cfg = () => { const D = DEV[S.size]; return D[S.where] || D.app || D.safari; };
+  const visible = () => { const c = cfg(); return S.kb === '1' && S.page === 'agent' ? c.d[1] - c.kb - (S.where === 'safari' && DEV[S.size].safari ? 44 : 0) - c.f[1] : null; };
+
+  function load(cb) { frame.onload = () => { win().onpage = (st) => { if (st.view !== S.page) { S.page = st.view; hash(); press(); chrome(); } setTimeout(marks, 300); }; place(); cb && cb(); }; frame.srcdoc = doc(inset(cfg().i)); }
+  function place() { // the same page, given another size
+    const c = cfg(), r = idoc().documentElement; if (S.where === 'safari' && DEV[S.size].safari) r.dataset.browser = ''; else delete r.dataset.browser; ['--sat', '--sar', '--sab', '--sal'].forEach((n, k) => r.style.setProperty(n, `${c.i[k]}px`));
+    win().page.keyboard(visible()); win().page.relayout(); if (S.open !== 'none') win().page.open(S.open); setTimeout(() => { win().page.relayout(); marks(); }, 60); setTimeout(marks, 420);
+  }
+  function chrome() {
+    const D = DEV[S.size], c = cfg(), [w, h] = c.d, [x, y, fw, fh] = c.f, rad = (p) => D.r.map((v) => `${v + p}px`).join(' ');
+    const room = Math.min(1, $('stage').clientWidth / (w + 26), Math.max(.55, (innerHeight - 60) / (h + 26)));
+    const k = S.scale || room;
+    $('fit').style.cssText = `width:${(w + 22) * k}px;height:${(h + 22) * k}px`; const d = $('device'); d.style.cssText = `width:${w + 22}px;height:${h + 22}px;border-radius:${rad(11)};transform:scale(${k})`;
+    $('screen').style.cssText = `width:${w}px;height:${h}px;border-radius:${rad(0)}`; frame.style.cssText = `left:${x}px;top:${y}px;width:${fw}px;height:${fh}px`;
+    const el = (s, cls = '', t = '') => `<div class="${cls}" style="${s}">${t}</div>`; let u = '';
+    if (S.size === 'iphone') u += el('left:138px;top:14px;width:126px;height:37px', 'cam') + el('left:52px;top:25px', '', '9:41') + el('right:36px;top:27px;width:27px;height:13px;border-radius:4px;box-shadow:inset 0 0 0 1.5px currentColor');
+    else if (c.side === 1) { const cx = S.size === 'wide' ? 0 : 1; if (cx) u += el(`right:${29.3}px;top:29px;width:37px;height:37px`, 'cam'); u += el(`right:0;width:84px;text-align:center;top:${cx ? 86 : 34}px`, '', '9:41') + el(`right:28px;top:${cx ? 112 : 60}px;width:27px;height:13px;border-radius:4px;box-shadow:inset 0 0 0 1.5px currentColor`); }
+    else if (c.side === 2) u += el('right:29px;bottom:29px;width:37px;height:37px', 'cam') + el('right:0;width:84px;text-align:center;top:34px', '', '9:41');
+    else u += el('right:40px;top:26px', '', '9:41');
+    if (c.top) u += el(`left:${w * .2}px;top:20px;width:${w * .5}px`, 'bar', 'notes.example.com');
+    if (S.where === 'safari' && c.side) { u += el(`left:16px;top:${fh + 6}px;width:${fw - 32}px`, 'bar', 'notes.example.com'); if (c.side === 1) for (const i of [0, 1, 2]) u += el(`right:20px;top:${h - 260 + i * 54}px`, 'round'); }
+    const vis = visible();
+    if (vis != null) { if (S.where === 'safari' && D.safari) u += el(`bottom:${c.kb}px`, 'accessory'); u += el(`height:${c.kb}px`, 'kbd', ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'].map((l) => `<div>${[...l].map((ch) => `<i>${ch}</i>`).join('')}</div>`).join('') + '<div><i>123</i><i class="sp"></i><i>↵</i></div>'); }
+    u += el(`left:${(w - 136) / 2}px;bottom:8px`, 'home');
+    if (S.marks === 'fold' && D.fold) u += D.fold === 'v' ? el(`left:${w / 2 - 20}px;top:0;bottom:0;width:40px`, 'fold') : el(`top:${h / 2 - 20}px;left:0;right:0;height:40px`, 'fold');
+    $('sysui').innerHTML = u + '<div id="marks" style="inset:0"></div>';
+    $('cap').textContent = CAP(D, c, vis);
+    $('foldbtn').textContent = ['wide', 'tall'].includes(S.size) ? 'Close the phone' : 'Open the phone';
+  }
+  const EST = 'The page size here is an estimate: Apple gives no figures for Home Screen web apps on the Duo.';
+  function CAP(D, c, vis) {
+    const s = `${D.name}, ${c.f[2]} × ${c.f[3]} pt for the page.`;
+    if (vis != null) return `${s} About ${Math.round(vis)} pt is left above the keyboard, whose height is an estimate.`;
+    if (S.size === 'iphone') return `${s} iPhone 18 Pro, from the Home Screen.`;
+    return `${s} ${S.where === 'app' && D.app ? EST : "WebKit's own figure for Safari, with its controls showing."}`;
+  }
+  const WHY = {
+    tabs: ['Tabs', () => mini() ? 'Folded into one button to save height. Tap it and the other three open in the same row.' : S.where === 'app' && cfg().side ? 'Upright in the strip iOS keeps beside the camera, as in Apple\'s own apps.' : ['wide', 'tall'].includes(S.size) ? 'Under the left column, so they stay at the bottom left when the phone closes.' : 'A floating slab instead of a bar across the screen.'],
+    mic: ['Message box', 'Glass around it, but the words you type stay in a solid well, as on the Mac.'],
+    btn: ['Buttons', () => S.page === 'agent' ? 'Shows how many sub-agents run, and opens them. It replaces the panel that sat over the conversation. Drawn like glass, but not blurred.' : 'Back, and one menu for Raw and Download. Drawn like glass, but not blurred. Each is 44 pt.'],
+    sheet: ['Sub-agents', () => two() ? 'Always in view beside the conversation. Solid cards, no glass.' : 'A glass sheet over the page, with solid cards. Everything under it stops blurring.'],
+    menu: ['Menu', 'Brief and small, so it can be glass.'],
+    text: ['Words', () => S.page === 'agent' ? 'Messages and answers stay on solid or nearly solid ground.' : 'Notes stay on solid or nearly solid ground.'],
+    list: ['List', () => two() ? 'Beside the note, with the open one marked. Solid rows.' : 'Solid rows.'],
+  };
+  const two = () => ['wide', 'tall'].includes(S.size);
+  const mini = () => { const t = idoc().querySelector('.tabbar'); return t && t.offsetWidth === 60 && !idoc().documentElement.dataset.strip; };
+  function marks() {
+    const m = $('marks'); if (!m || !idoc() || !idoc().body) return;
+    const D = idoc(), c = cfg(), g = S.look === 'glass'; const vis = (e) => { if (!e) return null; const s = win().getComputedStyle(e), r = e.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && +s.opacity && r.width > 6 && r.height > 6 && r.top < win().innerHeight ? r : null; };
+    const order = [['tabs', '.tabbar'], ['mic', '.micbar'], ['btn', S.page === 'agent' ? '.subs' : '.dots'], ['sheet', '.agent-panel'], ['menu', '.more-menu'], ['list', '.fcol .list'], ['text', S.page === 'agent' ? '.turn.user:last-of-type .bubble' : '.reader']];
+    let n = 0, out = '', leg = '';
+    for (const [k, sel] of order) { const all = [...D.querySelectorAll(sel)], r = vis(all[all.length - 1]); if (!r || !g) continue; n++; const [t, w] = WHY[k]; const px = Math.max(12, Math.min(c.d[0] - 14, c.f[0] + r.left + (k === 'text' || k === 'list' || k === 'sheet' ? r.width - 6 : 4))), py = Math.max(12, c.f[1] + Math.max(r.top, k === 'text' ? 64 + c.i[0] : 0) + (k === 'sheet' && two() ? 60 : 0));
+      if (S.marks === '1') out += `<div class="mark" style="left:${px}px;top:${py}px">${n}</div>`; leg += `<li><i>${n}</i><div><b>${t}</b><span>${typeof w === 'function' ? w() : w}</span></div></li>`; }
+    m.innerHTML = out; $('legend').innerHTML = leg || '<li><div></div><div><span>This is the app as it is now. Switch to Glass for the numbered areas.</span></div></li>'; $('lh').textContent = g ? 'What is on screen' : 'Today';
+    const co = cost(); $('facts').innerHTML = `<b>${co.n}</b> blurred layer${co.n === 1 ? '' : 's'}, covering <b>${co.area}%</b> of the page. ${S.page === 'agent' ? `<b>${co.read} pt</b> of height is free for the conversation.` : ''}`;
+  }
+  function cost() { // what the browser has to blur again as the page scrolls
+    const W = win(), H = Math.min(W.innerHeight, idoc().body.clientHeight); let n = 0, a = 0, low = H, high = 0;
+    for (const e of idoc().querySelectorAll('body *')) { const s = W.getComputedStyle(e); const r = e.getBoundingClientRect(); if (s.visibility === 'hidden' || !r.width || +s.opacity === 0) continue; if ((s.backdropFilter || s.webkitBackdropFilter || 'none') === 'none') continue; const hh = Math.max(0, Math.min(H, r.bottom) - Math.max(0, r.top)); if (hh > 2) { n++; a += r.width * hh; } }
+    const conv = S.look === 'glass' ? idoc().querySelector('.agent-log') : null, box = conv ? conv.getBoundingClientRect() : { left: 0, right: W.innerWidth };
+    for (const sel of ['.micbar', '.tabbar', ...(S.look === 'glass' ? [] : ['.agent-panel'])]) { const e = idoc().querySelector(sel); if (!e || !e.offsetHeight) continue; const r = e.getBoundingClientRect(); if (r.right > box.left + 20 && r.left < box.right - 90) low = Math.min(low, r.top); }
+    const sat = cfg().i[0]; high = S.look === 'glass' ? (idoc().body.classList.contains('tight') ? sat + 6 : sat + 58) : idoc().querySelector('.topbar').getBoundingClientRect().bottom;
+    return { n, area: Math.round(a / (W.innerWidth * H) * 100), read: Math.round(low - high) };
+  }
+  window.mock = { S, cost, set, frame, cfg, DEV };
+
+  function press() { document.querySelectorAll('.seg button').forEach((b) => { b.setAttribute('aria-pressed', String(S[b.dataset.k] === b.dataset.v)); if (b.dataset.k === 'where') b.disabled = !DEV[S.size][b.dataset.v]; if (b.dataset.k === 'kb') b.disabled = S.page !== 'agent'; }); }
+  function hash() { history.replaceState(null, '', '#' + new URLSearchParams(Object.fromEntries(Object.entries(S).filter(([k]) => k !== 'scale')))); }
+  function set(k, v) {
+    const was = S.size; S[k] = v; if (k === 'page') S.open = 'none'; if (k === 'open' && v === 'sheet') S.page = 'agent'; if (k === 'open' && v === 'more') S.page = 'note'; if (k === 'open' && v !== 'none') S.kb = '0';
+    if (!DEV[S.size][S.where]) S.where = DEV[S.size].safari && S.size !== 'iphone' ? 'safari' : 'app'; else if (k === 'size' && was === 'iphone' && v !== 'iphone' && !S.kept) S.where = 'safari';
+    document.documentElement.dataset.theme = S.theme; hash(); press();
+    if (k === 'theme' || k === 'wash' || k === 'access') { const r = idoc().documentElement; r.dataset.theme = S.theme; for (const [a, on] of [['wash', S.wash === '1'], ['solid', S.access === 'solid'], ['more', S.access === 'more']]) on ? r.dataset[a] = '' : delete r.dataset[a]; chrome(); return marks(); }
+    if (k === 'look' || k === 'page' || k === 'open') { win().page.open('none'); win().page.set({ look: S.look, view: S.page }); }
+    chrome(); place();
+  }
+  document.querySelectorAll('.seg button').forEach((b) => b.onclick = () => set(b.dataset.k, b.dataset.v));
+  $('foldbtn').onclick = () => { if (S.page === 'agent' && !win().page.st.draft) win().page.draft('when the fares are done, put the two best ones in the trip note with the times and'); set('size', two() ? 'closed' : 'wide'); };
+  addEventListener('resize', () => { chrome(); marks(); });
+  document.documentElement.dataset.theme = S.theme; if (!DEV[S.size][S.where]) S.where = DEV[S.size].app ? 'app' : 'safari'; press(); chrome(); load();
+})();
+
+</script>
+</body>
+</html>

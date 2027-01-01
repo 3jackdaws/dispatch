@@ -14,7 +14,7 @@ a microphone on this Mac has it: a phone has a talk button of its own. No two th
 """
 import time
 
-from . import endpoints
+from . import agent_list, endpoints
 from .log import get
 
 log = get("hold-key")
@@ -140,7 +140,7 @@ def clash(cfg, ep, keys, others):
 
 def actions(cfg, ep):
     """What a hold may start on an endpoint -> ([{action, phrases}], the usual one or None)."""
-    phrases = [w for w in endpoints.wake_phrases_for(ep, cfg["voice"]["wake_phrases"])
+    phrases = [w for w in agent_list.phrases_for(cfg, ep)
                if endpoints.allowed(ep["permissions"], w["action"])[0]]
     found = {}
     for w in phrases:
@@ -156,7 +156,7 @@ def actions(cfg, ep):
 
 def target(cfg, ep):
     """The action a hold on ep starts now. ValueError, in words, when it isn't allowed."""
-    action = ep["hold_key"]["action"] or actions(cfg, ep)[1]
+    action = agent_list.settle(cfg, ep["hold_key"]["action"]) or actions(cfg, ep)[1]
     if not action or not endpoints.allowed(ep["permissions"], action)[0]:
         raise ValueError(f"{ep['name']} may not do that: choose another action")
     return action
@@ -192,8 +192,11 @@ class HoldKey:
             if want["enabled"] and not problem:
                 before.append(ep)
             choices, usual = actions(cfg, ep)
+            chosen = agent_list.settle(cfg, want["action"])
+            if chosen and chosen not in [c["action"] for c in choices] and endpoints.allowed(ep["permissions"], chosen)[0]:
+                choices.append({"action": chosen, "phrases": []})  # no phrase there goes to it now
             out.append({"id": ep["id"], "name": ep["name"], "enabled": want["enabled"], "keys": keys, "label": label(keys),
-                        "alone": all(k in MODIFIERS for k in keys), "action": want["action"], "default": usual,
+                        "alone": all(k in MODIFIERS for k in keys), "action": chosen, "default": usual,
                         "actions": choices, "app": self.app.get(ep["id"]), "problem": problem})
         return {"recording": self.recording(), "endpoints": out}
 
@@ -219,6 +222,7 @@ class HoldKey:
             raise ValueError(why)
         if new["action"] and "action" in body and new["action"] not in [a["action"] for a in actions(cfg, ep)[0]]:
             raise ValueError("choose one of the endpoint's own actions")
+        new["action"] = agent_list.written(new["action"])
         self.svc.config.update({"endpoints": cfg["endpoints"]})
         log.info("%s's setting changed: %s", ep["name"], new)
         self.svc.settings_changed()

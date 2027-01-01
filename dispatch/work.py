@@ -47,7 +47,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from dispatch import asks, places  # noqa: E402
+from dispatch import agent_list, asks, claude_options, places  # noqa: E402
 from dispatch.voice import agent as agents  # noqa: E402
 from dispatch.voice.agent import SESSION_ENV, in_home  # noqa: E402
 
@@ -137,6 +137,10 @@ def screen_name(wid):
     return f"dispatch-worker-{wid}"
 
 
+# A worker runs straight through, so it has no use for an hour's prompt cache, which costs more to write.
+WORKER_OPTIONS = {"cache": "5m"}
+
+
 def worker_args(session):
     """claude's arguments for a worker: the front agent's (agent.COMMAND: auto permission mode), with the worker's rules
     in place of the speaking ones, and the session id chosen up front so its transcript is known."""
@@ -196,7 +200,7 @@ def last_reply(lines):
 
 
 def same_dir(a, b):
-    return os.path.realpath(os.path.expanduser(str(a or ""))) == os.path.realpath(os.path.expanduser(str(b or "")))
+    return claude_options.real(a) == claude_options.real(b)
 
 
 def _from_tail(path, pick):
@@ -412,14 +416,14 @@ def spawn_supervisor(wid, folder):
 def worker_agent(meta):
     """The worker's Claude Code session (agent.Agent under the worker's own screen name and arguments)."""
     return agents.Agent(meta["dir"], name=meta.get("screen") or screen_name(meta["id"]),
-                        args=worker_args(meta["session"]))
+                        args=worker_args(meta["session"]), options=lambda place: dict(WORKER_OPTIONS))
 
 
 def launch(prompt, directory, endpoint=None, run=subprocess.run):
     """Start a worker from the service, as `dispatch work` from a shell: in directory, reporting to the agent there, for the
     endpoint (its name) -> its meta. ValueError with the reason when it didn't start. Through the command, so that the
     supervisor runs in the system's Python and not as a copy of the service."""
-    out = run(["/usr/bin/python3", "-I", SCRIPT, "--dir", directory, "--report-to", directory,
+    out = run(["/usr/bin/python3", "-I", SCRIPT, "--dir", claude_options.folder(directory), "--report-to", directory,
                *(["--endpoint", endpoint] if endpoint else []), "--", prompt],
               capture_output=True, text=True, timeout=30, close_fds=False)
     m = re.search(r"started worker (\S+)", out.stdout)
@@ -439,7 +443,7 @@ class Workers:
         self.store = store or Store()
         self.spawn, self.clock, self.sleep = spawn, clock, sleep
         self.make_worker = make_worker or worker_agent
-        self.make_agent = make_agent or (lambda path: agents.Agent(path))
+        self.make_agent = make_agent or (lambda path: agents.Agent(path, options=agent_list.saved))
         self.projects = projects or agents.PROJECTS
         self.claude = claude
         self.environ = os.environ if environ is None else environ
@@ -462,13 +466,18 @@ class Workers:
         title = clip(title, TITLE_CLIP) if title and title.strip() else None
         meta = {"id": wid, "prompt": prompt, "title": title or fallback_title(prompt), "title_auto": not title,
                 "dir": directory, "label": label or None, "endpoint": endpoint or None,
-                "report_to": in_home(report_to or places.folder()), "status": RUNNING, "pid": None,
+                "report_to": in_home(report_to or self.own_place() or places.folder()), "status": RUNNING, "pid": None,
                 "session": str(uuid.uuid4()), "transcript": None, "screen": screen_name(wid),
                 "close_after": close_after, "started": self.clock(), "ended": None, "error": None,
                 "tells": 0, "last_tell": None, "reports": 0, "delivered": None}
         self.store.save(meta)
         self.spawn(wid, self.store.folder(wid))
         return meta
+
+    def own_place(self):
+        """The place of the session this runs in (screen says so in STY: <pid>.<name>) when it isn't a folder's own: its workers
+        report to it, not to the folder's session."""
+        return claude_options.place_of(self.environ.get("STY", "").partition(".")[2] or "-")
 
     def status(self, meta):
         """The status as it is now: a worker whose supervisor is gone (the Mac restarted) has failed if it was in a
@@ -919,7 +928,8 @@ def cli(argv=None, workers=None):
     p.add_argument("-t", "--title", help="a human-readable title (3 to 7 words) for the Agent tab and the HUD; "
                    "default: one a model makes from the task")
     p.add_argument("-e", "--endpoint", help="the endpoint (room) the report is for, so the agent knows where to speak")
-    p.add_argument("--report-to", help="the agent session the report goes to (default: the notes folder's)")
+    p.add_argument("--report-to", help="the agent session the report goes to (default: the notes folder's, or the one that "
+                   "starts it, when that is another agent in a folder)")
     p.add_argument("--close-after", type=float, default=CLOSE_AFTER / 60, metavar="MIN",
                    help="close its session after this many minutes idle (default: 120)")
     a = p.parse_args(argv)

@@ -1,0 +1,7 @@
+.strip { position: absolute; z-index: 3; left: 12px; right: 12px; bottom: 14px; display: flex; gap: 6px; padding: 8px; overflow-x: auto; scrollbar-width: none; border-radius: 24px; background: light-dark(rgba(255,255,255,.8), rgba(42,48,46,.82)); }
+.strip button { flex: none; width: 92px; padding: 4px 4px 5px; border-radius: 16px; font-size: 11.5px; line-height: 1.3; font-weight: 550; color: var(--ink-2); } .strip .th { height: 58px; border-radius: 12px; box-shadow: 0 0 0 1px var(--rim-2); margin-bottom: 5px; } .strip .cut { display: block; text-align: center; padding: 0 2px; }
+.strip [aria-current] { background: var(--teal-soft); color: var(--teal); font-weight: 650; } .strip [aria-current] .th { box-shadow: 0 0 0 2px var(--teal); }
+#over .scroll { padding-bottom: 140px; }
+@media (max-width: 639px) { .e.reading > .tabs { display: none; } }
+@media (min-width: 640px) { .strip { left: 2px; right: 16px; } .pane > .scroll { padding-bottom: 136px; } }
+@media (min-width: 1000px) { .strip { left: 32px; right: 32px; bottom: 20px; max-width: 900px; margin: 0 auto; } .strip button { width: 118px; font-size: 12.5px; } .strip .th { height: 74px; } .pane > .scroll { padding-bottom: 160px; } }

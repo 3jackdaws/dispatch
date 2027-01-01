@@ -75,6 +75,11 @@
 /* wake phrases and voices: a row each in their well */
 .desk .wrow { display: flex; flex-wrap: wrap; gap: 8px; }
 .desk .wrow input.phrase { width: 130px; }
+.desk .wrow input.phrase.pattern { width: 230px; }
+.desk .wrow input.phrase.err { color: var(--bad); }
+.desk #wakeHelp[hidden] { display: none; }
+.desk .wrow .hears { flex-basis: 100%; }
+.desk .wrow .hears, .desk #wakeHelp small { font-size: 12.5px; line-height: 1.4; color: var(--ink-2); }
 .desk .wrow input.dir { flex: 1 1 110px; width: 110px; }
 .desk .wrow:has(.dir) .spacer { display: none; }
 .desk #wake.off .wrow input.phrase { color: var(--ink-3); }
@@ -154,7 +159,8 @@
 .desk .ep-row { display: flex; align-items: center; gap: 12px; justify-content: flex-end; min-width: 0; }
 .desk .ep-row .msg { max-width: 300px; text-align: right; }
 .desk .ep-top .pill { margin-left: 0; }
-.desk #epEditor[hidden], .desk #endpoints[hidden], .desk #epAdd[hidden] { display: none; }
+.desk #epEditor[hidden], .desk #endpoints[hidden], .desk #epAdd[hidden],
+.desk #agEditor[hidden], .desk #agentList[hidden], .desk #agAdd[hidden] { display: none; }
 .desk #epsMsg { margin: 10px 4px 0; }
 .desk #epEditor .card-head { margin-bottom: 4px; }
 

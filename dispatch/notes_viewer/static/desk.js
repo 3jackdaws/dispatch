@@ -19,7 +19,7 @@
     speech: { title: "Speech", icon: "wave", about: "Recognition models, the voice that answers" },
     voices: { title: "Voices", icon: "person", about: "Whose speech counts",
       lede: "Speech in a voice that isn't enrolled (a TV, a game, someone else) is left out of a prompt. Nothing changes until a voice is enrolled." },
-    agents: { title: "Agents and home", icon: "agent", about: "Claude Code, the HUD, Home Assistant" },
+    agents: { title: "Agents and home", icon: "agent", about: "The agents, the HUD, Home Assistant" },
     notes: { title: "Companion and phone", icon: "phone", about: "The companion site, its folder, phone setup" },
   };
   // The tabs there were before Settings, and the group each is now: old links, and the section a browser remembers
@@ -47,6 +47,7 @@
         <div class="dwell dim">
           ${row("vWakeOn", "Listen for wake phrases", "All the time, on every endpoint that answers to them", toggle("vWakeOn"))}
           <div id="wake"></div>
+          <div id="wakeHelp" class="drow" hidden><small>One phrase can hear several wordings: <code>(hey|okay) claude</code> hears either word, <code>[hey] claude</code> also without it, and <code>hey * claude</code> any one word in the middle.</small></div>
           <div class="drow"><button id="addWake" class="small" title="Another phrase that starts dictation somewhere">+ Wake phrase</button></div>
         </div>
 
@@ -62,8 +63,8 @@
 
         <h2 class="section">When listening starts</h2>
         <div class="dwell dim">
-          ${row("vOnWake", "Run command", "A shell command, such as one that cuts off speech", `<input id="vOnWake" type="text" spellcheck="false" placeholder="none" style="width:320px">`,
-            { tip: "Run in the background as soon as listening starts (a wake phrase, Listen, or the dial). Nothing is waited for." })}
+          ${row("vStopWake", "Stop speaking", "When a wake phrase is heard", toggle("vStopWake"),
+            { tip: "What Dispatch is saying stops on every speaker, and what was waiting to be said is dropped. Talk buttons, hold to talk and Listen do it too." })}
         </div>`;
 
   // the endpoints, a row each; the editor takes their place while one is edited
@@ -81,6 +82,7 @@
             { tip: "Speech and chimes from this endpoint's speaker are taken out of its microphone before wake phrases, dictation and the speaker check. Leave it off for a speakerphone that does this itself." })}</div>
           ${row("", "Permissions", "What it may do. Anything else is refused, and said aloud.", `<span id="epPerms" class="perms"></span>
             <span class="hrow"><span class="msg">Presets:</span><button id="epPrivate" class="small">Private</button><button id="epPublic" class="small">Public</button></span>`, { cls: "stack" })}
+          ${row("epAgent", "Agent", `<span id="epAgentText"></span>`, `<select id="epAgent"></select>`)}
           ${row("", "Wake phrases", "What it answers to, and where each goes from here", `<div id="epPhrases"></div>`, { cls: "stack" })}
           <div id="holdKey"></div>
           <div class="hrow btns"><button id="epSave" class="primary">Save endpoint</button><button id="epCancel">Cancel</button><span class="spacer"></span><button id="epDelete" class="danger">Delete</button></div>
@@ -129,8 +131,26 @@
           <div id="vSpkInfo" class="msg"></div>
         </div>`;
 
+  // the agents, a row each; the editor takes their place while one is edited, as the endpoints' does
   const AGENTS = `
-        <h2 class="section">Claude Code</h2>
+        <h2 class="section">Agents</h2>
+        <div id="agentList" class="dwell eps"></div>
+        <div class="hrow btns" id="agAdd"><button id="addAgent" class="primary">Add agent</button></div>
+        <div id="agEditor" class="card" hidden>
+          <div class="card-head"><span id="agTitle">Agent</span></div>
+          ${row("agName", "Name", "What it is called here and on the Endpoints page", `<input id="agName" type="text" maxlength="40" spellcheck="false" style="width:220px">`)}
+          ${row("agFolder", "Folder", `<span id="agFolderText">Where it works</span>`, `<input id="agFolder" type="text" spellcheck="false" placeholder="~/code/project" style="width:220px"><button id="agChoose" class="small">Choose…</button>`)}
+          ${row("agModel", "Model", "", `<select id="agModel"></select>`)}
+          ${row("agEffort", "Reasoning effort", `<span id="agEffortText"></span>`, `<select id="agEffort"></select>`)}
+          ${row("agCache", "Prompt cache", "How long the context stays ready. 1 hour costs more to write, but saves re-reading the context after a pause.", `<select id="agCache"></select>`,
+            { tip: "By itself, Claude Code keeps it 1 hour on a Claude subscription (within its included usage), and 5 minutes with an API key or usage credits. This is for the main conversation, not its sub-agents." })}
+          ${row("agDefault", "Default agent", "Used where no other one is chosen", toggle("agDefault"))}
+          <div id="agNote" class="msg"></div>
+          <div class="hrow btns"><button id="agSave" class="primary">Save agent</button><button id="agCancel">Cancel</button><span class="spacer"></span><button id="agDelete" class="danger">Remove</button></div>
+        </div>
+        <div id="agMsg" class="msg"></div>
+
+        <h2 class="section">Sessions</h2>
         <div class="dwell">
           ${row("vWindow", "Keeps context for", "After this long without a prompt, the next one starts afresh", `<input id="vWindow" type="number" min="1" max="1440" style="width:80px"> min`,
             { tip: "An agent keeps its context while prompts come within this long of each other; after that, the next prompt clears it" })}
@@ -245,6 +265,55 @@
     </div>
 </div>`;
 
+  // -- agents (agent_list.py) and the actions that name them
+
+  const EFFORT_WORDS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+  const CACHE_WORDS = { "5m": "5 minutes", "1h": "1 hour" };
+
+  // "agent:~/notes" -> ["agent", "~/notes"], "claude:@sonnet" -> ["claude", "@sonnet"]; "type" -> ["type", ""]
+  function readAction(action) {
+    const said = (action || "").trim();
+    if (/^(home|ask)$/i.test(said)) return [said.toLowerCase(), ""];
+    const m = /^(claude|agent):(.*)$/i.exec(said);
+    return m ? [m[1].toLowerCase(), m[2].trim()] : ["type", ""];
+  }
+  const writeAction = (kind, what) => kind === "claude" || kind === "agent" ? `${kind}:${(what || "").trim() || "~"}` : kind;
+
+  // The agent an action names (info: the status' agents), or null: a folder's new window has none
+  function agentOf(info, action) {
+    const [kind, what] = readAction(action), id = info.targets[action];
+    if (kind !== "agent" && !(kind === "claude" && what.startsWith("@"))) return null;
+    if (what === "@") return info.agents.find(a => a.default) || null;
+    return info.agents.find(a => a.id === id) || info.agents.find(a => a.target === `agent:${what}`) || null;
+  }
+  // The choices of "which agent" for a target of this kind: [value (what the action names), words]
+  function agentChoices(info, kind) {
+    const usual = info.agents.find(a => a.default);
+    return [...(usual ? [["@", `the default agent (${usual.name})`]] : []),
+      ...info.agents.filter(a => kind === "agent" || !a.found).map(a => [readAction(a.target)[1], a.name])];
+  }
+  // {model: "sonnet", effort: "high"} -> "Sonnet, high effort"
+  function claudeWords(models, own) {
+    const model = own.model && ((models && models.models.find(m => m.value === own.model)) || { name: own.model }).name;
+    return [model, own.effort && `${(EFFORT_WORDS[own.effort] || own.effort).toLowerCase()} effort`,
+      own.cache && `${CACHE_WORDS[own.cache] || own.cache} cache`].filter(Boolean).join(", ") || "Claude Code's own settings";
+  }
+  // The effort levels a model has ("": the default one); null when it isn't known
+  function claudeEfforts(models, model) {
+    const row = models && (model ? models.models.find(m => m.value === model) : models.default);
+    return row ? row.efforts : null;
+  }
+  // The choices of one of an agent's settings: [value, words, can't be chosen]
+  function claudeChoices(models, key, own) {
+    const itself = key === "model" && models ? `Claude Code's default (${models.default.name})` : "Claude Code's default";
+    const has = claudeEfforts(models, own.model);
+    const rows = key === "model" ? (models ? models.models.map(m => [m.value, m.name]) : [])
+      : key === "effort" ? (has || Object.keys(EFFORT_WORDS)).map(e => [e, EFFORT_WORDS[e] || e]) : Object.entries(CACHE_WORDS);
+    if (key === "effort" && has && !has.length) rows.push(["none", "This model has no effort levels", true]);
+    if (own[key] && !rows.some(([v]) => v === own[key])) rows.push([own[key], key === "effort" ? `${EFFORT_WORDS[own[key]] || own[key]} (not for this model)` : own[key]]);
+    return [["", itself], ...rows];
+  }
+
   let root = null; // the tabs' page, built on the first mount (build)
   let shown = null; // the section on screen, or null
   let open = null; // the settings' group on screen, or null (another section, or their list alone)
@@ -300,8 +369,9 @@
     // -- voice input settings: each change is saved and applied at once
 
     const voiceCfg = () => status ? status.config.voice : null;
+    let refused = null; // {n, phrase}: what was typed for wake phrase n, until it is saved: a refused one stays, to be put right
     async function setVoice(changes) {
-      try { await api("/v1/voice/settings", { voice: changes }); say(""); }
+      try { await api("/v1/voice/settings", { voice: changes }); say(""); refused = null; }
       catch (e) { say(e.message); }
       delete $("wake").dataset.key; // show what was kept, also when a change was refused
       await refresh();
@@ -311,13 +381,124 @@
       await refresh();
     }
 
-    // "agent:~/notes" -> ["agent", "~/notes"]; "type" -> ["type", ""]
-    function wakeAction(action) {
-      if (/^(home|ask)$/i.test((action || "").trim())) return [action.trim().toLowerCase(), ""];
-      const m = /^(claude|agent):(.*)$/i.exec(action || "");
-      return m ? [m[1].toLowerCase(), m[2].trim()] : ["type", ""];
+    // The models Claude Code offers, with their effort levels (GET /v1/claude/models)
+    let claudeModels = null, claudeWhy = "", claudeAsked = 0;
+    async function loadClaudeModels() {
+      if (Date.now() - claudeAsked < (claudeModels ? 600000 : 30000)) return;
+      claudeAsked = Date.now();
+      try { claudeModels = await api("/v1/claude/models"); claudeWhy = ""; } catch (e) { claudeWhy = e.message; }
+      if (!status) return;
+      renderAgents();
+      renderAgentFields();
     }
-    const wakeSpec = (kind, dir) => kind === "claude" || kind === "agent" ? `${kind}:${(dir || "").trim() || "~"}` : kind;
+
+    const agentInfo = () => (status && status.agents) || { agents: [], targets: {} };
+    // What follows a target's kind: which agent, or the folder of a new window. change gets the new action
+    function targetFields(action, change) {
+      const [kind, what] = readAction(action), info = agentInfo();
+      if (kind !== "agent" && kind !== "claude") return [];
+      const rows = agentChoices(info, kind), named = agentOf(info, action), folder = kind === "claude" && !what.startsWith("@");
+      const value = folder ? "folder" : what === "@" ? "@" : named ? readAction(named.target)[1] : what;
+      if (kind === "claude") rows.push(["folder", "a folder…"]);
+      if (!rows.some(([v]) => v === value)) rows.push([value, `${value} (gone)`]);
+      const pick = el("select", { title: kind === "agent" ? "Which agent" : "Like which agent, or in which folder", ariaLabel: "Agent",
+        onchange: () => change(`${kind}:${pick.value === "folder" ? "~" : pick.value}`) }, ...rows.map(([v, words]) => el("option", { value: v }, words)));
+      pick.value = value;
+      if (!folder) return [pick];
+      const dir = el("input", { type: "text", className: "dir", value: what, spellcheck: false, placeholder: "~/code/project",
+        title: "Directory to run Claude Code in", onchange: () => change(writeAction(kind, dir.value)) });
+      const choose = el("button", { className: "small", title: "Pick the directory", onclick: async () => {
+        const r = await api("/v1/choose-folder", {}).catch(() => null);
+        if (r && r.path) change(writeAction(kind, r.path));
+      } }, "Choose…");
+      return [pick, dir, choose];
+    }
+    // The target when another kind is picked: an agent's is the default agent, until another is chosen
+    const newTarget = kind => kind === "agent" ? (agentInfo().agents.length ? "agent:@" : "agent:~") : writeAction(kind, "~");
+
+    // -- the agents: a row each, and the editor in their place
+
+    let agEdit = null, agDraft = null, agentsKey = ""; // the id of the one edited ("new"), and its fields
+    function renderAgents() {
+      const { agents } = agentInfo(), key = JSON.stringify([agents, claudeModels]);
+      if (key === agentsKey) return;
+      agentsKey = key;
+      $("agentList").replaceChildren(...(agents.length ? agents.map(a => {
+        const tile = el("span", { className: "tile big" });
+        tile.append(window.agentView.icon("agent"));
+        return el("div", { className: "ep" },
+          el("div", { className: "ep-top" }, tile,
+            el("div", { className: "ep-name" }, el("b", {}, a.name), el("span", {}, `${a.folder} · ${claudeWords(claudeModels, a)}`)),
+            a.default ? el("span", { className: "pill ok", title: "Used where no other agent is chosen" }, "default") : ""),
+          el("div", { className: "ep-row" },
+            el("span", { className: "msg", title: a.used.length ? `Used by ${a.used.join(", ")}` : "" },
+              a.used.length ? `Used by ${a.used[0]}${a.used.length > 1 ? ` and ${a.used.length - 1} more` : ""}` : "Not used yet"),
+            a.default ? "" : el("button", { className: "small", onclick: () => saveAgent(a.id, { default: true }) }, "Make default"),
+            el("button", { className: "small", onclick: () => openAgent(a.id) }, "Edit")));
+      }) : [el("div", { className: "drow msg" }, "No agents yet. Add one, then choose it for a wake phrase or an endpoint.")]));
+    }
+    async function saveAgent(id, body) {
+      try { await api("/v1/agent-list" + (id === "new" ? "" : `/${id}`), body); flash($("agMsg"), "saved"); return true; }
+      catch (e) { flash($("agMsg"), e.message, true); return false; }
+      finally { refresh(); }
+    }
+    function showAgentEditor(on) {
+      $("agEditor").hidden = !on;
+      $("agentList").hidden = $("agAdd").hidden = on;
+    }
+    function openAgent(id) {
+      const a = id === "new" ? { name: "", folder: "", model: "", effort: "", cache: "", default: false, used: [] } : agentInfo().agents.find(x => x.id === id);
+      if (!a) return;
+      agEdit = id;
+      agDraft = { model: a.model, effort: a.effort, cache: a.cache };
+      $("agTitle").textContent = id === "new" ? "New agent" : `Agent: ${a.name}`;
+      $("agName").value = a.name;
+      $("agFolder").value = a.folder;
+      $("agDefault").checked = a.default || !agentInfo().agents.length;
+      $("agDefault").disabled = a.default || !agentInfo().agents.length; // another one is made the default instead
+      $("agNote").textContent = id === "new" ? "Agents in the same folder each have a session of their own."
+        : "A running session takes a new model, effort or cache with “new session”, or with the first prompt after a pause (Keeps context for). “Switch to sonnet” changes only the session you say it to."
+          + (a.found ? " This one comes from the folder in a wake phrase. Saving it here keeps its session and the wake phrase." : "");
+      $("agDelete").hidden = id === "new" || a.found;
+      renderAgentFields();
+      showAgentEditor(true);
+      flash($("agMsg"), "");
+      $("agName").focus({ preventScroll: true });
+    }
+    function closeAgent() { agEdit = agDraft = null; showAgentEditor(false); }
+    function renderAgentFields() {
+      if (!agDraft) return;
+      for (const [id, key] of [["agModel", "model"], ["agEffort", "effort"], ["agCache", "cache"]]) {
+        $(id).replaceChildren(...claudeChoices(claudeModels, key, agDraft).map(([value, label, off]) => el("option", { value, disabled: !!off }, label)));
+        $(id).value = agDraft[key];
+      }
+      $("agEffortText").textContent = claudeWhy ? `Claude Code's models can't be listed now: ${claudeWhy}` : "How long it thinks before it answers";
+    }
+    $("agModel").onchange = e => {
+      agDraft.model = e.target.value;
+      const has = claudeEfforts(claudeModels, agDraft.model);
+      if (has && agDraft.effort && !has.includes(agDraft.effort)) agDraft.effort = ""; // the new model doesn't have it
+      renderAgentFields();
+    };
+    $("agEffort").onchange = e => { agDraft.effort = e.target.value; };
+    $("agCache").onchange = e => { agDraft.cache = e.target.value; };
+    $("addAgent").onclick = () => openAgent("new");
+    $("agCancel").onclick = () => { closeAgent(); flash($("agMsg"), ""); };
+    $("agChoose").onclick = async () => {
+      const r = await api("/v1/choose-folder", {}).catch(() => null);
+      if (r && r.path && agDraft) $("agFolder").value = r.path;
+    };
+    $("agSave").onclick = async () => {
+      const body = { name: $("agName").value, folder: $("agFolder").value, ...agDraft };
+      if ($("agDefault").checked) body.default = true;
+      if (await saveAgent(agEdit, body)) closeAgent();
+    };
+    $("agDelete").onclick = async () => {
+      if (!agEdit || !confirm(`Remove the agent “${$("agName").value}”? If it has a session of its own, that is closed.`)) return;
+      try { await api(`/v1/agent-list/${agEdit}`, undefined, "DELETE"); closeAgent(); flash($("agMsg"), "removed"); }
+      catch (e) { flash($("agMsg"), e.message, true); }
+      refresh();
+    };
 
     function voiceStatus(ev, phrases) {
       const state = ev ? ev.state : "off", reason = (ev && ev.reason) || "";
@@ -374,16 +555,17 @@
         $("vTerminal").replaceChildren(...terms.map(([id, name]) => el("option", { value: id }, name)));
       }
       $("vTerminal").value = v.terminal || "";
+      renderAgents();
       $("vHome").value = v.home_mode || "agent";
       $("hudOn").checked = hud.enabled;
       $("hudHeight").disabled = !hud.enabled;
       if (!editing("hudHeight")) $("hudHeight").value = hud.height;
-      if (!editing("vOnWake")) $("vOnWake").value = v.on_wake;
+      $("vStopWake").checked = v.stop_on_wake !== false;
       renderWakePhrases(v);
       renderVoices(v);
 
       const ev = voiceEv || { state: sv.state, reason: sv.reason };
-      const phrases = v.wake && v.wake_phrases.map(w => w.phrase);
+      const phrases = v.wake && v.wake_phrases.map((w, i) => ((status.voice.wake_hears || [])[i] || {}).say || w.phrase);
       const [text, cls, tip] = voiceStatus(ev, phrases);
       $("vPill").textContent = text; $("vPill").className = "pill " + cls; $("vPill").title = tip;
       renderProgress(ev);
@@ -469,12 +651,15 @@
     const TARGET_CAP = { type: "type", home: "home", ask: "ask", agent: "agent", claude: "terminal" };
     const TARGET_TEXT = { type: "types into the app in front", home: "controls the house (Home Assistant)",
                           ask: "answers a quick question aloud",
-                          agent: "sends to the Claude Code agent in", claude: "opens a new Claude Code session in" };
+                          agent: "sends to the agent", claude: "opens a new Claude Code window" };
     const targetText = action => {
-      const [kind, dir] = wakeAction(action);
-      return kind === "agent" || kind === "claude" ? `${TARGET_TEXT[kind]} ${dir || "~"}` : TARGET_TEXT[kind];
+      const [kind, what] = readAction(action), named = agentOf(agentInfo(), action);
+      if (kind !== "agent" && kind !== "claude") return TARGET_TEXT[kind];
+      return `${TARGET_TEXT[kind]} ${kind === "claude" ? (named ? "like " : "in ") : ""}${named ? named.name : what || "~"}`;
     };
-    const allowedHere = action => draft.permissions[TARGET_CAP[wakeAction(action)[0]]] === true;
+    // A shared phrase's target here: the endpoint's agent takes the place of the phrase's (agent_list.phrases_for)
+    const targetHere = action => draft.agent && readAction(action)[0] === "agent" ? draft.agent : action;
+    const allowedHere = action => draft.permissions[TARGET_CAP[readAction(action)[0]]] === true;
     const setTarget = (name, action) => {
       draft.wake_phrases = draft.wake_phrases.map(w => w.phrase.toLowerCase() === name ? { ...w, action } : w);
       renderPhrases();
@@ -497,7 +682,7 @@
 
     // All phrases: each one's default target, flagged when this endpoint can't use it.
     function allRow(g) {
-      const cells = [el("span", {}, `${g.phrase} → ${targetText(g.action)}`)];
+      const cells = [el("span", {}, `${g.phrase} → ${targetText(targetHere(g.action))}`)];
       if (!allowedHere(g.action)) cells.push(el("span", { className: "err" }, "not allowed here: it is refused when heard"));
       return el("div", { className: "phrase-row" }, ...cells);
     }
@@ -512,19 +697,30 @@
         renderPhrases(); } });
       const cells = [el("label", { className: "check" }, tick, " " + g.phrase)];
       if (own) {
-        const [pick, where] = own.action ? wakeAction(own.action) : ["", ""];
+        const pick = own.action ? readAction(own.action)[0] : "";
         const choose = el("select", { title: "Where this phrase goes on this endpoint",
-          onchange: e => setTarget(name, e.target.value ? wakeSpec(e.target.value, "") : null) },
-          el("option", { value: "" }, `default: ${targetText(g.action)}`),
+          onchange: e => setTarget(name, e.target.value ? newTarget(e.target.value) : null) },
+          el("option", { value: "" }, `default: ${targetText(targetHere(g.action))}`),
           ...Object.keys(TARGET_TEXT).filter(k => k === pick || draft.permissions[TARGET_CAP[k]]).map(k => el("option", { value: k },
             TARGET_TEXT[k] + (draft.permissions[TARGET_CAP[k]] ? "" : " (not allowed)"))));
         choose.value = pick;
         cells.push(choose);
-        if (pick === "agent" || pick === "claude") cells.push(el("input", { type: "text", className: "dir", value: where, spellcheck: false,
-          placeholder: "~", title: "Directory to run Claude Code in", onchange: e => setTarget(name, wakeSpec(pick, e.target.value)) }));
+        if (own.action) cells.push(...targetFields(own.action, action => setTarget(name, action)));
         if (!allowedHere(own.action || g.action)) cells.push(el("span", { className: "err" }, "not allowed here: pick another target or untick it"));
       }
       return el("div", { className: "phrase-row" }, ...cells);
+    }
+
+    // Which agent the endpoint uses. "": each wake phrase's own
+    function renderEpAgent() {
+      const info = agentInfo(), now = draft.agent && agentOf(info, draft.agent);
+      const rows = [["", "As each wake phrase says"], ...agentChoices(info, "agent").map(([what, words]) => [`agent:${what}`, words])];
+      const value = !draft.agent ? "" : readAction(draft.agent)[1] === "@" ? "agent:@" : now ? now.target : draft.agent;
+      if (!rows.some(([v]) => v === value)) rows.push([value, `${value.slice(6)} (gone)`]);
+      $("epAgent").replaceChildren(...rows.map(([v, words]) => el("option", { value: v }, words)));
+      $("epAgent").value = value;
+      $("epAgentText").textContent = "Its wake phrases that go to an agent use this one, unless they pick their own below."
+        + (draft.web ? " With another agent than the notes folder's, typing on the phone's page is off." : "");
     }
 
     // the endpoints, or the editor in their place
@@ -538,7 +734,7 @@
         : status && status.endpoints.find(e => e.id === id);
       if (!ep) return;
       epEdit = id;
-      draft = { name: ep.name, enabled: ep.enabled, input: ep.input, output: ep.output, echo_cancel: !!ep.echo_cancel, permissions: { ...ep.permissions },
+      draft = { name: ep.name, enabled: ep.enabled, input: ep.input, output: ep.output, echo_cancel: !!ep.echo_cancel, permissions: { ...ep.permissions }, agent: ep.agent || "", web: ep.kind === "web",
         wake_phrases: ep.wake_phrases ? ep.wake_phrases.map(w => ({ ...w })) : null };
       $("epTitle").textContent = id === "new" ? "New endpoint" : `Endpoint: ${ep.name}`;
       $("epName").value = draft.name;
@@ -549,6 +745,7 @@
       $("epTest").disabled = id === "new";
       renderPerms();
       renderPhrases();
+      renderEpAgent();
       showEditor(true);
       flash($("epsMsg"), "");
       $("epEditor").scrollIntoView({ block: "nearest" });
@@ -590,10 +787,11 @@
     $("epPublic").onclick = () => { draft.permissions = { ...PRESET.public }; renderPerms(); renderPhrases(); };
     $("epIn").onchange = e => { draft.input = e.target.value; };
     $("epOut").onchange = e => { draft.output = e.target.value; };
+    $("epAgent").onchange = e => { draft.agent = e.target.value; renderPhrases(); };
     $("epEcho").onchange = e => { draft.echo_cancel = e.target.checked; };
     $("epSave").onclick = async () => {
       const body = { name: $("epName").value, enabled: $("epEnabled").checked, input: draft.input, output: draft.output,
-        permissions: draft.permissions, wake_phrases: draft.wake_phrases };
+        permissions: draft.permissions, agent: draft.agent, wake_phrases: draft.wake_phrases };
       if (!$("epEchoRow").hidden) body.echo_cancel = draft.echo_cancel;
       try {
         if (epEdit === "new") await api("/v1/endpoints", body); else await api(`/v1/endpoints/${epEdit}`, body);
@@ -625,38 +823,37 @@
     function renderWakePhrases(v) {
       const table = $("wake");
       table.classList.toggle("off", !v.wake);
-      const key = JSON.stringify(v.wake_phrases);
+      const hears = (status.voice || {}).wake_hears; // what each pattern hears; an older service has none, and reads no patterns
+      $("wakeHelp").hidden = !hears;
+      const key = JSON.stringify([v.wake_phrases, hears, agentInfo().agents.map(a => [a.id, a.name, a.target, a.default])]);
       if (table.dataset.key === key) return;
       table.dataset.key = key;
       const phrases = v.wake_phrases;
       const change = (n, w) => setVoice({ wake_phrases: phrases.map((p, i) => i === n ? { ...p, ...w } : p) });
       const remove = n => setVoice({ wake_phrases: phrases.filter((_, i) => i !== n) });
       const rows = phrases.map((w, n) => {
-        const [kind, where] = wakeAction(w.action);
-        const phrase = el("input", { type: "text", className: "phrase", value: w.phrase, spellcheck: false, placeholder: "hey claude",
-          onchange: () => phrase.value.trim() ? change(n, { phrase: phrase.value }) : remove(n) });
-        const does = el("select", { title: "What this wake phrase does", onchange: () => change(n, { action: wakeSpec(does.value, where) }) },
+        const [kind] = readAction(w.action);
+        const wrong = refused && refused.n === n, said = wrong ? [] : ((hears || [])[n] || {}).hears || [];
+        const phrase = el("input", { type: "text", className: "phrase" + (wrong ? " err pattern" : said.length ? " pattern" : ""), value: wrong ? refused.phrase : w.phrase,
+          spellcheck: false, placeholder: "hey claude", onchange: () => {
+            if (!phrase.value.trim()) return remove(n);
+            refused = { n, phrase: phrase.value };
+            change(n, { phrase: phrase.value });
+          } });
+        const does = el("select", { title: "What this wake phrase does", onchange: () => change(n, { action: newTarget(does.value) }) },
           el("option", { value: "type" }, "types into the app in front"),
-          el("option", { value: "claude" }, "opens a new Claude Code session in"),
+          el("option", { value: "claude" }, "opens a new Claude Code window"),
           el("option", { value: "agent", title: "Claude Code kept running in screen, in auto mode; “clear context”, “new session” or “switch to sonnet” manage it" },
-            "sends to the Claude Code agent in"),
+            "sends to the agent"),
           el("option", { value: "home", title: "Home Assistant's Assist: what's said is sent to it and its reply is spoken" },
             "controls the house (Home Assistant)"),
           el("option", { value: "ask", title: "One sentence, sent when it ends and answered aloud by Claude Sonnet, which can search the web in the Claude Chrome" },
             "answers a quick question aloud"));
         does.value = kind;
-        const cells = [phrase, does];
-        if (kind === "claude" || kind === "agent") {
-          const dir = el("input", { type: "text", className: "dir", value: where, spellcheck: false, placeholder: "~/code/project",
-            title: "Directory to run Claude Code in", onchange: () => change(n, { action: wakeSpec(kind, dir.value) }) });
-          const choose = el("button", { className: "small", title: "Pick the directory", onclick: async () => {
-            const r = await api("/v1/choose-folder", {}).catch(() => null);
-            if (r && r.path) change(n, { action: wakeSpec(kind, r.path) });
-          } }, "Choose…");
-          cells.push(dir, choose);
-        }
+        const cells = [phrase, does, ...targetFields(w.action, action => change(n, { action }))];
         cells.push(el("span", { className: "spacer" }),
           el("button", { className: "small", title: "Remove this wake phrase", onclick: () => remove(n) }, "✕"));
+        if (said.length) cells.push(el("small", { className: "hears" }, hearsText(said)));
         return el("div", { className: "drow wrow" }, ...cells);
       });
       table.replaceChildren(...rows);
@@ -671,7 +868,7 @@
     $("vWindow").onchange = e => setVoice({ agent_window: Number(e.target.value) || 30 });
     $("vTerminal").onchange = e => setVoice({ terminal: e.target.value || null });
     $("vHome").onchange = e => setVoice({ home_mode: e.target.value });
-    $("vOnWake").onchange = e => setVoice({ on_wake: e.target.value.trim() });
+    $("vStopWake").onchange = e => setVoice({ stop_on_wake: e.target.checked });
     $("hudOn").onchange = e => setHud({ enabled: e.target.checked });
     $("hudHeight").onchange = e => setHud({ height: Number(e.target.value) || 50 });
     $("addWake").onclick = () => {
@@ -750,7 +947,7 @@
       const said = e && e.text ? ` Heard: “${e.text}”` : "";
       if (!e) msg.textContent = "";
       else if (recording && e.test && wake) flash(msg, `Listening on ${e.endpoint}: say the wake word once, then pause…`, false);
-      else if (recording && wake) flash(msg, `Recording ${e.name}’s wake word on ${e.endpoint}: say it as you would to wake Dispatch, with a second’s pause after each, ${e.count} times (heard ${e.clips || 0} of ${e.count})…`, false);
+      else if (recording && wake) flash(msg, `Recording ${e.name}’s wake word on ${e.endpoint}: say it as you would to wake Dispatch (each wording in turn, if it has several), with a second’s pause after each, ${e.count} times (heard ${e.clips || 0} of ${e.count})…`, false);
       else if (recording && e.test) flash(msg, `Listening on ${e.endpoint}: say something until the second chime (${e.seconds} s of speech)…`, false);
       else if (recording) flash(msg, `Recording ${e.name} on ${e.endpoint}: talk normally until the second chime (${e.seconds} s of speech)…`, false);
       else if (e.state === "done" && e.test) flash(msg, `Closest${wake ? " wake word" : ""}: ${e.voice}, similarity ${e.score} (threshold ${e.threshold ?? voices.threshold}): ${e.enrolled ? "an enrolled voice" : wake ? "not an enrolled voice, it wouldn't wake with the wake check on" : "not an enrolled voice, it would be left out of a prompt"}.${said}`, !e.enrolled);
@@ -948,8 +1145,8 @@
       if (a === "type") return "app in front";
       if (a === "home") return "house";
       if (a === "ask") return "quick question";
-      const m = /^(claude|agent):(.*)$/i.exec(a);
-      if (m) return (m[1].toLowerCase() === "claude" ? "new Claude Code: " : "Claude Code: ") + (m[2].trim() || "~");
+      const [kind, what] = readAction(a);
+      if (kind === "claude" || kind === "agent") return (kind === "claude" ? "new Claude Code: " : "Claude Code: ") + (what || "~").replace(/ \[(?:agent=)?(.+)\]$/, " ($1)");
       return a;
     }
     function trDay(d) {
@@ -1252,6 +1449,7 @@
                   setInterval(loadStatus, 5000)];
         if (section === "transcripts") loadTranscripts(false);
         if (section === "status" || group === "notes") loadStatus();
+        if (section === "settings") loadClaudeModels();
       },
       hide() { holdKey.stop(); stopEpLevel(); clearTimeout(voicesTimer); },
     };
@@ -1314,7 +1512,19 @@
     return { said: `Haiku: first sentence ${one(j.sentence)}, whole prompt ${one(j.full)}${old}`, would: !!j.would_drop && r.outcome !== "rejected" };
   }
 
+  // What a wake phrase that is a pattern hears, under its field: the first few wordings
+  function hearsText(said) {
+    const more = said.length - 6;
+    return `Hears ${said.slice(0, 6).map(s => `“${s}”`).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+  }
+
   window.deskView = {
+    hearsText,
+    readAction,
+    agentOf,
+    agentChoices,
+    claudeWords,
+    claudeChoices,
     SECTIONS,
     GROUPS,
     MARKUP,

@@ -26,6 +26,14 @@ class Quit(unittest.TestCase):
         self.assertEqual(self.items()["Minimize"].action(), "performMiniaturize:")
         self.assertEqual(self.items()["Paste"].keyEquivalent(), "v")
 
+    def test_cmd_r_reloads_the_page(self):
+        item = self.items()["Reload"]
+        self.assertEqual((item.action(), item.keyEquivalent()), ("reloadWindow:", "r"))
+        self.assertTrue(bundle.NSApp.instancesRespondToSelector_(item.action()))  # the app's delegate, asked when nothing nearer has it
+        with mock.patch.object(bundle, "_window") as window:
+            bundle.NSApp.alloc().init().reloadWindow_(None)
+        window.reload.assert_called_once()
+
     def test_the_menu_bar_items_quit_is_the_same_one(self):
         with mock.patch.object(bundle.rumps, "quit_application") as terminate:
             bundle.AppMenu.quit_menu(mock.Mock(), None)

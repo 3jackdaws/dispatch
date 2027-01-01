@@ -10,6 +10,8 @@ The global wake phrases (voice.wake_phrases) are the phrases there are, each wit
 which of them it listens to, and may give a phrase its own action here (its target): the same phrase can go to home on
 the kitchen's speaker and to an agent on the office's. The target has to be one of the endpoint's permissions.
 
+An endpoint can pick an agent ("agent", an action that names one): its wake phrases' prompts go to that one here (agent_list.py).
+
 A web endpoint also has a talk action: where hold-to-talk on the phone goes (talk_target). Unset, it is the first of its
 wake phrases' targets that its permissions allow, so a hold goes where the phone's first wake phrase goes.
 """
@@ -200,6 +202,7 @@ def normalise(ep):
             "input": device_in, "output": device_out, "permissions": {k: perms.get(k) is True for k in CAPABILITIES},
             "talk_action": talk, "hold_key": None if kind == "web" else hold_setting(ep.get("hold_key")),
             "echo_cancel": kind != "web" and ep.get("echo_cancel") is True,
+            "agent": str(ep.get("agent") or "").strip(),
             "wake_phrases": wake_list(ep.get("wake_phrases"))}
 
 
@@ -225,6 +228,8 @@ def clean(changes):
         out["enabled"] = bool(changes["enabled"])
     if "echo_cancel" in changes:
         out["echo_cancel"] = bool(changes["echo_cancel"])
+    if "agent" in changes:
+        out["agent"] = str(changes["agent"] or "").strip()
     if "kind" in changes:
         if changes["kind"] in KINDS:
             out["kind"] = changes["kind"]

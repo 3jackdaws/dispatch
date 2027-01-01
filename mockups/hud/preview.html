@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HUD Preview</title>
+<style>
+  body { margin: 0; padding: 24px 16px 48px; background: #0e1210; color: #d8dadd; font: 13px -apple-system, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; } p { margin: 0 0 20px; color: #8b9096; }
+  .grid { display: flex; flex-wrap: wrap; gap: 28px; }
+  figure { margin: 0; } figcaption { margin-bottom: 6px; font-size: 12px; color: #8b9096; }
+  iframe { width: 560px; max-width: calc(100vw - 32px); height: 470px; border: 0; border-radius: 14px; background: #151c18; display: block; }
+</style>
+</head>
+<body>
+<h1>Glass Slab HUD: preview</h1>
+<p>The real dispatch/static/hud.html, hud.css and hud.js in 560px frames, fed mock events. The grey "Done" stands in for the native button.</p>
+<div class="grid">
+  <figure><figcaption>Listening</figcaption><iframe src="preview-frame.html?s=listening"></iframe></figure>
+  <figure><figcaption>About to auto-send</figcaption><iframe src="preview-frame.html?s=countdown"></iframe></figure>
+  <figure><figcaption>Working: tool calls, sub-agent, worker</figcaption><iframe src="preview-frame.html?s=working"></iframe></figure>
+  <figure><figcaption>Answer</figcaption><iframe src="preview-frame.html?s=answer"></iframe></figure>
+  <figure><figcaption>Woken again: the earlier exchange above the well</figcaption><iframe src="preview-frame.html?s=earlier"></iframe></figure>
+  <figure><figcaption>Failed</figcaption><iframe src="preview-frame.html?s=failed"></iframe></figure>
+  <figure><figcaption>Notice: timer set</figcaption><iframe src="preview-frame.html?s=set"></iframe></figure>
+  <figure><figcaption>Notices: several cards</figcaption><iframe src="preview-frame.html?s=cards"></iframe></figure>
+  <figure><figcaption>A card on the conversation</figcaption><iframe src="preview-frame.html?s=oncon"></iframe></figure>
+</div>
+</body>
+</html>

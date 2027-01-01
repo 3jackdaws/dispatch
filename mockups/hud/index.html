@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HUD Redesign Directions</title>
+<style>
+:root { --bg: #eef1ee; --ink: #1c2320; --muted: #5c6862; --line: rgba(0,0,0,.1); --card: #fff; --accent: #0f817d; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #0e1210; --ink: #e7ebe8; --muted: #8d9892; --line: rgba(255,255,255,.1); --card: #171d1a; --accent: #4fd1c5; }
+}
+:root[data-theme="dark"] { --bg: #0e1210; --ink: #e7ebe8; --muted: #8d9892; --line: rgba(255,255,255,.1); --card: #171d1a; --accent: #4fd1c5; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+main { max-width: 980px; margin: 0 auto; padding: 40px 16px 64px; }
+h1 { font-size: 28px; letter-spacing: -.015em; margin: 0 0 6px; }
+h2 { font-size: 17px; margin: 40px 0 10px; }
+p.lede { color: var(--muted); margin: 0 0 28px; max-width: 70ch; }
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
+a.dir { display: block; padding: 18px 20px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); color: inherit; text-decoration: none; }
+a.dir:hover { border-color: var(--accent); }
+a.dir b { font-size: 16px; }
+a.dir b span { color: var(--accent); margin-right: 6px; }
+a.dir p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+ul { padding-left: 20px; }
+li { margin: 4px 0; }
+.small { font-size: 13.5px; color: var(--muted); }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dispatch HUD: four directions</h1>
+  <p class="lede">Redesigns of the dictation overlay (<code>hud.html</code> / <code>hud.css</code>), inspired by the look of Perplexity's
+    Personal Computer overlay on the Mac. Each page shows every HUD state (listening with partial words, auto-send countdown,
+    sending, working with tool calls, sub-agents and workers, answer, failed, and timer/alarm/scheduled-request notices) at
+    the real HUD width of 560&nbsp;px, on a desktop under a menu bar. Each has a light/dark switch at the top right.</p>
+
+  <div class="grid">
+    <a class="dir" href="mockup-1.html"><b><span>1</span>Capsule Morph</b>
+      <p>A single frosted capsule that changes shape: a warm pill with a dot-matrix meter while you talk, a two-line "task · current step" pill while the agent works, a card only for the answer.</p></a>
+    <a class="dir" href="mockup-2.html"><b><span>2</span>Glass Slab</b>
+      <p>Copies the task bar's structure: a translucent outer slab around a bright inner well that holds your words in large type with a caret. Steps show as icon tiles and workers as side-by-side thumbnails.</p></a>
+    <a class="dir" href="mockup-3.html"><b><span>3</span>Status Stack</b>
+      <p>A stack of separate glass capsules hanging from a lit menu bar item. The top one always says what's happening; tool calls drip below as pills that fade with age.</p></a>
+    <a class="dir" href="mockup-4.html"><b><span>4</span>Ember Matrix</b>
+      <p>Warm brown glass with one amber accent. A 5×5 dot glyph changes pattern for each state, a dot strip shows your voice, and the steps run down a dotted timeline.</p></a>
+  </div>
+
+  <h2>What Perplexity's overlay looks like</h2>
+  <p class="small">These notes come from Perplexity's own product-page renders. I found no hands-on video.</p>
+  <ul>
+    <li><b>Task bar</b> (both ⌘ keys, or hold Fn for voice): a wide frosted-glass slab with large rounded corners (about 28–32 px) and a thin bright hairline rim. Inside it sits a near-opaque light pill holding the input, in large grotesk type with placeholder text ("Ask anything…", "Start a task…") and a teal caret. Below the pill is a row of thin line icons (apps, folders, images, documents, attach | voice). Under that, context appears in the slab itself: app window thumbnails, folder tiles, a "Choose Folder" button.</li>
+    <li><b>Context awareness</b>: the pill takes on the front app's icon ("Start in Mail…"), shows a "5 tools" chip in teal, and has a popover card listing what it "can" do in that app.</li>
+    <li><b>Listening</b>: a separate wide capsule (fully rounded, about 4.5:1) in warm brown translucent glass. It shows white "Listening…" text, an amber mic, a 3×9 dot-matrix level meter in amber, and an amber stop square.</li>
+    <li><b>Working</b>: a dark graphite capsule hanging just below the menu bar, under a lit menu bar item with a teal glow. It has a white line-art logo on the left, a bold one-line task title ("Add an event to my Apple Calendar") and a grey present-tense step ("Checking calendar tool details").</li>
+    <li><b>Materials and colour</b>: heavy background blur, sage and teal wallpapers, a light pill on dark glass, teal as the accent with amber for voice. The type is a clean grotesk; titles are semibold, and secondary text is about 60% white.</li>
+    <li><b>Answers and steps</b>: Perplexity's pages say "you can see what it is doing, step in when needed". No screenshot shows the overlay's answer view, so the answer layouts here are my own.</li>
+  </ul>
+  <p class="small">Sources:
+    <a href="https://www.perplexity.ai/personal-computer">perplexity.ai/personal-computer</a> (renders: taskbar-desktop, voice-mode-desktop, natural-conversation-desktop, context-aware-desktop, app-control-desktop, local-files-desktop) ·
+    <a href="https://www.perplexity.ai/help-center/en/articles/19800006-work-with-browsers-and-apps">Help Center: floating task bar</a> ·
+    <a href="https://perplexity.ai/hub/blog/personal-computer-is-here">Personal Computer is here</a> ·
+    <a href="https://perplexity.ai/hub/blog/personal-computer-is-available-to-all-mac-users">Available to all Mac users</a> ·
+    <a href="https://9to5mac.com/2026/05/07/perplexity-ai-app-introduces-all-new-native-mac-experience-for-personal-computer/">9to5Mac</a> ·
+    <a href="https://www.macrumors.com/2026/05/07/perplexity-mac-app-personal-computer/">MacRumors</a></p>
+
+  <h2>Notes for building one</h2>
+  <ul class="small">
+    <li>The real panel is fixed at 560 px wide at the top right, on <code>NSVisualEffectMaterialHUDWindow</code>, with a native Done button (menubar.py). Directions 1 and 3 need a transparent, non-rectangular panel: drop the effect view and let the page draw its own glass, or round the effect view's mask to the shape. CSS <code>backdrop-filter</code> can't blur what's behind a WKWebView's window.</li>
+    <li>The HUD is dark-only today (<code>color-scheme: dark</code>). These mockups also show a light version.</li>
+    <li>All four keep the existing content: tool calls, sub-agents, workers, the "Office · 96% agree" caption, earlier exchanges and schedule cards.</li>
+  </ul>
+</main>
+</body>
+</html>

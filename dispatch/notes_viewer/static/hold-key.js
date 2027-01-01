@@ -18,7 +18,8 @@
   const WORDS = { type: "types into the app in front", home: "controls the house", ask: "answers a quick question" };
   // An action in words, with the wake phrases that do the same: "“Computer”: the agent in ~/notes"
   function actionWords(a) {
-    const [, kind, dir] = /^(agent|claude):(.*)$/i.exec(a.action) || [];
+    const [, kind, place] = /^(agent|claude):(.*)$/i.exec(a.action) || [];
+    const dir = (place || "").replace(/ \[(?:agent=)?(.+)\]$/, " ($1)"); // another agent in a folder: "~/notes (sonnet)"
     const does = !kind ? WORDS[a.action] || a.action : kind.toLowerCase() === "agent" ? `the agent in ${dir}` : `a new Claude Code window in ${dir}`;
     return a.phrases.length ? `${a.phrases.join(", ")}: ${does}` : does;
   }

@@ -7,8 +7,9 @@ import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-# How the speech model tends to spell words that matter for wake and command phrases.
-SPELLINGS = {"claude": r"claude|claud|clawed|clawd|cloud|clod|klaud|klod|clyde"}
+from . import wake_pattern
+from .wake_pattern import SPELLINGS, phrase_regex, words  # noqa: F401 -- SPELLINGS: session_commands.py has it from here
+
 NEAR_WAKE_RATIO = 0.7  # a word this similar to a wake word is logged when it doesn't wake (Commands.near_wake)
 
 
@@ -46,14 +47,6 @@ def join(text, more):
     return f"{text} {more}"
 
 
-def words(text):
-    return re.findall(r"[a-z0-9']+", text.lower())
-
-
-def phrase_regex(phrase):
-    return r"\W+".join(f"(?:{SPELLINGS.get(w, re.escape(w))})" for w in words(phrase))
-
-
 TYPE = "type"  # the wake action that dictates into the app in front; "claude:<dir>" opens Claude Code there
 
 
@@ -63,26 +56,35 @@ def wake_phrase(spec):
     return phrase.strip(), action.strip() or TYPE
 
 
+class Found(tuple):
+    """What Commands.match found: (action, the wake phrase as said, the text after it). any_words: where in the phrase as said
+    the words start that a pattern's "*" stood for."""
+    any_words = ()
+
+
 class Commands:
-    """The wake phrases, each with its action, and the commands said while dictating."""
+    """The wake phrases (plain ones or patterns, wake_pattern.py), each with its action, and the commands said while
+    dictating."""
 
     def __init__(self, wake_phrases=(("hey claude", TYPE),), submit_word="submit"):
-        self.wakes = [(re.compile(r"\b" + phrase_regex(phrase) + r"\b[\s,.!?]*", re.I), action)
+        self.wakes = [(re.compile(wake_pattern.regex(phrase) + r"[\s,.!?]*", re.I), action)
                       for phrase, action in wake_phrases if words(phrase)]
         self.submit_re = re.compile(r"[\s,]*\b" + phrase_regex(submit_word) + r"\b[\s,.!?]*$", re.I)
         self.submit_words = words(submit_word)
-        self.wake_words = {w for phrase, _ in wake_phrases for w in words(phrase)}
+        self.wake_words = {w for phrase, _ in wake_phrases for w in wake_pattern.fixed_words(phrase)}
 
     def match(self, text, anywhere=True):
-        """(action, the wake phrase as said, the text after it) for the first wake phrase in text, or None if there
-        is none (with anywhere=False: none at the start)."""
+        """(action, the wake phrase as said, the text after it) for the first wake phrase in text (Found), or None if
+        there is none (with anywhere=False: none at the start)."""
         found = [(m, action) for regex, action in self.wakes for m in [regex.search(text)] if m]
         if not found:
             return None
         m, action = min(found, key=lambda f: f[0].start())
         if not anywhere and m.start() > 2:
             return None
-        return action, m[0].strip(" ,.!?"), text[m.end():]
+        out = Found((action, m[0].strip(" ,.!?"), text[m.end():]))
+        out.any_words = wake_pattern.any_words(m)
+        return out
 
     def wake_spans(self, text):
         """(start, end) of every wake phrase in text, in order."""

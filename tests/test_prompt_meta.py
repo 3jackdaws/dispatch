@@ -74,6 +74,12 @@ class Hook(unittest.TestCase):
         self.assertIsNone(self.hook("stale"))
         self.assertEqual(self.hook("hello"), "Dispatch: from Office")
 
+    def test_a_session_that_moved_into_a_folder_still_gets_it(self):
+        self.write("[from Office] hello")
+        self.assertIsNone(self.hook("hello", cwd="/Users/me/notes-old"))
+        self.assertIsNone(self.hook("hello", cwd="/Users/me"))
+        self.assertEqual(self.hook("hello", cwd="/Users/me/notes/designs"), "Dispatch: from Office")
+
     def test_never_fails_a_prompt(self):
         with open(self.path, "w") as f:
             f.write("not json")

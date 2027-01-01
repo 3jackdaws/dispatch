@@ -9,7 +9,7 @@
   settings file that can't be read leaves it as it was (off, at the start). Anyone with the token can switch it off
   (`POST /api/voice/site`, exactly `{"on": false}`); only the Mac's own page can switch it on.
 - **Read-only, except the controls**: GET and HEAD only. The exceptions are POST on `/api/voice/...`, the voice
-  controls and the text box, and POST and DELETE on `/api/desk/...` (the Mac's tabs, below), which also require the
+  controls and the text box, POST on `/api/ar/...` (the camera page, below), and POST and DELETE on `/api/desk/...` (the Mac's tabs, below), which also require the
   header `X-Notes-Viewer: 1` (the Shortcut's route instead takes the token only as a Bearer header). A cross-site form
   cannot send that header, and a cross-site fetch would need a CORS preflight this server never answers. The notes folder itself is
   never written.
@@ -71,6 +71,10 @@
   length and the status, not the text. `GET /api/voice/prompt` returns only `{allowed, reason, session}` (whether the
   box can send, and the agent's current session id). Why only the notes agent: the app shows the notes agent's
   conversation, and an arbitrary target would let the token (anyone holding it) drive any agent Dispatch runs.
+- **Send what was heard** (the text box's button while it shows another endpoint's words): `POST /api/voice/send-heard` with exactly
+  `{"endpoint": ..., "listen": ...}`, a control like the others. That endpoint sends what it heard itself, now: the request has no text, and
+  starts nothing. `listen` is the id of one listening, from the event stream, and one that has ended does nothing. Its agent
+  must be the notes agent (`?dir=` another's, from the Mac itself only), which Dispatch checks.
 - **Slash commands** are typed prompts, under the same checks, and Dispatch decides what each may do (`voice/slash_commands.py`), not the
   page. From a phone: the session commands (as the words "clear context" already did), and skills and custom commands (which went
   through as text before). `/work` and `/timer` are refused there: a phone can ask the agent for a worker or a timer, but not
@@ -187,13 +191,43 @@
     cookie) and `default-src 'none'`: only styles, pictures and fonts inside the file. A CSP doesn't stop a `<link>` from opening a connection
     (`preconnect`) or `http-equiv` from refreshing to another page, so both are taken out of the bytes. A note's goes on to its pass (below) with `?thumb=1`, and may also load
     pictures, styles and fonts from this site, as that pass allows.
+  - **Previews** (`previews.py`, `/api/agent-files/preview`, on the Artifacts tab) load by themselves too. The checks are those for opening the file, and it must not be in Documents,
+    Desktop or Downloads; a text or web page is at most 4 MB and is read whole for secrets before its start is sent. Pictures and PDFs (at most 40 MB) go through macOS's `sips` in a
+    process of its own, from a private copy, and only the JPEG it makes is sent; an SVG (at most 512 KB) is sent as it is, for an `<img>`, where it runs and loads nothing. The page puts a Markdown preview
+    through DOMPurify with a short list of tags and no links, pictures, styles or addresses. `/api/preview` is the same for the notes folder, by the rules under Paths; the service worker keeps
+    the notes' ones and none of the others. HTML is never in an answer, only its title and whether it has a thumbnail.
   - **Other devices** get the same list. The `notes` `agent_files_everywhere` setting (Settings, Companion and phone) off, anything outside the notes folder is a 403 but from
     the Mac itself. It is read for each request; a value that isn't `true` is off, and only the Mac can change it.
+  - **3D models** (`.stl`), like pictures, PDFs and audio, are sent without being read for secrets, up to 300 MB. They are only ever sent as a download; the page's
+    own script reads the numbers in them and draws those, so nothing in one is shown as text or run.
   - **Known limits**: an agent that is tricked into naming an ordinary file puts it on the list, for whoever has the token. A secret in plain words, in a
     picture or in an ordinary-looking file isn't recognised. Nothing in Documents, Desktop or Downloads is read before it is opened (macOS may then ask),
     so one that holds a key can be listed, and is refused when opened.
+- **The camera page** (`ar/`, `/ar` and `/api/ar/...`): behind the token, and a POST also needs `X-Notes-Viewer: 1`; both are checked before a body is read (JSON of at most
+  16 KB). **Whoever has the token can use the panels' controls and change what guests may do.** A QR code only gives an id, and only when it is exactly our
+  address; any other code's text is shown and never opened.
+  - **Actions** are looked up on the server: a role, a code, one of that panel's own things (by a key that works on no other panel) and one of the services in
+    `house.CALLS`. There is no other way to Home Assistant, and its token is never in an answer.
+  - **Locks**: lock and unlock only, never open (unlatch), for the owner, and only for a lock that its panel in `panels.json` names under `unlock`, which no page can add. An unlock takes two
+    requests: `POST /api/ar/unlock` gives a random word, and `/api/ar/act` takes it once, within 8 seconds, for that lock on that panel. Both need the token and `X-Notes-Viewer: 1`, so
+    another site can't send them. The lock's state has to be fresh and right for it. Each request is logged, without the word. **Whoever holds the token, from wherever the site is reached, can unlock the door.**
+  - **No camera frame leaves the phone**, on this site or the guest one: the codes are found on the phone, only their ids are sent, and no route takes a picture.
+    `POST /api/ar/camera` puts how the frames come (sizes, angles, the browser's name) in the site's log, as numbers and short names.
+- **The guest site** (`ar/guest.py`) is not a part of the companion site: its own listener, https with its own certificate, on one LAN address of this Mac, off by default.
+  **Anyone on the home network who has seen a code can use what guests may**: that is its purpose. Never proxy or forward it.
+  - Before TLS: only clients of `subnets`, and none of `refuse` (the machine with the public proxy and the VPN, whose clients would seem to be at home). A proxy on this Mac
+    comes from 127.0.0.1, which isn't in `subnets`.
+  - Each request: both switches on, no forwarding header, the exact Host, a rate limit by address. A POST: the exact Origin, JSON, at most 1 KB.
+  - It serves the page, its files, the state of named codes and their actions. No list, no notes, no picture upload, no owner's script, no cookie. A code that doesn't exist, is
+    off or is hidden from guests gets the same answer. Ids have 59 random bits, and misses are limited.
+  - A guest never sees a panel with a lock on it, and lock, unlock and open are refused before anything is looked up, whatever the settings file says.
+  - Roles are in `ar/store.py` (`ROLES`), with what each can never have, whatever the settings file says. A panel that says nothing about guests is hidden from them.
+  - **Known limits**: a code's id can be photographed and used later from the home network; replace it in Set up. Phones on the home network aren't told apart. The Owner link
+    names the companion site's address.
 - **Paths** in the notes folder are resolved after symlinks and must stay inside the notes folder. A component that starts with a dot is
   refused.
+- **The Mac's window** (`window_links.py`) opens a link to another site in the browser only when it was clicked, and only web and mail addresses: an HTML
+  note can't open one by itself. The site's public address is on the page (`data-site`), which only a request with the token gets.
 - **HTML notes** are served with `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups
   allow-downloads` and without `allow-same-origin`. A note's script therefore runs in an opaque origin: it has no
   `nv_auth` cookie, no localStorage, and its requests to `/api/...` are cross-origin and carry no cookie, so it cannot

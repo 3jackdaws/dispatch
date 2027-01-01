@@ -15,7 +15,7 @@ import os
 import re
 from collections import namedtuple
 
-from .. import schedule
+from .. import claude_options, schedule
 from . import claude_info
 from .session_commands import EFFORT_NAMES, EFFORTS, MODELS, Command
 
@@ -93,7 +93,7 @@ def menu(directory, mac=False, listing=None):
     ("dispatch" or "claude")}], "note": why the skills are missing, or None}."""
     rows, note = [_own_menu(o) for o in OWN if mac or not o.mac], None
     try:
-        found = [c for c in (listing or claude_info.commands)(directory) if _offered(c)]
+        found = [c for c in (listing or claude_info.commands)(claude_options.folder(directory)) if _offered(c)]
         # the user's and the folder's first, then Claude Code's own and the ones from claude.ai
         order = {"project": 0, "local": 0, "user": 1, "plugin": 2}
         for c in sorted(found, key=lambda c: (order.get(c.get("source"), 3 if c.get("builtin") else 4), c["name"])):
@@ -119,7 +119,7 @@ def read(text, directory, mac=False, listing=None, exists=os.path.exists):
     if name.lower() in TERMINAL:
         raise Refused(_terminal(name))
     try:
-        rows, failed = (listing or claude_info.commands)(directory), None
+        rows, failed = (listing or claude_info.commands)(claude_options.folder(directory)), None
     except OSError as e:
         rows, failed = [], e
     for same in (lambda a: a == name, lambda a: a.lower() == name.lower()):  # a phone may write "/Greet"

@@ -1,0 +1,19 @@
+/* The codes to print: a sheet of cards that fits both A4 and US Letter */
+@page { margin: 12mm; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 20px; background: #fff; color: #111; font: 15px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+header { max-width: 186mm; margin: 0 auto 16px; }
+h1 { margin: 0 0 6px; font-size: 22px; }
+.warn { padding: 10px 14px; border-radius: 10px; background: #fff0d8; color: #6b4300; }
+button { min-height: 40px; padding: 0 20px; border: 0; border-radius: 20px; background: #0d7f7a; color: #fff; font: inherit; font-weight: 600; }
+main { display: grid; grid-template-columns: repeat(auto-fill, 62mm); justify-content: center; max-width: 186mm; margin: 0 auto; }
+section { width: 62mm; padding: 6mm 6mm 3mm; border: 0.2mm dashed #bbb; text-align: center; break-inside: avoid; }
+svg { display: block; width: 50mm; height: 50mm; margin-bottom: 5.5mm; }
+b, small { display: block; }
+b { font-size: 11pt; line-height: 1.2; }
+small { color: #777; font: 7pt ui-monospace, Menlo, monospace; }
+[hidden] { display: none; }
+a { color: #0d7f7a; }
+header a { margin-left: 12px; }
+section a { font-size: 13px; }
+@media print { body { padding: 0; } header, section a { display: none; } }

@@ -15,7 +15,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .. import config, supervisor
+from .. import claude_options, config, supervisor
+from ..voice import wake_pattern
 from . import files
 
 VOICE_URL = os.environ.get("NOTES_VIEWER_VOICE_URL", "http://127.0.0.1:8881")
@@ -139,6 +140,32 @@ def site_off(body):
     return (200, {"ok": True}) if status == 200 else (status, {"error": "; ".join(answer.get("errors") or ["not saved"])})
 
 
+def speaking():
+    """Whether speaking output is muted, on every endpoint, for the top bar's button (speaking.js): {"muted", "answering"}. From
+    the settings file while the service doesn't answer."""
+    health = _answering()
+    if health is not None:
+        return {"muted": bool(health.get("speaking_muted")), "answering": True}
+    try:
+        muted = bool(config.Config(config.PATH).get()["speaking_muted"])
+    except Exception:  # noqa: BLE001 -- as _endpoints_from_file
+        muted = False
+    return {"muted": muted, "answering": False}
+
+
+def speaking_change(body):
+    """(HTTP status, body): mute speaking output ({"muted": true}) or play it again. Nothing else is taken."""
+    if not isinstance(body, dict) or set(body) != {"muted"} or not isinstance(body["muted"], bool):
+        return 400, {"error": "expected {\"muted\": true or false}"}
+    try:
+        status, answer = _call("POST", "/v1/config", {"speaking_muted": body["muted"]})
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status != 200:
+        return status, {"error": "; ".join(answer.get("errors") or ["not saved"])}
+    return 200, {"muted": body["muted"], "answering": True}
+
+
 def endpoint_change(eid, body):
     """(HTTP status, body) after changing an endpoint's enabled, input or output. Other keys are refused."""
     if not ENDPOINT_ID.match(eid or ""):
@@ -238,11 +265,13 @@ def web_control(eid, body):
 
 PHONE_ENDPOINT = os.environ.get("NOTES_VIEWER_PHONE_ENDPOINT", "phone")  # the endpoint the phone's page is (phone.js)
 PROMPT_MAX = 2000  # characters of a typed prompt (Dispatch's own limit, service.TYPED_MAX)
+LISTEN_ID = re.compile(r"^[0-9a-f]{12}$")  # one listening of an endpoint (pipeline.VoiceInput.listen)
+SEND_HEARD_TIMEOUT = 15.0  # s: longer than Dispatch waits for the endpoint (service.SEND_HEARD_SEC)
 PROMPT_TIMEOUT = 35.0  # s: a prompt is taken at once, starting a worker (/work) has 30 s
 
 
 def _real(d):
-    return os.path.realpath(os.path.expanduser(d)) if isinstance(d, str) and d.strip() else None
+    return claude_options.real(d) if isinstance(d, str) and d.strip() else None
 
 
 def agent(directory=None):
@@ -278,9 +307,9 @@ def commands(directory=None):
 
 
 def agents(local):
-    """(HTTP status, {"agents": [{directory, name, notes, wake?}], "local"}): the agents the Agent page can show. From the
+    """(HTTP status, {"agents": [{directory, name, notes, wake?, title?}], "local"}): the agents the Agent page can show. From the
     Mac itself (local), every agent: those Dispatch has a conversation for and those an agent: wake phrase sends to
-    (wake, the first such phrase);
+    (wake, the first such phrase), and those defined in Settings (title: the name there);
     from anywhere else, only the notes agent. name is its screen session (`screen -r <name>`), only for the Mac."""
     notes = {"directory": str(files.NOTES_ROOT), "name": None, "notes": True}
     if not local:
@@ -292,16 +321,14 @@ def agents(local):
             d = _real(a.get("directory"))
             if d:
                 found.setdefault(d, {"directory": d, "name": None, "notes": False})["name"] = a.get("name")
-        status, body = _call("GET", "/v1/voice/settings")
-        phrases = (body.get("voice") or {}).get("wake_phrases") or [] if status == 200 else []
-        for w in phrases:
-            action = w.get("action") if isinstance(w, dict) else None
-            if isinstance(action, str) and action.lower().startswith("agent:"):
-                d = _real(action.split(":", 1)[1])
-                if d:
-                    a = found.setdefault(d, {"directory": d, "name": None, "notes": False})
-                    if isinstance(w.get("phrase"), str) and not a.get("wake"):
-                        a["wake"] = w["phrase"]  # the message box's "say “hey notes”, or type"
+        for w in body.get("places") or [] if status == 200 else []:
+            d = _real(w.get("directory"))
+            if d:
+                a = found.setdefault(d, {"directory": d, "name": None, "notes": False})
+                if isinstance(w.get("name"), str):
+                    a["title"] = w["name"]
+                if isinstance(w.get("phrase"), str) and not a.get("wake"):
+                    a["wake"] = wake_pattern.example(w["phrase"])  # the message box's "say “hey notes”, or type"
     except (OSError, ValueError, AttributeError):
         pass  # the notes agent is always there
     return 200, {"agents": list(found.values()), "local": True}
@@ -353,6 +380,22 @@ def desk_prompt(body):
     if status != 200:
         return status, {"error": reply.get("error") or f"HTTP {status}"}
     return 200, _sent(reply)
+
+
+def send_heard(body, directory=None):
+    """The Send button in the text box, while it shows what another endpoint hears: {endpoint, listen} -> (HTTP status, {outcome}
+    or {error}). That endpoint sends what it heard in that listening now, as its own prompt: no text is passed on. The agent it
+    talks to must be the one shown, in directory (None: the notes agent), which Dispatch checks."""
+    if not isinstance(body, dict) or set(body) != {"endpoint", "listen"} or not all(isinstance(v, str) for v in body.values()) \
+            or not ENDPOINT_ID.match(body["endpoint"]) or not LISTEN_ID.match(body["listen"]):
+        return 400, {"error": "expected {endpoint, listen}"}
+    try:
+        status, reply = _call("POST", "/v1/voice/send-heard", {**body, "expect": directory or str(files.NOTES_ROOT)}, timeout=SEND_HEARD_TIMEOUT)
+    except (OSError, ValueError):
+        return 503, {"error": "Dispatch is not answering"}
+    if status != 200:
+        return status, {"error": reply.get("error") or f"HTTP {status}"}
+    return 200, {"outcome": str(reply.get("outcome") or "")}
 
 
 def _prompt_path():
@@ -423,11 +466,19 @@ def said(since=0):
     return texts, int(body.get("next") or since)
 
 
+def _listening(ev, *names):
+    """Which listening an event is from, for the Send button: the fields of names, when the event has a listening's id."""
+    if not ev.get("listen"):
+        return {}
+    return {k: [str(x) for x in ev[k]] if isinstance(ev[k], list) else str(ev[k]) for k in names if ev.get(k)}
+
+
 def transcripts():
     """Dispatch's transcription, as it changes: {"event": "transcript", "text", "partial"}, with what the dictation
     bubble needs to follow it: {"event": "voice", "state", "agent", "endpoint"} (an agent wake starts it, stopping drops
     it; endpoint is the one listening, or ""),
-    {"event": "submitted", "text"}, {"event": "command", "directory", "state"} (a session command moved on: the page reads
+    each with listen, the id of the listening it is from, and a transcript with its endpoint and agent too; listens in a voice
+    event are all those under way. {"event": "submitted", "text"}, {"event": "command", "directory", "state"} (a session command moved on: the page reads
     the conversation again) and {"event": "error"}. Only those events are passed on from its stream.
     {"event": "offline"} when it doesn't answer or its stream ends, and None for a keepalive."""
     req = urllib.request.Request(VOICE_URL + "/v1/voice/events", headers={"Accept": "text/event-stream"})
@@ -446,12 +497,13 @@ def transcripts():
                     continue
                 kind = ev.get("event")
                 if kind == "transcript":
-                    yield {"event": "transcript", "text": str(ev.get("text") or ""), "partial": str(ev.get("partial") or "")}
+                    yield {"event": "transcript", "text": str(ev.get("text") or ""), "partial": str(ev.get("partial") or ""),
+                           **_listening(ev, "listen", "endpoint", "agent")}
                 elif kind == "voice":
                     yield {"event": "voice", "state": str(ev.get("state") or ""), "agent": str(ev.get("agent") or ""),
-                           "endpoint": str(ev.get("endpoint") or "")}
+                           "endpoint": str(ev.get("endpoint") or ""), **_listening(ev, "listen", "listens")}
                 elif kind == "submitted":
-                    yield {"event": "submitted", "text": str(ev.get("text") or "")}
+                    yield {"event": "submitted", "text": str(ev.get("text") or ""), **_listening(ev, "listen")}
                 elif kind == "command":
                     yield {"event": "command", "directory": str(ev.get("directory") or ""), "state": str(ev.get("state") or "")}
                 elif kind == "error":

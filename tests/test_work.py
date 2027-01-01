@@ -17,7 +17,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
-from dispatch import work
+from dispatch import claude_options, work
 from dispatch.voice import agent as agents
 
 
@@ -183,6 +183,12 @@ class ArgsTest(unittest.TestCase):
         self.assertNotEqual(a.name, agents.session_name("/tmp"))
         self.assertEqual(a.args, work.worker_args("s1"))
         self.assertEqual(agents.Agent("/tmp").args, agents.COMMAND[1:])  # the front agent's own stays as it was
+
+    def test_a_worker_keeps_its_prompt_cache_for_5_minutes_and_the_front_agent_as_it_is_set(self):
+        a = work.worker_agent({"id": "1226-1200-aaaa", "dir": "/tmp", "session": "s1"})
+        self.assertEqual(claude_options.settings(a.options(a.place)), {"promptCacheTtl": "5m"})
+        front = agents.Agent("/tmp")
+        self.assertEqual(claude_options.settings(front.options(front.place)), {})
 
 
 class ReportTest(unittest.TestCase):

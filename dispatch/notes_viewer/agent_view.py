@@ -15,7 +15,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import pasted, prompt_meta
+from .. import claude_options, pasted, prompt_meta
 from . import files
 from ..voice import agent as voice_runs  # the sub-agent reader (stdlib only)
 
@@ -143,7 +143,7 @@ def projects_dir(directory=None):
     digit is -), the notes folder's by default."""
     if directory is None and os.environ.get("NOTES_VIEWER_PROJECTS"):
         return Path(os.environ["NOTES_VIEWER_PROJECTS"])
-    return PROJECTS_ROOT / re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(directory or files.NOTES_ROOT))
+    return PROJECTS_ROOT / re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(claude_options.folder(str(directory or files.NOTES_ROOT))))
 
 
 def current(sid, directory=None):

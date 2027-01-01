@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0c0f0e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Camera</title>
+<link rel="icon" type="image/png" href="/static/icons/icon-192.png">
+<link rel="stylesheet" href="/static/ar/ar.css">
+<script defer src="/static/ar/ar.js" data-popups="tiles" data-scan="/static/ar/scan.js" data-reader="/static/ar/vendor/zxing_reader.js" data-wasm="/static/ar/vendor/zxing_reader.wasm"></script>
+<!--owner-->
+</head>
+<body data-said="{{said}}">
+<video id="video" playsinline muted autoplay disablepictureinpicture></video>
+<canvas id="view" aria-hidden="true"></canvas>
+<canvas id="marks" aria-hidden="true"></canvas>
+<div id="stage"></div>
+<header id="top"></header>
+<section id="cover">
+  <h1 id="cover-title">Point at a code</h1>
+  <p id="cover-text">Start the camera and point it at the codes in the house. The picture stays on this phone.</p>
+  <button id="start" class="primary" type="button">Start the camera</button>
+</section>
+<div id="lens" class="only-live"></div>
+<div id="dock"></div>
+<div id="offer" role="status" hidden></div>
+<p id="toast" role="status" hidden></p>
+</body>
+</html>

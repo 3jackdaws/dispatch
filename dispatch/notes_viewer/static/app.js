@@ -1,7 +1,8 @@
 /* Companion site: a hash-routed client for /api. No build step; marked, DOMPurify and highlight.js are vendored. The
  * sections are in a menu that slides over from the left; the app opens on the last one used (Agent the first time).
- *   #/files/<enc folder>   folder listing (newest first)
- *   #/view/<enc file>      one file: markdown, html (full screen, in a sandboxed frame), image, pdf, text
+ *   #/files/[<enc folder>] the Artifacts tab's Files side: every file in that folder and the ones in it, newest first, beside a
+ *                          wall of their previews (artifacts.js; on a phone the list alone)
+ *   #/view/<enc file>      one file, beside that list where there is room: markdown, html (in a sandboxed frame), image, 3D model, pdf, text
  *   #/agent-files[/<enc file>]  the files the agents work on, outside the notes folder too (agent-files.js)
  *                          a file's address can end in ?line=<n>: it opens at that line
  *   #/agent                an agent's current Claude Code session only (agent.js draws it), refreshed while open, with a
@@ -9,7 +10,7 @@
  *                          workers. The notes agent's; on the Mac itself (body.on-mac, server.py) a picker has the rest
  *   #/agent/worker/<id>    one worker's transcript in place of the conversation, with a box for a follow-up
  *   #/voice                Dispatch: its service (start, stop, restart) and each endpoint's mute
- *   #/schedule             the timers, alarms and scheduled requests, counting down, each with a cancel button
+ *   #/schedule             the Artifacts tab's other side: the timers, alarms and scheduled requests, counting down, each with a cancel button
  *   #/transcripts #/activity #/status #/settings #/settings/<group>
  *                          the desktop's tabs (desk.js), on the Mac itself only: Dispatch's records, controls and settings.
  *                          #/voice-input, #/endpoints and #/audio, from before Settings, go to their groups
@@ -48,10 +49,10 @@
   const NOTE_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
   const SHOW_LAST = 150; // turns rendered at once in a session; earlier ones load on request
   const TEXT_LIMIT = 2_000_000;
-  const FILE_ICON = { folder: 'folder', markdown: 'note', html: 'code', image: 'image', audio: 'speaker', pdf: 'file', text: 'note', binary: 'file' };
-  const KIND_LABEL = { folder: 'Folder', markdown: 'Markdown', html: 'HTML', image: 'Image', audio: 'Audio', pdf: 'PDF', text: 'Text', binary: 'File' };
+  const FILE_ICON = { folder: 'folder', markdown: 'note', html: 'code', image: 'image', model: 'cube', audio: 'speaker', pdf: 'file', text: 'note', binary: 'file' };
   const LAST_SECTION = 'nv.section'; // localStorage: the section the app opens on
   const SECTION_HOME = { files: '#/files/', 'agent-files': '#/files/', view: '#/files/', search: '#/files/', agent: '#/agent', house: '#/agent', workers: '#/agent', voice: '#/voice', schedule: '#/schedule' };
+  const LAST_SIDE = 'nv.side'; // localStorage: the side of the Artifacts tab used last, where the tab goes
   const DESK = window.deskView.SECTIONS; // the desktop's tabs, {section: title} (desk.js)
   for (const section of Object.keys(DESK)) SECTION_HOME[section] = `#/${section}`;
 
@@ -120,6 +121,8 @@
     if (res.status === 401) {
       memory.clear();
       agentFiles.clear();
+      artifacts.clear();
+      treeRead = null;
       throw Object.assign(new Error('Not authorised on this device. Open the link that includes ?token= once.'), { lost: true, status: 401 });
     }
     if (!res.ok) {
@@ -244,7 +247,7 @@
     document.addEventListener(type, () => { touched += 1; }, { capture: true, passive: true });
   }
   document.addEventListener('click', (ev) => {
-    const a = ev.target.closest && ev.target.closest('#menu a, #tabbar a, .crumbs a');
+    const a = ev.target.closest && ev.target.closest('#menu a, #tabbar a, .crumbs a, .sides a, .backto');
     if (a) returning = a.getAttribute('href');
   }, true);
   const goBack = (hash) => { returning = hash; location.hash = hash; };
@@ -255,7 +258,7 @@
   function scrollAll(at) {
     for (const [s, y] of at) {
       const el = s ? app.querySelector(s) : app;
-      if (!el || (s === '.fcol' && !y)) continue; // a hidden list has no place: it is where the one before was
+      if (!el || (s === '.fcol' && (!y || sameList))) continue; // a hidden list has no place, and one still there keeps its own
       el.scrollTop = y;
       glass.keep(el);
     }
@@ -272,7 +275,7 @@
     if (/^#\/agent(\/|$)/.test(from)) camefrom = from;
     else if (from !== visiting.hash) camefrom = '';
     move = moves.shown() ? null
-      : moves.kind(from, visiting.hash, { back: visiting.back, beside: glass.on ? glass.two : wide.matches, cols: glass.two });
+      : moves.kind(from, visiting.hash, { back: visiting.back, beside: glass.on ? glass.two : wide.matches, cols: glass.on ? glass.two : wide.matches });
     if (!marked) history.replaceState({ ...history.state, nv: 1 }, '');
   }
 
@@ -358,9 +361,11 @@
     }
   }
 
-  function dress({ title, back = null, actions = [] }) {
+  // page: what the window is called, when that isn't the title
+  function dress({ title, back = null, actions = [], tab = null, page = title }) {
     titleEl.textContent = title;
-    document.title = title === 'Dispatch' ? 'Dispatch' : `${title} - Dispatch`;
+    document.title = page === 'Dispatch' ? 'Dispatch' : `${page} - Dispatch`;
+    document.body.classList.toggle('artifacts', tab === 'artifacts');
     if (back) {
       backBtn.hidden = false;
       backBtn.onclick = () => goBack(back);
@@ -517,11 +522,26 @@
       promptLive.replaceChildren(said.text, said.text && said.partial ? ' ' : '',
         h('span', { class: 'partial' }, said.partial), h('span', { class: 'caret' }));
     }
+    heardSend.show(said, hud.dropped);
     clearInterval(hudTimer);
     hudTimer = hud.work && hud.work.since && !hud.held ? setInterval(drawHud, 1000) : null;
   }
 
+  // the round button while the box shows another endpoint's words: it sends them from there (heard-send.js)
+  let heardNote = ''; // what it said over the box
+  const heardSend = window.heardSend.button({
+    el: document.getElementById('heard-send'), form: promptForm, mic: onMac ? null : document.getElementById('phone-mic'), own: onMac ? '' : 'phone',
+    name: (eid) => hud.names[eid] || eid,
+    send: ({ endpoint, listen }) => voiceControl(`/api/voice/send-heard${onMac && hud.dir ? `?dir=${enc(hud.dir)}` : ''}`, { endpoint, listen }),
+    note: (text, error) => {
+      if (!text && promptNote.textContent !== heardNote) return; // another's line by now
+      heardNote = text;
+      setPromptNote(text, error);
+    },
+  });
+
   function resetHud() {
+    heardSend.reset();
     contextUse.show(null);
     hud = { said: null, listen: null, work: null, ready: null, names: hud.names, held: false, unseen: null };
     drawHud();
@@ -540,12 +560,15 @@
   function startLive(turn, isMine, hooks) {
     stopLive();
     const bubble = turn.querySelector('.bubble');
-    let d = null; // {text, partial, endpoint}: what is being said now, and on which endpoint
+    const live = window.heardSend.tracker(isMine, onMac ? '' : 'phone'); // what is being said now, and on which endpoints
+    const dropped = (listen) => { live.drop(listen); render(); };
     const render = () => {
-      const show = !!(d && (d.text || d.partial));
+      const d = live.shown();
+      const show = !!d;
       const inBox = document.body.classList.contains('can-type');
       hud.said = inBox && show ? d : null;
-      hud.listen = d ? d.endpoint || null : null;
+      hud.listen = live.endpoint();
+      hud.dropped = dropped;
       drawHud();
       if (show && !inBox) {
         bubble.replaceChildren(d.text + (d.text && d.partial ? ' ' : ''), h('span', { class: 'partial' }, d.partial));
@@ -558,28 +581,13 @@
     liveSrc.onmessage = (m) => {
       let ev;
       try { ev = JSON.parse(m.data); } catch (_) { return; }
-      if (ev.event === 'voice') {
-        if (ev.state === 'listening' && ev.agent && isMine(ev.agent)) {
-          if (!d) d = { text: '', partial: '', endpoint: ev.endpoint || '' };
-        } else d = null;
-      } else if (ev.event === 'transcript') {
-        if (!d) return;
-        d = { ...d, text: ev.text || '', partial: ev.partial || '' };
-      } else if (ev.event === 'submitted') {
-        if (!d) return;
-        const text = ev.text || d.text;
-        d = null;
-        if (text) hooks.submitted(text);
-      } else if (ev.event === 'command') { // said to the session itself: not a prompt
-        if (isMine(ev.directory)) hooks.command();
-        if (!d) return;
-        d = null;
-      } else if (ev.event === 'error' || ev.event === 'offline') {
-        if (!d) return;
-        d = null;
-      } else return;
+      if (ev.event === 'command' && isMine(ev.directory)) hooks.command(); // said to the session itself: not a prompt
+      const now = live.take(ev);
+      if (!now) return;
+      if (now.submitted) hooks.submitted(now.submitted);
       render();
     };
+    liveSrc.onerror = () => { live.clear(); render(); }; // it opens again by itself, and then says what is being said
   }
 
   function liveTurn() {
@@ -602,54 +610,181 @@
     return h('nav', { class: 'crumbs', 'aria-label': 'Folders' }, ...nodes);
   }
 
-  async function renderFolder(path, id) {
-    setChrome({
-      title: path ? baseName(path) : 'Dispatch',
-      back: path ? `#/files/${enc(parentOf(path))}` : null,
-      tab: 'files',
-    });
-    let on = null; // the listing on screen
-    const show = async () => {
-      const data = memory.list(path);
-      if (id !== renderId || !data || data === on) return;
-      const first = !on;
-      on = data;
-      if (!first) { // the rows only: the place and a search being typed stay
-        const rows = () => updateList(data.entries);
-        return wait('list', rows) || rows();
-      }
-      await enter(() => {
-        if (glass.on) {
-          app.replaceChildren(h('div', { class: 'split at-list' }, folderColumn(path, data.entries),
-            h('div', { class: 'preview none' }, h('p', null, 'Pick a note.'))));
-        } else {
-          app.replaceChildren(h('div', { class: 'column' }, path || wide.matches ? null : searchBox(''), crumbs(path), path ? null : agentFiles.door(),
-            folderList(data.entries)));
-        }
-        arrived();
-      });
-    };
-    const asked = askList(path);
-    asked.catch(() => { /* below */ });
-    await show(); // the saved copy, if there is one
-    try {
-      await asked;
-    } catch (e) {
-      if (!on || e.lost) throw e;
-    }
-    await show();
-    if (id === renderId) freshen = show;
+  // ---- the Artifacts tab (artifacts.js): a list of files beside a wall of their previews, where the one chosen opens. On a
+  // phone the list alone, with today's files as previews. On a touch screen both columns are always drawn (glass.css)
+  const arts = window.artifacts;
+  let listed = arts.ALL; // the list that was open last: a file opens beside it
+  const both = () => glass.on || wide.matches;
+
+  // What a place holds now ({items, key}), or null while the folder hasn't been read. key: the same while it is
+  let treeRead = null; // the ETag of the listings, {tag}
+  function listOf(place) {
+    if (place.agents ? !agentFiles.kept() : !(treeRead && memory.list(place.path))) return null;
+    const agents = agentFiles.kept(), items = arts.itemsOf(place, memory.list, agents && agents.files);
+    const dirs = (place.path ? memory.list(place.path).entries : (memory.list('') || { entries: [] }).entries).filter((e) => e.type === 'dir').map((e) => e.path);
+    return { items, inside: !!agents && !agents.outside, key: JSON.stringify([place.href, dirs, new Date().toDateString(), items.map((e) => [e.key, e.title, e.at])]) };
   }
 
-  // the rows of the list on screen, as the folder is now
-  function updateList(entries, open = null) {
-    const old = app.querySelector('[data-rows]');
-    if (!old) return;
-    const at = old.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
-    const rows = folderList(entries, open);
-    old.replaceWith(rows);
-    const same = at && [...rows.querySelectorAll('a')].find((a) => a.getAttribute('href') === at);
-    if (same) same.focus({ preventScroll: true });
+  // the listings of every folder, without the notes' texts: those come when the page is idle (preload)
+  async function askListings() {
+    const at = memory.ask(), known = treeRead && treeRead.tag && memory.list('');
+    const res = await api('/api/tree?texts=0', { headers: known ? { 'If-None-Match': treeRead.tag } : {}, cache: 'no-store' });
+    if (res.status === 304) return;
+    const was = memory.treeTag;
+    memory.putTree({ ...await res.json(), texts: {} }, at, null, fromCache(res));
+    memory.treeTag = was; // the whole folder's own
+    treeRead = { tag: res.headers.get('ETag') };
+  }
+
+  // Everything a place is made of, asked for again. What fails is thrown only when it leaves nothing to show
+  const AGENTS_MS = 400; // the agents' files are waited for this long, then they join the list
+  function askPlace(place) {
+    const agents = place.agents || !place.path ? agentFiles.ask() : Promise.resolve();
+    const late = new Promise((done) => { setTimeout(done, AGENTS_MS); });
+    const notes = askListings().catch((e) => { if (!memory.list(place.path || '') || e.lost) throw e; });
+    const first = place.agents ? Promise.all([agents, notes.catch(() => { /* only their titles */ })])
+      : Promise.all([notes, place.path ? askList(place.path).catch((e) => { if (e.lost || !memory.list(place.path)) throw e; }) : null,
+        Promise.race([agents.catch(() => { /* out of reach */ }), late])]);
+    const rest = place.agents ? first : Promise.all([first, agents.catch(() => { /* as above */ })]);
+    first.catch(() => { /* whoever waits for it says so */ });
+    rest.catch(() => { /* as above */ });
+    return { first, rest };
+  }
+
+  // a folder in another one has its name over the list, and a way back; the folders above are the row's own
+  const isDeep = (place) => !!place.path && place.path.includes('/');
+  const listChrome = (place) => (isDeep(place) ? { title: baseName(place.path), back: `#/files/${enc(parentOf(place.path))}` } : { title: 'Artifacts' });
+  const lens = (cls = '') => h('a', { class: `gbtn lens ${cls}`, href: '#/search/', 'aria-label': 'Search', onclick: () => {
+    // iOS brings the keyboard only for a field focused in the tap itself: this one holds it until the search page has its own
+    const t = h('input', { class: 'sr', 'aria-hidden': 'true', tabindex: '-1', style: 'font-size:16px' });
+    document.body.append(t);
+    t.focus({ preventScroll: true });
+    setTimeout(() => t.remove(), 1500);
+  } }, AV.icon('search'));
+
+  const INSIDE = 'Only files in the notes folder: the others open only on the Mac itself, as set there.';
+  const nothing = (place) => h('p', { class: 'none' }, place.agents ? 'Nothing here yet. What your agents make for you to look at shows here.' : 'Nothing here yet.');
+  // over the rows: the switch (one column: the top bar has it where there are two), the folders
+  function listParts(place, list, open, today) {
+    return [artifacts.sides('in-page'), artifacts.chips(place), isDeep(place) ? crumbs(place.path) : null,
+      list && place.agents && list.inside ? h('p', { class: 'muted small lede' }, INSIDE) : null, artifacts.subfolders(place),
+      !list ? h('p', { class: 'none' }, 'Loading…') : list.items.length ? artifacts.rows(place, list.items, open, today) : artifacts.subfolders(place) ? null : nothing(place)].filter(Boolean);
+  }
+
+  // Both columns: the list, with open marked in it, and right beside it. The list on screen stays as it is, where it is,
+  // while it is the same one
+  let sameList = false;
+  function stage(place, open, right) {
+    const list = listOf(place), key = list ? list.key : `${place.href} …`;
+    const old = app.querySelector(':scope > .split'), col = old && old.querySelector(':scope > .fcol');
+    const head = listChrome(place), from = open && !!camefrom;
+    const side = h('div', { class: `side-head${head.back && !from ? ' in' : ''}` }, head.back && !from ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back',
+      onclick: () => goBack(head.back) }, '‹') : null, h('h1', null, head.title));
+    sameList = !!col && col.dataset.key === key;
+    if (sameList) {
+      old.className = `split ${open ? 'at-note' : 'at-list'}`;
+      old.querySelector(':scope > .side-head').replaceWith(side);
+      old.querySelector(':scope > .preview').replaceWith(right);
+      for (const a of col.querySelectorAll('.row.file')) {
+        const on = a.dataset.key === open;
+        a.classList.toggle('on', on);
+        if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+      }
+    } else {
+      const fresh = h('aside', { class: 'fcol', 'data-dir': place.href, 'data-key': key, 'aria-label': 'Files' }, listParts(place, list, open, glass.on ? 'both' : 'rows'));
+      const y = col && col.dataset.dir === place.href ? col.scrollTop : 0;
+      app.replaceChildren(h('div', { class: `split ${open ? 'at-note' : 'at-list'}` }, side, fresh, right));
+      fresh.scrollTop = y;
+    }
+    artifacts.settle(app);
+    artifacts.spread();
+    const on = open && app.querySelector('.fcol .row.on');
+    if (on) {
+      const box = app.querySelector('.fcol'), a = on.getBoundingClientRect(), b = box.getBoundingClientRect(), top = b.top + 110, end = b.bottom - 90;
+      if (a.height && a.top < top) box.scrollTop -= top - a.top; else if (a.height && a.bottom > end) box.scrollTop += a.bottom - end;
+    }
+  }
+
+  // The list beside an open file, brought up to date
+  function refreshSide() {
+    const split = app.querySelector(':scope > .split'), right = split && split.querySelector(':scope > .preview');
+    if (!right || !split.classList.contains('at-note')) return;
+    const col = split.querySelector(':scope > .fcol'), list = listOf(listed), on = col.querySelector('.row.on');
+    if (!list || col.dataset.key === list.key) return;
+    const again = () => {
+      if (!col.isConnected) return;
+      const y = col.scrollTop, open = openKey || (on && on.dataset.key);
+      col.dataset.key = list.key;
+      col.dataset.dir = listed.href;
+      col.replaceChildren(...listParts(listed, list, open, glass.on ? 'both' : 'rows'));
+      col.scrollTop = y;
+      artifacts.settle(app);
+      const row = !on && col.querySelector('.row.on');
+      if (row && row.offsetHeight) row.scrollIntoView({ block: 'nearest' });
+    };
+    if (!wait('side', again)) again();
+  }
+
+  // A file is about to be shown. key: its item's (artifacts.js). own: the list it is in when the one open last hasn't got it
+  let openKey = null;
+  function beginFile(key, own, id) {
+    openKey = key;
+    const list = listOf(listed);
+    if (!list || !list.items.some((e) => e.key === key)) listed = own;
+    if (!both()) return;
+    const asked = askPlace(listed), now = () => { if (id === renderId) refreshSide(); };
+    asked.first.then(now, now);
+    asked.rest.then(now, now);
+  }
+  const backTo = () => (camefrom ? { href: camefrom, label: 'Conversation' } : { href: listed.href, label: 'All previews' });
+
+  // Puts an open file's view on the page: beside the list, or alone on a phone. page: it fills the room there is (an HTML
+  // note, a PDF), and has a button for the list's too. name: said over one that doesn't say its own
+  function placeFile(view, { page = false, name = '' } = {}) {
+    if (!both()) { app.replaceChildren(view); return; }
+    stage(listed, openKey, h('div', { class: `preview${page ? ' framed' : ''}` }, artifacts.paneBar(backTo(), { name, wider: page }), view));
+  }
+
+  // what is around an open file: on a touch screen the top bar has its name and way back for one column; for two they are
+  // over the list and the file (glass.css)
+  function fileChrome(title, links = []) {
+    if (glass.on) return { title, back: backTo().href, tab: 'artifacts', actions: [lens('two-only'), links.length ? moreMenu(links) : null] };
+    if (wide.matches) return { ...(camefrom ? { title: 'Artifacts' } : listChrome(listed)), page: title, tab: 'artifacts', actions: links };
+    return { title, back: backTo().href, tab: 'artifacts', actions: links };
+  }
+
+  async function renderFiles(place, id) {
+    listed = place;
+    openKey = null;
+    setChrome({ ...listChrome(place), tab: 'artifacts', actions: [wide.matches ? null : lens()] });
+    let on = null; // the key of what is on screen
+    const put = (list) => {
+      const at = app.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+      if (both()) stage(place, null, h('div', { class: 'preview wall-pane' }, list.items.length ? artifacts.wall(place, list.items) : h('p', { class: 'none' }, 'No files yet.')));
+      else { app.replaceChildren(h('div', { class: 'column' }, listParts(place, list, null, 'cards'))); artifacts.settle(app); }
+      const same = at && !app.contains(document.activeElement) && [...app.querySelectorAll('a')].find((a) => a.getAttribute('href') === at);
+      if (same) same.focus({ preventScroll: true });
+    };
+    const show = async () => {
+      const list = listOf(place);
+      if (id !== renderId || !list || list.key === on) return;
+      const first = on === null;
+      on = list.key;
+      if (first) { await enter(() => { put(list); arrived(); }); return; }
+      const again = () => redrawn(() => put(list));
+      if (!wait('list', again)) again();
+    };
+    const asked = askPlace(place);
+    await show(); // what there is already
+    try {
+      await asked.first;
+    } catch (e) {
+      if (on === null || e.lost) throw e;
+    }
+    if (on === null && !listOf(place) && memory.list(place.path || '')) treeRead = { tag: null }; // only some of it can be had
+    await show();
+    asked.rest.then(show, () => { /* said already, or it stays as it is */ });
+    if (id === renderId) freshen = show;
   }
 
   // ---- search: a box in the top bar on a wide screen, at the top of the notes folder on a phone; what it finds is
@@ -678,7 +813,7 @@
   }
 
   async function renderSearch(q, id) {
-    setChrome({ title: 'Search', back: '#/files/', tab: 'files' });
+    setChrome({ title: 'Search', back: listed.href, tab: 'artifacts' });
     const results = h('div', { class: 'results' });
     const box = wide.matches ? null : searchBox(q); // on a wide screen, the top bar's is the box
     await enter(() => {
@@ -697,62 +832,10 @@
       const data = await (await api(`/api/search?q=${enc(text)}`)).json();
       if (id !== renderId || n !== asked) return;
       results.replaceChildren(data.results.length
-        ? folderList(data.results, null, true)
+        ? h('div', { class: 'list' }, data.results.map((e) => artifacts.row({ ...arts.itemsOf(arts.ALL, () => ({ entries: [{ ...e, type: 'file' }] }))[0], match: e.match })))
         : h('p', { class: 'muted small' }, `Nothing has “${text.trim()}”.`));
     };
     await searchShow(q);
-  }
-
-  // a folder's entries as one well, a row each; the file open beside it (on a wide screen) is marked
-  function folderList(entries, open = null, found = false) {
-    const rows = entries.map((e) => h('a', {
-      class: `row${e.path === open ? ' on' : ''}`,
-      href: e.type === 'dir' ? `#/files/${enc(e.path)}` : `#/view/${enc(e.path)}`,
-      'aria-current': e.path === open ? 'page' : null,
-    },
-      h('span', { class: `ftile ${e.kind}`, title: KIND_LABEL[e.kind] || 'File' }, AV.icon(FILE_ICON[e.kind] || 'file')),
-      h('span', { class: 'main' },
-        // a note by its title (its front matter's, or its first heading), its file name under it
-        h('div', { class: 'name' }, e.title || e.name),
-        h('div', { class: 'meta' },
-          [found ? e.path : e.title ? e.name : KIND_LABEL[e.kind] || 'File', e.size != null ? fmtSize(e.size) : null,
-            fmtWhen(e.mtime)].filter(Boolean).join(' · ')),
-        e.match ? h('div', { class: 'found' }, e.match) : null), // a search's, or a link's, line
-      h('span', { class: 'chev' }, '›')));
-    return rows.length ? h('div', { class: 'list', 'data-rows': true }, rows)
-      : h('p', { class: 'muted', 'data-rows': true }, 'Nothing here yet.');
-  }
-
-  // the list as a column of its own (the touch layout), scrolled where it was if it is the same folder's again
-  function folderColumn(path, entries, open = null) {
-    const old = app.querySelector('.fcol');
-    const y = old && old.dataset.dir === path ? old.scrollTop : 0;
-    const col = h('aside', { class: 'fcol', 'data-dir': path }, path ? null : searchBox(''), crumbs(path), path ? null : agentFiles.door(), folderList(entries, open));
-    if (y) requestAnimationFrame(() => { col.scrollTop = y; });
-    return col;
-  }
-
-  // On a wide screen a file opens beside its folder's list, as a preview; on a phone it has the page to itself.
-  // HTML and PDF fill the page either way.
-  function besideFolder(parent, entries, path, view) {
-    if (glass.on) { // both, whatever the width: opening or closing a folding phone only changes what is shown
-      const back = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back',
-        onclick: () => goBack(camefrom || `#/files/${enc(parentOf(parent))}`) }, '‹');
-      return h('div', { class: 'split at-note' },
-        h('div', { class: `side-head${parent || camefrom ? ' in' : ''}` }, parent || camefrom ? back : null, h('h1', null, parent ? baseName(parent) : 'Dispatch')),
-        folderColumn(parent, entries, path), h('div', { class: 'preview' }, view));
-    }
-    if (!wide.matches) return view;
-    const old = app.querySelector('.fcol');
-    const y = old && old.dataset.dir === parent ? old.scrollTop : 0;
-    const again = y && old.querySelector(`.row.on[href="#/view/${enc(path)}"]`); // the same note, redrawn
-    const list = h('aside', { class: 'fcol', 'data-dir': parent }, crumbs(parent), parent ? null : agentFiles.door(), folderList(entries, path));
-    requestAnimationFrame(() => {
-      if (y) list.scrollTop = y;
-      const on = !again && list.querySelector('.row.on');
-      if (on) on.scrollIntoView({ block: 'nearest' });
-    });
-    return h('div', { class: 'split' }, list, h('div', { class: 'preview' }, view));
   }
 
   // ---- one file ------------------------------------------------------------------------------------------
@@ -809,7 +892,7 @@
     }
     for (const a of body.querySelectorAll('a[href]')) {
       const href = a.getAttribute('href');
-      if (href.startsWith('#')) {
+      if (/^#(?!\/)/.test(href)) {
         a.addEventListener('click', (ev) => {
           ev.preventDefault();
           const target = document.getElementById(decodeURIComponent(href.slice(1)));
@@ -818,10 +901,7 @@
       } else if (isLocalRef(href)) {
         const [p] = href.split('#');
         a.setAttribute('href', `#/view/${enc(resolveRel(dir, p))}`);
-      } else {
-        a.setAttribute('target', '_blank');
-        a.setAttribute('rel', 'noopener noreferrer');
-      }
+      } else agentFiles.siteLink(a);
     }
     for (const el of body.querySelectorAll('pre code')) {
       try { hljs.highlightElement(el); } catch (_) { /* leave it plain */ }
@@ -884,7 +964,7 @@
   async function renderFile(path, id, line = 0) {
     const parent = parentOf(path);
     const name = baseName(path);
-    const back = camefrom || `#/files/${enc(parent)}`;
+    beginFile(`n ${path}`, arts.folder(parent), id);
     let on = null; // what is on screen: {listing, entry, text}
 
     const find = (listing) => listing && listing.entries.find((e) => e.path === path);
@@ -893,7 +973,7 @@
     const gone = () => {
       on = null;
       app.classList.remove('full');
-      setChrome({ title: name, back, tab: 'files' });
+      setChrome(fileChrome(name));
       showError('That file is not in the notes folder any more.');
     };
 
@@ -902,11 +982,11 @@
       const first = !on;
       on = { listing, entry, text };
       const actions = [
-        h('a', { class: 'btn', href: pass ? pass.url : rawUrl(path), target: '_blank', rel: 'noopener' }, 'Raw'),
+        entry.kind === 'model' ? null : h('a', { class: 'btn', href: pass ? pass.url : rawUrl(path), target: '_blank', rel: 'noopener' }, 'Raw'),
         h('a', { class: 'btn', href: rawUrl(path, true) }, 'Download'),
-      ];
-      setChrome({ title: entry.title || name, back, actions: glass.on ? [moreMenu(actions)] : actions, tab: 'files' });
-      const full = entry.kind === 'html' || entry.kind === 'pdf';
+      ].filter(Boolean);
+      setChrome(fileChrome(entry.title || name, actions));
+      const full = !both() && (entry.kind === 'html' || entry.kind === 'pdf');
       const put = () => { paint(listing, entry, text, pass); if (first) arrived(); if (first && line && text !== null && !visiting.back) agentFiles.toLine(text, line); };
       if (first) return enter(put, full);
       app.classList.toggle('full', full);
@@ -914,10 +994,10 @@
     };
 
     const paint = (listing, entry, text, pass) => {
-      const show = (view) => app.replaceChildren(besideFolder(parent, listing.entries, path, view));
+      const show = (view) => placeFile(view);
       if (entry.kind === 'html') {
         const frame = h('iframe', { class: 'fill', src: pass.url, title: name, sandbox: NOTE_SANDBOX });
-        app.replaceChildren(frame);
+        placeFile(frame, { page: true, name: entry.title || name });
         watchPass(frame, path, pass, id);
       } else if (entry.kind === 'image') {
         const img = h('img', { class: 'image-view', alt: name });
@@ -925,8 +1005,10 @@
         picture(img, path);
       } else if (entry.kind === 'audio') {
         show(h('div', { class: 'column' }, filePath(entry), agentFiles.player({ ...entry, note: path })));
+      } else if (entry.kind === 'model') {
+        show(h('div', { class: 'column wide' }, filePath(entry), agentFiles.model({ ...entry, note: path })));
       } else if (entry.kind === 'pdf') {
-        app.replaceChildren(h('iframe', { class: 'fill', src: rawUrl(path), title: name }));
+        placeFile(h('iframe', { class: 'fill', src: rawUrl(path), title: name }), { page: true, name: entry.title || name });
       } else if (!isText(entry)) {
         show(h('div', { class: 'center' },
           h('p', null, entry.kind === 'binary' ? 'This file type cannot be shown here.' : 'This file is too large to show here.'),
@@ -963,11 +1045,12 @@
       }
       if (id !== renderId) return;
       const text = isText(entry) ? memory.text(path) : null;
-      if (on && on.entry.kind === entry.kind && on.text === text && isText(on.entry) === isText(entry)) {
+      const other = entry.kind === 'model' && on && on.entry.mtime !== entry.mtime; // made again since
+      if (on && !other && on.entry.kind === entry.kind && on.text === text && isText(on.entry) === isText(entry)) {
         if (on.listing === listing) return;
         on = { listing, entry, text };
         const again = () => {
-          updateList(listing.entries, path);
+          refreshSide();
           const line = app.querySelector('.file-path');
           if (line) line.replaceWith(filePath(entry));
         };
@@ -1000,7 +1083,7 @@
     freshen = () => {
       const now = memory.list(parent);
       if (id !== renderId) return;
-      if (now) bring(now).catch(() => { /* it stays as it is */ });
+      if (now) { refreshSide(); bring(now).catch(() => { /* it stays as it is */ }); }
       else gone();
     };
   }
@@ -1059,6 +1142,12 @@
   const turnOpts = (opened, files, workerLink = (wid) => `#/agent/worker/${enc(wid)}`) =>
     ({ markdown: files.markdown, clock: fmtClock, opened, workerLink });
 
+  // An agent's folder, with its name in Settings when that says more: "Sonnet (~/notes)"
+  function agentLabel(a) {
+    const folder = a.directory.replace(/ \[agent=[^\]]+\]$/, '').replace(/^\/Users\/[^/]+/, '~');
+    return a.title && a.title !== folder.split('/').pop() ? `${a.title} (${folder})` : folder;
+  }
+
   // The picker in the top bar, on the Mac when there is more than the notes agent: the agent: wake phrases' folders
   function agentPicker(list, changed) {
     if (!onMac || list.length < 2) return null;
@@ -1072,7 +1161,7 @@
         changed();
       },
     }, list.map((a) => h('option', { value: a.directory, selected: a.directory === here || null },
-      a.directory.replace(/^\/Users\/[^/]+/, '~'))));
+      agentLabel(a))));
   }
 
   // the status pill in the top bar, as the desktop's: no session yet, working… or waiting
@@ -1149,6 +1238,7 @@
     const screen = h('div', { class: 'agent-where', hidden: true });
     const meet = () => {
       where = dir || (agents.find((a) => a.notes) || {}).directory || '';
+      hud.dir = where; // whose conversation it is, for the Send button (heard-send.js)
       named = agents.find((a) => a.directory === where);
       who = where ? where.replace(/\/+$/, '').split('/').pop() : 'notes';
       if (!onMac) return;
@@ -1846,8 +1936,8 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
-  // a timer, alarm or scheduled request: its kind and when it is due on top, what and where under it, the time left
-  // large on the right; one due within a few minutes is tinted (SCHED_SOON), as the countdown ticks too
+  // A timer, alarm or scheduled request as a calm row: what it is, where and for whom, and the time left with the time it is
+  // due under it. Grouped by day; one due within a few minutes has its time in colour (SCHED_SOON), as the countdown ticks too
   const SCHED_KIND = { timer: ['Timer', 'clock'], alarm: ['Alarm', 'alarm'], action: ['Scheduled request', 'bolt'] };
   const SCHED_SOON = 180; // s
   function dueText(due, now = Date.now()) {
@@ -1855,40 +1945,41 @@
     return d.toDateString() === new Date(now).toDateString() ? time
       : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
   }
+  // "Today", "Tomorrow", else "Friday, January 8"
+  function dueDay(due, now = Date.now()) {
+    const days = Math.round((new Date(due).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 86400_000);
+    return days <= 0 ? 'Today' : days === 1 ? 'Tomorrow' : new Date(due).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  }
   // A scheduled request says its title and a line or two of what it asks; all of a long one is behind a dropdown
   const schedOpened = new Set(); // the entries whose full request is open, kept as the list is redrawn
   function scheduleRow(e, on, cancel) {
     const asks = e.kind === 'action' && e.prompt ? AV.requestFacts(e.prompt, e.label) : null;
-    const what = (asks ? asks.title : e.label) || e.kind;
     const [kind, ico] = SCHED_KIND[e.kind] || [e.kind, 'clock'];
+    const what = (asks ? asks.title : e.label) || kind;
     const left = (e.due - Date.now()) / 1000;
     const facts = [e.endpoint_name || e.endpoint, e.action === 'prompt' ? `to ${e.target}` : null,
       e.every ? `repeats ${e.every}` : null].filter(Boolean).join(' · ');
     return h('div', { class: `sitem ${e.kind}${left < SCHED_SOON ? ' soon' : ''}` },
-      h('div', { class: 's-top' }, h('span', { class: 'tile' }, AV.icon(ico)),
-        h('span', { class: 'sk' }, kind), h('span', { class: 's-due' }, dueText(e.due))),
-      h('div', { class: 'stitle' }, what),
-      asks && asks.about ? h('div', { class: 'meta s-about' }, asks.about) : null,
+      h('span', { class: 'stile', title: kind }, AV.icon(ico), h('span', { class: 'sr' }, kind)),
+      h('div', { class: 's-main' },
+        h('div', { class: 'stitle' }, what),
+        facts ? h('div', { class: 'meta' }, facts) : null,
+        asks && asks.about ? h('div', { class: 'meta s-about' }, asks.about) : null),
+      h('div', { class: 'sright' },
+        h('span', { class: 'sched-left', 'aria-live': 'off', 'data-due': String(e.due) }, leftText(left)),
+        h('span', { class: 's-due' }, new Date(e.due).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))),
+      h('button', { type: 'button', class: 's-cancel', title: 'Cancel', 'aria-label': `Cancel ${what}`, disabled: !on || null, onclick: () => cancel(e.id, what) }, '×'),
       asks && asks.more ? h('details', { class: 's-more', open: schedOpened.has(e.id),
         ontoggle: (ev) => { if (ev.target.open) schedOpened.add(e.id); else schedOpened.delete(e.id); } },
-      h('summary', null, 'Full request', AV.icon('down')), h('div', { class: 's-full' }, e.prompt)) : null,
-      h('div', { class: 's-foot' }, h('span', { class: 'meta' }, facts),
-        h('button', {
-          class: 'btn danger ghost',
-          disabled: !on || null,
-          onclick: () => cancel(e.id, what),
-        }, 'Cancel')),
-      h('div', { class: 'sright' },
-        h('span', { class: 'sched-left', 'data-due': String(e.due) }, leftText(left))));
+      h('summary', null, 'Full request', AV.icon('down')), h('div', { class: 's-full' }, e.prompt)) : null);
   }
   function scheduleView(sched, note, cancel) {
-    const on = !sched.error;
-    return h('div', { class: 'column' },
-      h('p', { class: 'lede' }, 'Timers, alarms and scheduled requests, set by voice. They ring on the endpoint that set them.'),
-      note ? h('p', { class: 'note small' }, note) : null,
-      sched.entries.length
-        ? h('div', { class: 'list' }, sched.entries.map((e) => scheduleRow(e, on, cancel)))
-        : h('p', { class: 'muted small' }, sched.error || 'No timers, alarms or scheduled requests. Set them by voice.'));
+    const on = !sched.error, days = new Map();
+    for (const e of [...sched.entries].sort((a, b) => a.due - b.due)) days.set(dueDay(e.due), [...(days.get(dueDay(e.due)) || []), e]);
+    return h('div', { class: 'column sched' }, artifacts.sides('in-page'),
+      note ? h('p', { class: 'note small', role: 'alert' }, note) : null,
+      [...days].map(([day, all]) => [h('h2', { class: 'day' }, day), h('div', { class: 'list' }, all.map((e) => scheduleRow(e, on, cancel)))]).flat(),
+      days.size ? null : h('p', { class: 'none' }, sched.error || 'Nothing scheduled. Set timers, alarms and requests by voice.'));
   }
 
   let schedWas = null; // as last read, to draw at once
@@ -1898,11 +1989,12 @@
     // what is left changes at every poll, so it is left out; a due time moves only if the entry did
     const entries = (sched.entries || []).map(({ left, ...e }) => ({ ...e, due: Math.round((now + left * 1000) / 1000) * 1000 }));
     schedWas = { entries, error: sched.error || null };
+    if (!schedWas.error) artifacts.timers(entries);
     return schedWas;
   }
 
   async function renderSchedule(id) {
-    setChrome({ title: 'Schedule', tab: 'schedule' });
+    setChrome({ title: 'Artifacts', page: 'Schedule', tab: 'artifacts', actions: [wide.matches ? null : lens()] });
     let shown = null; // the schedule's JSON as last drawn, so an unchanged poll doesn't redraw the page
     let last = null;
     let note = ''; // what the last cancel answered, if it failed
@@ -2234,13 +2326,37 @@
     };
   }
 
-  // ---- the files the agents work on: links in a conversation, and the Files tab's "From agents" (agent-files.js) -----------
-  const agentFiles = window.agentFiles.create({ api, h, icon: AV.icon, dirQuery, fmtSize, fmtWhen, wide, glass, setChrome, enter, arrived, goBack,
-    moreMenu, app, sandbox: NOTE_SANDBOX, cameFrom: () => camefrom, isBack: () => visiting.back, current: (id) => id === renderId,
-    listRow: (e, { href, on, name, tip, lines }) => h('a', { class: `row${on ? ' on' : ''}`, href, title: tip, 'aria-current': on ? 'page' : null },
-      h('span', { class: `ftile ${e.kind}`, title: KIND_LABEL[e.kind] || 'File' }, AV.icon(FILE_ICON[e.kind] || 'file')),
-      h('span', { class: 'main' }, h('div', { class: 'name' }, name), lines.map((l) => h('div', { class: 'meta' }, l))),
-      h('span', { class: 'chev' }, '›')) });
+  // ---- the files the agents work on: links in a conversation, and the Artifacts tab's "From agents" (agent-files.js) -----------
+  const agentFiles = window.agentFiles.create({ api, h, icon: AV.icon, dirQuery, fmtSize, fmtWhen, setChrome, enter, arrived, both, beginFile, placeFile, fileChrome,
+    app, sandbox: NOTE_SANDBOX, onMac, isBack: () => visiting.back, current: (id) => id === renderId });
+
+  // ---- the Artifacts tab's list, previews and switch (artifacts.js) ------------------------------------------------------
+  const artifacts = arts.create({ api, h, icon: AV.icon, icons: FILE_ICON, glass, fmtSize, agentFiles, leftText, dueText, list: (path) => memory.list(path),
+    textOf: (e) => (memory.fresh({ path: e.note, mtime: e.mtime, size: e.size }) ? memory.text(e.note) : null) });
+  const topSides = artifacts.sides('top-sides'); // the switch where there are two columns: in the top bar, always there
+  titleEl.after(topSides);
+  const artifactLinks = document.querySelectorAll('a[data-tab="artifacts"]');
+
+  function ontoSide(side) {
+    artifacts.opened(side, side === 'files' ? location.hash : null);
+    for (const a of artifactLinks) a.setAttribute('href', SECTION_HOME[side]);
+    try { localStorage.setItem(LAST_SIDE, side); } catch (_) { /* private mode */ }
+  }
+  let sideWas = 'files';
+  try { sideWas = localStorage.getItem(LAST_SIDE) === 'schedule' ? 'schedule' : 'files'; } catch (_) { /* private mode */ }
+  for (const a of artifactLinks) a.setAttribute('href', SECTION_HOME[sideWas]);
+
+  // the next timer in the switch: it counts here, and is asked for again now and then, and when it has rung
+  const NEXT_MS = 15_000;
+  let nextAsked = 0;
+  setInterval(() => {
+    if (document.hidden || !document.body.classList.contains('artifacts')) return;
+    artifacts.tick();
+    const rung = schedWas && schedWas.entries.some((e) => e.due < Date.now() && e.due > nextAsked);
+    if (Date.now() - nextAsked < (rung ? 2000 : NEXT_MS)) return;
+    nextAsked = Date.now();
+    if (parseHash().section !== 'schedule') askSched().catch(() => { /* out of reach: it counts on */ }); // that page asks by itself
+  }, 1000);
 
   // ---- router --------------------------------------------------------------------------------------------
 
@@ -2300,6 +2416,7 @@
     closeMenu();
     const { section, line } = parseHash();
     let { arg } = parseHash();
+    if (['files', 'view', 'agent-files', 'schedule'].includes(section)) ontoSide(section === 'schedule' ? 'schedule' : 'files');
     const now = window.deskView.movedTo(section); // a tab from before Settings
     if (now) {
       history.replaceState(null, '', now);
@@ -2345,14 +2462,14 @@
         await renderFile(arg, id, line);
       } else if (section === 'agent-files') {
         sessionMode(false, false);
-        await agentFiles.render(arg, line, id);
+        await (arg ? agentFiles.render(arg, line, id) : renderFiles(arts.AGENTS, id));
       } else {
         sessionMode(false, false);
-        await renderFolder(arg, id);
+        await renderFiles(arts.folder(arg.split('/').filter(Boolean).join('/')), id);
       }
     } catch (e) {
       if (id === renderId) {
-        const tab = section === 'agent' ? 'agent' : ['voice', 'schedule'].includes(section) || DESK[section] ? section : 'files';
+        const tab = section === 'agent' ? 'agent' : section === 'voice' || DESK[section] ? section : 'artifacts';
         setChrome({ title: 'Dispatch', tab, back: tab === 'agent' && arg ? '#/agent' : null });
         app.classList.remove('full');
         shown = null;
@@ -2407,7 +2524,7 @@
   });
 
   window.addEventListener('hashchange', route);
-  wide.addEventListener('change', () => { if (/^#\/(view|agent-files|settings)(\/|$)/.test(location.hash)) route(); }); // beside its folder or the groups, or not
+  wide.addEventListener('change', () => { if (/^#\/(files|view|search|agent-files|schedule|settings)(\/|$)/.test(location.hash)) route(); }); // beside their list, or not
   glass.onchange(route); // into the touch layout or out of it (a tablet turned)
   document.addEventListener('visibilitychange', () => {
     sideFoot();

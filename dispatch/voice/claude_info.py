@@ -1,7 +1,7 @@
 """What Claude Code says about itself, asked without a prompt: the commands a user can run in a folder (its own, skills,
-custom commands), and the size of a model's context window there.
+custom commands), the models it offers with their effort levels, and the size of a model's context window there.
 
-Both are control requests ("initialize", "get_context_usage") to a `claude -p` that is started in the folder for them and
+All are control requests ("initialize", "get_context_usage") to a `claude -p` that is started in the folder for them and
 gets no message, so no model runs, nothing is typed into any session, and no session is saved. Its API address is one where
 nothing answers (NOWHERE), so it can't send anything either. Only the window of a model newer than this Claude Code knows is
 asked for once more with the network (online), as it looks that up; it then also has the folder's prompt parts counted
@@ -22,6 +22,7 @@ ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
         "--strict-mcp-config", "--settings"]
 ANSWER_SEC = 10
 COMMANDS_SEC = 60  # the commands are asked for again after this long (a skill may have been added)
+MODELS_SEC = 10 * 60  # and the models after this long
 RETRY_SEC = 5 * 60  # a window that couldn't be had is asked for again after this long
 # How Claude Code knows a window's size: anything else ("unknown-model") is a guess, and isn't used
 KNOWN_BY = ("settings", "auto", "model-default", "env")
@@ -100,6 +101,42 @@ class Commands:
             return rows
 
 
+class Models:
+    """The models Claude Code offers this user, kept for MODELS_SEC: {"models": [{"value" (what --model takes), "name", "about",
+    "efforts": the levels it has}], "default": the same of the one it uses by itself}."""
+
+    def __init__(self, ask=ask, clock=time.monotonic):
+        self.ask, self.clock, self.kept, self.lock = ask, clock, (None, None), threading.Lock()
+
+    def known(self):
+        """The last answer, without asking; None when there is none."""
+        return self.kept[1]
+
+    def __call__(self):
+        """The answer; the last one when it doesn't answer now, OSError when there never was one."""
+        from .session_commands import default_model
+        with self.lock:
+            when, found = self.kept
+            if when is not None and self.clock() - when < MODELS_SEC:
+                return found
+            try:
+                got = self.ask(os.path.expanduser("~"), "initialize")[0].get("models")
+                rows = {m["value"]: {
+                    "value": m["value"], "name": str(m.get("displayName") or m["value"]), "about": str(m.get("description") or ""),
+                    "efforts": [e for e in m.get("supportedEffortLevels") or [] if isinstance(e, str)] if m.get("supportsEffort") else []}
+                    for m in (got if isinstance(got, list) else []) if isinstance(m, dict) and isinstance(m.get("value"), str)}
+                if "default" not in rows:
+                    raise OSError("Claude Code gave no list of models")
+                usual = rows.pop("default")
+                usual["name"] = usual["about"].split(" · ")[0] or usual["name"]  # "Opus 5.5", not "Default (recommended)"
+                found = {"models": list(rows.values()), "default": rows.get(default_model()) or usual}  # (the user's settings.json may name one)
+            except OSError:
+                if found is None:
+                    raise
+            self.kept = (self.clock(), found)
+            return found
+
+
 class Windows:
     """The size of a model's context window in a folder, as Claude Code has it there (its own figure for the model, or the
     user's setting). Asking takes 2 to 3 s, so it is done once per model, in a thread; again when a settings file or
@@ -153,4 +190,5 @@ class Windows:
 
 
 commands = Commands()
+models = Models()
 windows = Windows()

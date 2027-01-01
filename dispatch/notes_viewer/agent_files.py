@@ -1,4 +1,4 @@
-"""The files the agents work on, outside the notes folder too: which there are ("From agents" on the Files tab, and the links
+"""The files the agents work on, outside the notes folder too: which there are ("From agents" on the Artifacts tab, and the links
 in a conversation), and the one way they are served.
 
 How a file gets on the list, worked out from the session transcripts on this Mac (no model, nothing is written):
@@ -11,6 +11,9 @@ Then it must pass `refused`, `check` and `scan`, and it must again each time it 
 hidden, private, a secret, Dispatch's own or a dependency, of a kind the page can show. The list is the only way in: a request
 names a file by its path from the home folder, and one that isn't a key of the list is refused before the disk is touched. A file
 in the notes folder is on the list as a note (`note`), and opens and is served as any note (files.py).
+
+The Artifacts tab shows less than the list: of the files outside the notes folder only what was made for the user to look at
+(for_viewing.py). That is for showing alone: a path in a conversation, an old link and the checks go by the whole list.
 """
 import fcntl
 import glob
@@ -25,9 +28,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from .. import config, places
+from .. import claude_options, config, places
 from ..voice import agent as sessions
-from . import agent_view, files, thumbs
+from . import agent_view, files, for_viewing, thumbs
 
 DAYS = 30  # a session last written before this isn't read
 LIST_MAX = 500  # files on the list, newest first
@@ -316,6 +319,11 @@ _FILE_NAME = re.compile(r"[^/]\.[A-Za-z][A-Za-z0-9]{0,9}$")
 _BARE = {"Makefile", "Dockerfile", "LICENSE", "README"}
 
 
+_ON_SITE = re.compile(r"#/agent-files/([^\s<>()\[\]`\"'?]+)")  # a file's page on the companion site, in a link an agent wrote
+# where a shell command puts something: the file a redirect, tee, cp, mv or an output option names
+_WRITTEN = re.compile(r"(?:(?<![>&\d])>(?![>&])|\btee\s|\s(?:-o|--out(?:put)?)[ =])\s*[\"']?([^\s\"';|&<>]+)|\b(?:cp|mv)\s[^\n;|&]*?([^\s\"';|&<>]+)[\"']?\s*(?=$|[\n;|&])")
+
+
 def _spoken(text):
     """A reply without its fenced and quoted blocks: what is in those is somebody else's, or a tool's output."""
     out, fence = [], None
@@ -366,7 +374,10 @@ EDITS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "N
 
 
 class Session:
-    """One transcript, read on from where it was left: the files its agent made, changed or named."""
+    """One transcript, read on from where it was left: the files its agent made, changed or named.
+
+    made and pointed are for showing only (for_viewing.py). Made: Claude Code's Write says that it created the file, or a shell
+    command had put it there when it was first changed. pointed: named in a reply, or its page on the companion site was."""
 
     def __init__(self, path, base, replies=True):
         self.path, self.base, self.replies = path, base, replies
@@ -377,6 +388,8 @@ class Session:
         self.inode, self.offset, self.cwd, self.waiting = inode, 0, None, {}
         self.touched = {}  # path -> [when, whether it was made or changed]
         self.links = {}  # as written in a reply -> ([where it may be], line)
+        self.since = 0  # when its first message was
+        self.made, self.pointed, self.written = set(), {}, set()  # paths; path -> when; names of files shell commands wrote
 
     def read(self):
         with self.lock:
@@ -412,23 +425,34 @@ class Session:
         when = agent_view._iso_to_epoch(entry.get("timestamp")) or 0
         if isinstance(entry.get("cwd"), str):
             self.cwd = entry["cwd"]
+        self.since = self.since or when
+        result = entry.get("toolUseResult")
         for b in content:
             if not isinstance(b, dict):
                 continue
             if kind == "user":
                 path = self.waiting.pop(b.get("tool_use_id"), None) if b.get("type") == "tool_result" else None
                 if path and not b.get("is_error"):
+                    if (isinstance(result, dict) and result.get("type") == "create") or (not self.touched.get(path, [0, False])[1] and os.path.basename(path) in self.written):
+                        self.made.add(path)
                     self.touch(path, when, True)
             elif b.get("type") == "tool_use" and b.get("name") in EDITS:
                 path = (b.get("input") or {}).get(EDITS[b["name"]])
                 if isinstance(path, str) and os.path.isabs(path) and b.get("id"):
                     self.waiting[b["id"]] = path
+            elif b.get("type") == "tool_use" and b.get("name") == "Bash":
+                command = (b.get("input") or {}).get("command")
+                if isinstance(command, str):
+                    self.written.update(os.path.basename(m.group(1) or m.group(2)) for m in _WRITTEN.finditer(command))
             elif b.get("type") == "text" and self.replies and not entry.get("isSidechain") and isinstance(b.get("text"), str):
                 for written, path, line in mentions(b["text"]):
                     where = self.where(path)
                     self.links[written] = (where, line)
                     for p in where:
                         self.touch(p, when, False)
+                        self.pointed[p] = when
+                for m in _ON_SITE.finditer(_spoken(b["text"])):
+                    self.pointed[os.path.join(os.path.expanduser("~"), unquote(m.group(1)).rstrip(".,:;!"))] = when
 
     def where(self, path):
         """Where a path in a reply may be: as it is, or from the agent's folder, or from the one the session was in."""
@@ -461,14 +485,16 @@ class Index:
                     with open(path, encoding="utf-8") as f:
                         self.metas[path] = (at, json.load(f))
                 meta = self.metas[path][1]
-                if os.path.realpath(os.path.expanduser(meta["report_to"])) == directory and meta.get("session"):
+                if claude_options.real(meta["report_to"]) == directory and meta.get("session"):
                     yield meta
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
 
     def sources(self, directory=None):
         """[(Session, {kind, id, name})] of the agent in directory (the notes agent's: None), the workers' too."""
-        root = str(files.NOTES_ROOT) if directory is None else os.path.realpath(directory)
+        root = str(files.NOTES_ROOT) if directory is None else claude_options.real(directory)
+        base, own = claude_options.split(root)  # one with options has sessions of its own among the folder's
+        only = set(claude_options.sessions(sessions.session_name(root))) if own else None
         found, since = [], time.time() - DAYS * 86400
 
         def add(path, base, by):
@@ -482,10 +508,10 @@ class Index:
         mine, name = sessions.worker_sessions(), os.path.basename(root)
         for path in glob.glob(glob.escape(str(agent_view.projects_dir(directory))) + "/*.jsonl"):
             sid = os.path.basename(path)[:-len(".jsonl")]
-            if sid not in mine:
-                add(path, root, {"kind": "agent", "id": sid, "name": name})
+            if sid not in mine and (only is None or sid in only):
+                add(path, base, {"kind": "agent", "id": sid, "name": name})
         for meta in self.workers(root):
-            base = os.path.realpath(os.path.expanduser(meta.get("dir") or root))
+            base = os.path.realpath(os.path.expanduser(meta.get("dir") or claude_options.folder(root)))
             path = meta.get("transcript") or str(agent_view.PROJECTS_ROOT / re.sub(r"[^A-Za-z0-9]", "-", base) / f"{meta['session']}.jsonl")
             add(path, base, {"kind": "worker", "id": meta.get("id"), "name": meta.get("title") or meta.get("label") or meta.get("id")})
         return found
@@ -533,10 +559,69 @@ def public(entry, outside=True):
     return {**{k: v for k, v in entry.items() if k != "real"}, "from": by if by["kind"] == "worker" else {**by, "id": None}}
 
 
+def _in_project(path: str) -> bool:
+    root, folder = home(), os.path.dirname(path)
+    while len(folder) > len(root):
+        if os.path.lexists(os.path.join(folder, ".git")):
+            return True
+        folder = os.path.dirname(folder)
+    return False
+
+
+def to_look_at(entries, sources) -> list:
+    """Of the list, what the Artifacts tab shows: the notes, and from outside the notes folder what was made to be looked at."""
+    about = {}  # as written in a transcript -> [whether one made it, whether one only changed it, when it was pointed to, the sessions']
+    for s, _ in sources:
+        for path, (_, changed) in list(s.touched.items()):
+            a = about.setdefault(path, [False, False, 0, []])
+            a[0], a[1] = a[0] or path in s.made, a[1] or changed
+            a[3].append(s)
+        for path, when in list(s.pointed.items()):
+            a = about.setdefault(path, [False, False, 0, []])
+            a[2] = max(a[2], when)
+    facts = {}
+    for path, a in about.items():
+        try:
+            facts.setdefault(look(path, 60)["real"], []).append(a)  # one file may be written in two ways
+        except (files.Forbidden, files.NotFound):
+            continue
+    notes, rest = [e for e in entries if "note" in e], []
+    for e in entries:
+        if "note" in e or for_viewing.is_part(e["path"], e["kind"], lambda e=e: _in_project(e["real"])):
+            continue
+        known = facts.get(e["real"], [])
+        try:
+            st = os.stat(e["real"])
+        except OSError:
+            continue
+        born = getattr(st, "st_birthtime", st.st_mtime)
+        made = any(a[0] for a in known)
+        if not made:  # a command or a script may have made it
+            by, when = [s for a in known for s in a[3]], born
+            if asks_first(e["real"]):  # the user puts files in Downloads and such too: only a command that says so counts
+                made = any(e["name"] in s.written for s in by)
+            else:
+                if any(a[1] for a in known):  # Claude Code's Edit puts a new file in the old one's place: the folder's age tells
+                    when = getattr(os.stat(os.path.dirname(e["real"])), "st_birthtime", 0)
+                made = any(0 < s.since <= when for s in by)
+        if made:
+            rest.append({**e, "born": born, "pointed": any(a[2] for a in known)})
+    rest = [_titled({k: v for k, v in e.items() if k not in ("born", "pointed")}) for e in for_viewing.sets(rest)]
+    return sorted([*notes, *rest], key=lambda e: -e["at"])
+
+
+def _titled(entry):
+    """entry with its page's or document's own title, when it has one: many are called index.html."""
+    title = card(entry).get("title") if entry["kind"] == "html" else None
+    if entry["kind"] == "markdown" and not asks_first(entry["real"]):
+        title = files.note_title(Path(entry["real"]))
+    return {**entry, "title": title} if title else entry
+
+
 def listing(directory=None, outside=True, index=None) -> dict:
-    """The list as the page has it. outside: False leaves out what isn't in the notes folder (and says so)."""
-    entries, _ = (index or shared).get(directory)
-    shown = [e for e in (public(e, outside) for e in entries) if e]
+    """What the Artifacts tab shows of the list. outside: False leaves out what isn't in the notes folder (and says so)."""
+    entries, sources = (index or shared).get(directory)
+    shown = [e for e in (public(e, outside) for e in to_look_at(entries, sources)) if e]
     return {"files": shown, "outside": outside}
 
 

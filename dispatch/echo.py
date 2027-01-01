@@ -96,10 +96,11 @@ class Match:
             if t is not None:
                 run.append((t, s))
 
-    def wake(self, start, count):
+    def wake(self, start, count, skip=()):
         """The wake phrase at words start..start+count: "own" (Dispatch said it), "unsure" (it did say that word, and
-        there's too little around it to tell), or "" (someone else)."""
-        runs = self.runs[start:start + count]
+        there's too little around it to tell), or "" (someone else). skip: which of its words a pattern's "*" stood for,
+        from 0. Those can be anything, so also a misheard word of Dispatch's, and the others decide."""
+        runs = [r for i, r in enumerate(self.runs[start:start + count]) if i not in skip]
         if not runs or not all(runs):
             return ""
         if min(runs) >= RUN:

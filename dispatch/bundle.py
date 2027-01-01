@@ -39,6 +39,7 @@ from PyObjCTools import AppHelper
 from WebKit import WKWebView, WKWebViewConfiguration
 
 from . import __version__, log as logmod, places, supervisor
+from .window_links import Links
 from .window_glass import GlassWindow
 from menubar import BASE, Menu
 
@@ -69,13 +70,26 @@ def notes_url():
     return NOTES_URL.rstrip("/") + "/" + (f"?token={quote(token)}" if token else "")
 
 
-class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate")]):
-    """Logs whether the window's page loaded, so the log shows it, and keeps the window opaque while there is no page."""
+class _Navigation(NSObject):  # a WKNavigationDelegate, not named as one: see window_links.Links
+    """Logs whether the window's page loaded, so the log shows it, and keeps the window opaque while there is no page. Where a
+    link goes, and what is a download, is window_links.py's say."""
 
-    def initWithLog_glass_(self, log, glass):
+    def initWithLog_glass_links_(self, log, glass, links):
         self = objc.super(_Navigation, self).init()
-        self.log, self.glass = log, glass
+        self.log, self.glass, self.links = log, glass, links
         return self
+
+    def webView_decidePolicyForNavigationAction_decisionHandler_(self, web, action, decide):
+        decide(self.links.policy(action))
+
+    def webView_decidePolicyForNavigationResponse_decisionHandler_(self, web, response, decide):
+        decide(self.links.response_policy(response))
+
+    def webView_navigationAction_didBecomeDownload_(self, web, action, download):
+        self.links.follow(download)
+
+    def webView_navigationResponse_didBecomeDownload_(self, web, response, download):
+        self.links.follow(download)
 
     def webView_didCommitNavigation_(self, web, navigation):
         self.glass.reset()
@@ -92,6 +106,8 @@ class _Navigation(NSObject, protocols=[objc.protocolNamed("WKNavigationDelegate"
         self.log.warning("window failed: %s", error.localizedDescription())
 
     def webView_didFailProvisionalNavigation_withError_(self, web, navigation, error):
+        if error.domain() == "WebKitErrorDomain" and error.code() == 102:  # it became a download: the page stays
+            return
         self.log.warning("window could not load: %s", error.localizedDescription())
 
 
@@ -150,6 +166,7 @@ class AppWindow:
         self.win = None
         self.web = None
         self.nav = None
+        self.links = None
         self.delegate = None
         self.glass = None
 
@@ -175,7 +192,9 @@ class AppWindow:
             web = _WebView.alloc().initWithFrame_configuration_(rect, config)
             url = notes_url()
             self.glass = self.delegate.glass = GlassWindow(win, web, config.userContentController(), url, self.log)
-            self.nav = _Navigation.alloc().initWithLog_glass_(self.log, self.glass)
+            self.links = Links.alloc().initWithHome_log_(url, self.log)
+            web.setUIDelegate_(self.links)
+            self.nav = _Navigation.alloc().initWithLog_glass_links_(self.log, self.glass, self.links)
             web.setNavigationDelegate_(self.nav)
             win.center()
             self.win, self.web = win, web
@@ -191,6 +210,16 @@ class AppWindow:
         self.changed()
 
 
+    def reload(self):
+        """The page again, where it is (Cmd-R). One that never loaded, as the companion site was down, from its start."""
+        if self.web is None:
+            return
+        if self.web.URL() is not None:
+            self.web.reload()
+        else:
+            self.web.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(notes_url())))
+
+
 _window = None  # the AppWindow, made in ui_main()
 _lock = None  # the UI's lock file, held (and so kept open) while the UI runs
 _children = None  # the Supervisor
@@ -204,6 +233,10 @@ class NSApp(objc.Category(rumps.rumps.NSApp)):  # adds to rumps's application de
         _window.show()
         return False
 
+    def reloadWindow_(self, _):
+        """The View menu's Reload."""
+        _window.reload()
+
 
 def main_menu():
     """The menus at the top of the screen while the window is open (Dispatch is in the Dock then). Cmd-Q is the app menu's
@@ -214,6 +247,7 @@ def main_menu():
                           ("Show All", "unhideAllApplications:", ""), None, ("Quit Dispatch", "terminate:", "q")]),
             ("Edit", [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), None, ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
                       ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")]),
+            ("View", [("Reload", "reloadWindow:", "r")]),
             ("Window", [("Minimize", "performMiniaturize:", "m"), ("Zoom", "performZoom:", ""), None,
                         ("Close", "performClose:", "w")])):
         menu = NSMenu.alloc().initWithTitle_(title)

@@ -33,7 +33,7 @@ os.environ["NOTES_VIEWER_ROOT"] = str(NOTES)
 os.environ["NOTES_VIEWER_PROJECTS"] = str(PROJECTS)
 
 from dispatch.notes_viewer import agent_view, auth, desk, files, passes, server, shortcut, voice_control  # noqa: E402
-from dispatch import prompt_meta  # noqa: E402
+from dispatch import places, prompt_meta  # noqa: E402
 
 
 def make_tree():
@@ -566,9 +566,12 @@ class Http(unittest.TestCase):
         page = body.decode()
         tabbar = page[page.index('id="tabbar"'):page.index('</nav>', page.index('id="tabbar"'))]
         menu = page[page.index('id="menu" class="menu"'):]
-        for href in ("#/files/", "#/agent", "#/voice", "#/schedule"):
-            self.assertIn(f'href="{href}"', tabbar)
-            self.assertIn(f'href="{href}"', menu)
+        for href, tab in (("#/files/", "artifacts"), ("#/agent", "agent"), ("#/voice", "voice")):
+            for part in (tabbar, menu):
+                self.assertIn(f'href="{href}" data-tab="{tab}"', part)
+        for part in (tabbar, menu):  # Artifacts has both, with a switch of its own
+            self.assertNotIn('data-tab="files"', part)
+            self.assertNotIn('data-tab="schedule"', part)
         self.assertIn('id="mac-tab"', tabbar)
         self.assertIn('id="menu-btn"', page)
         self.assertIn('aria-expanded="false" aria-controls="menu"', page)
@@ -635,7 +638,7 @@ class FakeService(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            return self._send({"ready": True, "voice": "idle", "muted": False})
+            return self._send({"ready": True, "voice": "idle", "muted": False, "speaking_muted": True})
         if self.path == "/status":
             return self._send({"voice": {"state": "idle", "reason": "", "enabled": True, "muted": False, "loaded": True},
                                "endpoints": [{"id": "office", "name": "Office", "enabled": True, "input": "Mic",
@@ -655,11 +658,9 @@ class FakeService(http.server.BaseHTTPRequestHandler):
         if self.path == "/v1/agents":
             return self._send({"agents": [
                 {"directory": "/elsewhere", "session": "99999999-1111-2222-3333-444444444444", "busy": True},
-                {"directory": str(files.NOTES_ROOT) + "/", "session": SID, "busy": True, "messages": []}]})
-        if self.path == "/v1/voice/settings":
-            return self._send({"voice": {"wake_phrases": [{"phrase": "hey notes", "action": "agent:" + str(NOTES)},
-                                                          {"phrase": "hey there", "action": "agent:/Users/x/elsewhere"},
-                                                          {"phrase": "type", "action": "type"}]}})
+                {"directory": str(files.NOTES_ROOT) + "/", "session": SID, "busy": True, "messages": []}],
+                "places": [{"directory": str(NOTES), "phrase": "hey notes"}, {"directory": "/Users/x/elsewhere", "phrase": "hey there"},
+                           {"directory": f"{NOTES} [agent=haiku]", "name": "Haiku", "phrase": None}]})
         if self.path.startswith("/v1/log"):  # the path it was asked for, so a test sees the query that came
             return self._send({"lines": [self.path]})
         if self.path == "/v1/events":  # the whole stream (the desktop's tabs): two events, then the end
@@ -782,6 +783,35 @@ class _Relay(unittest.TestCase):
 
     def ok_headers(self):
         return {"Cookie": f"nv_auth={self.token}", "X-Notes-Viewer": "1", "Content-Type": "application/json"}
+
+
+class SpeakingOutput(_Relay):
+    """The top bar's speaker button (static/speaking.js): whether speaking output is muted, for every device."""
+
+    def test_it_is_read_and_changed(self):
+        headers = {"Cookie": f"nv_auth={self.token}"}
+        status, body = self.call("/api/voice/speaking", method="GET", headers=headers)
+        self.assertEqual((status, json.loads(body)), (200, {"muted": True, "answering": True}))
+        FakeService.seen.clear()
+        status, body = self.call("/api/voice/speaking", headers=self.ok_headers(), body={"muted": False})
+        self.assertEqual((status, json.loads(body)), (200, {"muted": False, "answering": True}))
+        self.assertEqual(FakeService.seen, [("/v1/config", {"speaking_muted": False})])  # and never the microphones' muted
+
+    def test_nothing_else_and_nobody_else(self):
+        FakeService.seen.clear()
+        for body in ({}, {"muted": 1}, {"muted": True, "tts": {}}, [True]):
+            self.assertEqual(self.call("/api/voice/speaking", headers=self.ok_headers(), body=body)[0], 400, body)
+        self.assertEqual(self.call("/api/voice/speaking", headers={"X-Notes-Viewer": "1"}, body={"muted": True})[0], 401)
+        self.assertEqual(self.call("/api/voice/speaking", headers={"Cookie": f"nv_auth={self.token}"}, body={"muted": True})[0], 403)
+        self.assertEqual(self.call("/api/voice/speaking", method="GET")[0], 401)
+        self.assertEqual(FakeService.seen, [])
+
+    def test_while_the_service_is_down_it_is_the_settings_file(self):
+        saved = TMP / "speaking-config.json"
+        saved.write_text(json.dumps({"speaking_muted": True}))
+        with mock.patch.object(voice_control, "VOICE_URL", "http://127.0.0.1:9"), mock.patch.object(voice_control.config, "PATH", str(saved)):
+            self.assertEqual(voice_control.speaking(), {"muted": True, "answering": False})
+            self.assertEqual(voice_control.speaking_change({"muted": False})[0], 503)
 
 
 class VoiceControl(_Relay):
@@ -1320,7 +1350,9 @@ class FromTheMac(_Relay):
         self.assertTrue(body["local"])
         dirs = [a["directory"] for a in body["agents"]]
         self.assertEqual(dirs[0], str(files.NOTES_ROOT))  # the notes agent first, once
-        self.assertEqual(sorted(dirs[1:]), ["/Users/x/elsewhere", "/elsewhere"])
+        self.assertEqual(len(dirs), 4)
+        self.assertEqual(set(dirs[1:]), {"/Users/x/elsewhere", "/elsewhere", f"{files.NOTES_ROOT} [agent=haiku]"})  # another agent in that folder
+        self.assertEqual([a["title"] for a in body["agents"] if a.get("title")], ["Haiku"])
         self.assertEqual([a.get("wake") for a in body["agents"]][0], "hey notes")  # the message box's "say “hey notes”"
         for headers in self.REMOTE:
             with self.subTest(headers=headers):
@@ -1331,6 +1363,9 @@ class FromTheMac(_Relay):
 
     def test_the_page_knows_it_is_on_the_mac(self):
         cookie = {"Cookie": f"nv_auth={self.token}"}
+        site = mock.patch.object(places, "site", return_value="")  # not the user's own
+        site.start()
+        self.addCleanup(site.stop)
         _, page = self.call("/", method="GET", headers=cookie)
         self.assertIn(b'<body class="on-mac">', page)
         self.assertIn(b'src="/static/agent.js?v=', page)  # the Agent view, before app.js
@@ -1340,6 +1375,25 @@ class FromTheMac(_Relay):
                 _, page = self.call("/", method="GET", headers={**cookie, **headers})
                 self.assertIn(b"<body>", page)
                 self.assertNotIn(b"on-mac", page)
+
+    def test_the_page_knows_the_sites_address(self):
+        cookie = {"Cookie": f"nv_auth={self.token}"}
+        with mock.patch.object(places, "site", return_value="https://notes.example.com"):
+            self.assertIn(b'<body class="on-mac" data-site="https://notes.example.com">', self.call("/", method="GET", headers=cookie)[1])
+            self.assertIn(b'<body data-site="https://notes.example.com">', self.call("/", method="GET", headers={**cookie, **self.REMOTE[0]})[1])
+        with mock.patch.object(places, "site", side_effect=ValueError):  # not one that can be used
+            page = self.call("/", method="GET", headers=cookie)[1]
+            self.assertIn(b'<body class="on-mac">', page)
+        self.assertRegex(page, rb'data-model="/static/model\.js\?v=\d+" data-stl="/static/stl\.js\?v=\d+"')
+
+    def test_a_model_is_given_as_one_and_only_as_a_download(self):
+        (NOTES / "part.STL").write_bytes(b"solid x\n")
+        self.addCleanup((NOTES / "part.STL").unlink)
+        self.assertEqual(files.kind_of(NOTES / "part.STL"), "model")
+        req = urllib.request.Request(self.base + "/api/raw?path=part.STL", headers={"Cookie": f"nv_auth={self.token}"})
+        with urllib.request.urlopen(req) as got:
+            self.assertEqual((got.status, got.headers["Content-Type"], got.read()), (200, "model/stl", b"solid x\n"))
+            self.assertTrue(got.headers["Content-Disposition"].startswith("attachment"))
 
     def test_another_agents_conversation_only_from_the_mac(self):
         status, body = self.get("/api/agent?dir=/elsewhere")

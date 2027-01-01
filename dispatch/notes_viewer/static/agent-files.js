@@ -1,8 +1,8 @@
 /* The files the agents work on, as the pages show them: the paths in a reply that open one, its pictures as small previews
- * its audio as players and its web pages as cards (in a conversation and a worker's transcript), the Files tab's "From agents" list, and one such file's
- * page. Which files there are is the server's say (agent_files.py): it answers with the paths of a conversation that may be
+ * its audio as players and its web pages as cards (in a conversation and a worker's transcript), the list of them ("From agents" on the Artifacts tab, which artifacts.js draws), and one such file's
+ * page. Links to this site itself, too, and a 3D model's page (a note's as well), which model.js draws. Which files there are is the server's say (agent_files.py): it answers with the paths of a conversation that may be
  * opened, as they are written in it, and any other path stays plain text.
- *   #/agent-files                      the list
+ *   #/agent-files                      the list (app.js)
  *   #/agent-files/<enc path>[?line=n]  one of them (the path from the home folder)
  * app.js makes one (create) with what it needs of the app. Loads in a page (window.agentFiles) or in node for the tests.
  */
@@ -32,6 +32,22 @@
     return out;
   }
 
+  // A link to this site itself, as the app's own: agents write the whole address, the one the phone opens, and the page may be
+  // open at another (the Mac's window is at 127.0.0.1), or be an installed app that shouldn't open a browser for it. sites: the
+  // addresses that are this site. {href, inside: it is a page of the app, or a download, so it needs no window of its own}, or null
+  function ownLink(href, sites) {
+    let url;
+    try { url = new URL(href, sites[0]); } catch (_) { return null; }
+    if (!sites.includes(url.origin)) return null;
+    const { pathname, hash, searchParams } = url, path = searchParams.get('path');
+    if (pathname === '/' || pathname === '/index.html') return { href: /^#\/./.test(hash) ? hash : '/', inside: true };
+    if (pathname === '/api/raw' && path) {
+      return searchParams.get('download') === '1' ? { href: `/api/raw?path=${enc(path)}&download=1`, inside: true } : { href: `#/view/${enc(path)}`, inside: true };
+    }
+    searchParams.delete('token');
+    return { href: `${pathname}${url.search}${hash}`, inside: pathname.startsWith('/download/') };
+  }
+
   // Whether a link or a picture in a reply points at a file, not at a site or at a place in the text
   const isFileRef = (s) => /^file:/i.test(s || '') || (!!s && !/^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(s));
 
@@ -59,15 +75,16 @@
 
   // Which web pages' cards have a live thumbnail, at most LIVE: the ones nearest to the screen. One is loaded within NEAR of it
   // (px), and let go beyond FAR. cards: [{gap: px off the screen (0: on it), mid: px from its middle, live}] -> those to have one
-  const LIVE = 6, NEAR = 300, FAR = 1200;
+  const LIVE = typeof matchMedia !== 'undefined' && matchMedia('(hover: hover)').matches ? 12 : 6, NEAR = 300, FAR = 1200;
   const toShow = (cards) => cards.filter((c) => c.gap <= (c.live ? FAR : NEAR))
     .sort((a, b) => a.gap - b.gap || a.mid - b.mid).slice(0, LIVE);
 
-  Object.assign(exports, { hrefOf, pieces, isFileRef, langOf, blockAt, clock, toShow });
+  Object.assign(exports, { hrefOf, pieces, ownLink, isFileRef, langOf, blockAt, clock, toShow });
   if (typeof document === 'undefined') return;
+  const files = document.currentScript.dataset; // where model.js and stl.js are, with their versions (server.py, _versioned)
 
-  // app: {api, h, icon, dirQuery, fmtSize, fmtWhen, wide, glass, setChrome, enter, arrived, goBack, cameFrom, isBack, listRow,
-  // moreMenu, sandbox, app (the page's element), current(id)}
+  // app: {api, h, icon, dirQuery, fmtSize, fmtWhen, setChrome, enter, arrived, isBack, sandbox, onMac, app (the page's element),
+  // current(id), and for an open file's place on the page: both, beginFile, placeFile, fileChrome (app.js)}
   exports.create = (app) => {
     const { h } = app;
     const query = (params) => {
@@ -271,6 +288,34 @@
       plan();
     }
 
+    // A link in a text that isn't to a file: one to this site stays in the app, any other opens outside it
+    const sites = [location.origin, document.body.dataset.site].filter(Boolean);
+    function siteLink(a) {
+      const own = ownLink(a.getAttribute('href'), sites);
+      if (own) a.setAttribute('href', own.href);
+      if (own && own.inside) return;
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener noreferrer');
+    }
+
+    // ---- a 3D model: its viewer is loaded with the first one opened ----------------------------------------------------------
+
+    let viewer = null; // the promise of model.js
+    const modelViewer = () => (viewer = viewer || new Promise((done, failed) => {
+      const s = h('script', { src: files.model });
+      s.onload = () => done(window.modelView);
+      s.onerror = () => { s.remove(); viewer = null; failed(new Error('The 3D viewer couldn’t be loaded.')); };
+      document.head.append(s);
+    }));
+
+    function model(e) {
+      const place = h('div', { class: 'model-page' }, h('div', { class: 'model-view' }));
+      const download = h('a', { class: 'btn primary', href: rawUrl(e, true) }, 'Download');
+      modelViewer().then((v) => place.replaceWith(v.show({ url: rawUrl(e), name: e.name, size: e.size, sized: app.fmtSize(e.size), onMac: app.onMac, worker: files.stl, download })),
+        (err) => place.replaceChildren(h('div', { class: 'center' }, h('p', null, err.message), download)));
+      return place;
+    }
+
     // ---- a reply -------------------------------------------------------------------------------------------------------
 
     const fileLink = (e, ...kids) => h('a', { class: 'file-link', href: hrefOf(e), title: e.name }, ...kids);
@@ -320,7 +365,7 @@
           } else if (el.nodeName === 'A') {
             const found = entryOf(el.getAttribute('href'));
             if (!found && /^#(?!\/)/.test(el.getAttribute('href') || '')) { el.replaceWith(...el.childNodes); continue; } // a place in the text
-            if (!found) { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener noreferrer'); walk1(el); continue; }
+            if (!found) { siteLink(el); walk1(el); continue; }
             if (!found.entry) { walk1(el); el.replaceWith(...el.childNodes); continue; }
             show(el, found.entry);
             walk1(el);
@@ -469,27 +514,7 @@
 
     // ---- the list -----------------------------------------------------------------------------------------------------------
 
-    const LIST = '#/agent-files';
     let listed = null; // as last read, to draw at once
-
-    // The way in, over the notes folder's own list
-    const door = () => h('div', { class: 'list door' }, h('a', { class: 'row', href: LIST },
-      h('span', { class: 'ftile agents' }, app.icon('agent')),
-      h('span', { class: 'main' }, h('div', { class: 'name' }, 'From agents'),
-        h('div', { class: 'meta' }, 'Files your agents made, changed or named')),
-      h('span', { class: 'chev' }, '›')));
-
-    const by = (e) => (e.from.kind === 'worker' ? `Worker: ${e.from.name}` : `Agent: ${e.from.name}`);
-    const rowsOf = (files, open) => (files.length
-      ? h('div', { class: 'list', 'data-agent-rows': true }, files.map((e) => app.listRow(e, {
-        href: hrefOf(e), on: open != null && e.path === open, name: e.name, tip: by(e),
-        lines: [`${e.folder} · ${app.fmtWhen(e.at)}`, by(e)] })))
-      : h('p', { class: 'muted' }, 'Nothing here yet: files your agents and their workers make, change or name show here.'));
-    const trail = (last) => h('nav', { class: 'crumbs', 'aria-label': 'Folders' }, h('a', { href: '#/files/' }, 'Notes'),
-      h('span', { class: 'sep' }, app.icon('right')), h(last ? 'b' : 'a', last ? { 'aria-current': 'page' } : { href: LIST }, 'From agents'));
-    const about = (data) => (data.outside ? null
-      : h('p', { class: 'muted small lede' }, 'Only files in the notes folder: the others open only on the Mac itself, as set there.'));
-    const column = (data, open) => h('aside', { class: 'fcol', 'data-dir': ' agents' }, trail(true), about(data), rowsOf(data.files, open));
 
     async function ask() {
       const url = `/api/agent-files${query({})}`;
@@ -499,25 +524,6 @@
     }
     const kept = () => (listed && listed.url === `/api/agent-files${query({})}` ? listed.data : null);
 
-    async function renderList(id) {
-      app.setChrome({ title: 'From agents', back: '#/files/', tab: 'files' });
-      let on = null;
-      const show = (data) => {
-        if (!app.current(id) || JSON.stringify(data) === on) return null;
-        const first = !on;
-        on = JSON.stringify(data);
-        if (!first) { app.app.querySelector('.fcol, .column').replaceChildren(trail(true), ...[about(data), rowsOf(data.files)].filter(Boolean)); return null; }
-        return app.enter(() => {
-          app.app.replaceChildren(app.glass.on
-            ? h('div', { class: 'split at-list' }, column(data), h('div', { class: 'preview none' }, h('p', null, 'Pick a file.')))
-            : h('div', { class: 'column' }, trail(true), about(data), rowsOf(data.files)));
-          app.arrived();
-        });
-      };
-      if (kept()) await show(kept());
-      await show(await ask());
-    }
-
     // ---- one file ------------------------------------------------------------------------------------------------------------
 
     const TEXT_LIMIT = 2_000_000; // bytes shown as text, as for a note
@@ -526,11 +532,9 @@
 
     async function renderFile(path, line, id) {
       const name = path.split('/').pop();
-      const back = app.cameFrom() || LIST;
-      app.setChrome({ title: name, back, tab: 'files' });
-      const beside = app.glass.on || app.wide.matches;
+      app.beginFile(`a ${path}`, window.artifacts.AGENTS, id);
+      app.setChrome(app.fileChrome(name));
       let e = null, text = null, said = '';
-      const list = beside ? (kept() ? Promise.resolve(kept()) : ask()).catch(() => ({ files: [], outside: true })) : null;
       try {
         e = await (await app.api(`/api/agent-files/info${query({ path })}`, { cache: 'no-store' })).json();
         if (['markdown', 'text'].includes(e.kind) && e.size <= TEXT_LIMIT) text = await (await app.api(rawUrl(e))).text();
@@ -538,20 +542,20 @@
         if (err.status === 401) throw err;
         said = err.message;
       }
-      const data = await list;
       if (!app.current(id)) return;
       if (e) {
-        const links = [h('a', { class: 'btn', href: rawUrl(e), target: '_blank', rel: 'noopener' }, 'Raw'),
-          h('a', { class: 'btn', href: rawUrl(e, true) }, 'Download')];
-        app.setChrome({ title: name, back, tab: 'files', actions: app.glass.on ? [app.moreMenu(links)] : links });
+        const links = [e.kind === 'model' ? null : h('a', { class: 'btn', href: rawUrl(e), target: '_blank', rel: 'noopener' }, 'Raw'),
+          h('a', { class: 'btn', href: rawUrl(e, true) }, 'Download')].filter(Boolean);
+        app.setChrome(app.fileChrome(name, links));
       }
-      const full = !!e && !said && ['html', 'pdf'].includes(e.kind);
+      const page = !!e && !said && ['html', 'pdf'].includes(e.kind);
       const view = () => {
         if (said) return h('div', { class: 'center' }, h('p', null, said));
         if (e.kind === 'html') return h('iframe', { class: 'fill', src: rawUrl(e), title: name, sandbox: app.sandbox });
         if (e.kind === 'pdf') return h('iframe', { class: 'fill', src: rawUrl(e), title: name });
         if (e.kind === 'image') return h('div', { class: 'column' }, mdPlace(e), h('div', { class: 'md' }, bigPicture(e)));
         if (e.kind === 'audio') return h('div', { class: 'column' }, mdPlace(e), player(e));
+        if (e.kind === 'model') return h('div', { class: 'column wide' }, mdPlace(e), model(e));
         if (text === null) {
           return h('div', { class: 'center' }, h('p', null, 'This file is too large to show here.'),
             h('a', { class: 'btn primary', href: rawUrl(e, true) }, `Download ${app.fmtSize(e.size)}`));
@@ -560,18 +564,10 @@
         return h('div', { class: 'code-page' }, mdPlace(e), codeView(text, name));
       };
       await app.enter(() => {
-        const shown = view();
-        if (full || !beside) app.app.replaceChildren(shown);
-        else if (app.glass.on) {
-          app.app.replaceChildren(h('div', { class: 'split at-note' },
-            h('div', { class: 'side-head in' }, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back', onclick: () => app.goBack(back) }, '‹'),
-              h('h1', null, 'From agents')), column(data, path), h('div', { class: 'preview' }, shown)));
-        } else app.app.replaceChildren(h('div', { class: 'split' }, column(data, path), h('div', { class: 'preview' }, shown)));
+        app.placeFile(view(), { page, name });
         app.arrived();
-        const on = app.app.querySelector('.fcol .row.on');
-        if (on) on.scrollIntoView({ block: 'nearest' });
         if (line && text !== null && !app.isBack()) toLine(text, line);
-      }, full);
+      }, page && !app.both());
     }
 
     // A picture on its own page: a tap opens it full screen
@@ -581,8 +577,10 @@
       return img;
     }
 
-    return { talk, redraw, codeView, toLine, door, player,
+    return { talk, redraw, codeView, toLine, player, model, siteLink, query, ask, kept, langOf,
+      // a web page's thumbnail in el, by and by (artifacts.js)
+      frame(el, e) { el.classList.add('shot'); el.dataset.thumb = thumbUrl(e); for (const w of watchers) w.observe(el); },
       clear() { listed = null; talks.clear(); },
-      render: (path, line, id) => (path ? renderFile(path, line, id) : renderList(id)) };
+      render: (path, line, id) => renderFile(path, line, id) };
   };
 })(typeof module !== 'undefined' ? module.exports : (window.agentFiles = {}));

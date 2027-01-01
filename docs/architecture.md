@@ -9,6 +9,7 @@ It is one app, `Dispatch.app`. Its UI process starts the others as its children 
 | UI (`Dispatch`) | `local.dispatch-ui`, the only LaunchAgent | Menu bar item, HUD and the window, which shows the companion site. Loads no models; it only polls the service. Runs the three below |
 | Service (`Dispatch --service`) | `local.dispatch` | Speech models, TTS, voice input and the HTTP API on 127.0.0.1:8881 (and the HUD's page) |
 | Companion site (`python -m dispatch.notes_viewer`) | `local.dispatch-notes` | The app's pages, for the phone and for the Mac's window, on port 8890. Run from the checkout's `.venv`, not in the bundle |
+| Guest site (`notes_viewer/ar/guest.py`) | in the companion site's process | The camera page for phones on the home Wi-Fi, without a sign-in: https on one LAN address, port 8443, off until switched on. See the README's Camera page and [notes-viewer-security.md](notes-viewer-security.md) |
 | Watchdog (`python -m dispatch.watchdog`) | `local.dispatch-watchdog` | Has the app restart the service or the companion site when it hangs. Its own process, so it works while the service is hung. Run from the checkout too. See the README |
 
 The first two run from the same executable, so Activity Monitor and the privacy prompts name the app rather than `python`. The
@@ -264,6 +265,20 @@ Code's too (`claude_info.Windows`, the `get_context_usage` request), as it depen
 may have 1M tokens and another a limit of 400k. It is asked for once per model, offline; for a model newer than Claude Code knows, once
 more with the network. When it says that it is guessing (`unknown-model`), the page shows tokens and no percentage.
 
+## Agents
+
+`dispatch/agent_list.py` has the list of Settings and says which session an action goes to (`settle`); the pipelines, hold to talk, the schedule and
+the pages get settled actions. `dispatch/claude_options.py` has what a session starts with. `Agent.start` adds `--model` and `--effort`, and
+`promptCacheTtl` to the one `--settings` it passes (Claude Code 2.1.352; it needs 2.1.242), so nothing in `~/.claude` changes. The models and their
+effort levels are what Claude Code answers to an `initialize` request, with no prompt (`claude_info.Models`). The cache setting shows in a
+transcript's `usage.cache_creation`: `ephemeral_5m_input_tokens` or `ephemeral_1h_input_tokens`.
+
+An agent's session is known by its place, wherever a folder used to name it (events, routes, `report_to`): the folder, for the folder's own session,
+or `/Users/me/notes [agent=deep]`. Claude Code keeps all transcripts of a folder together, so sessions of the second kind get a `SessionStart`
+hook too, which writes their session ids to `~/.local/state/dispatch/sessions/<screen name>/`. The folder's own transcript is the last active one that is
+neither a worker's nor in there. What a session was started with is kept beside its stamp (`agent-<screen name>.options`): when that differs
+from the settings, the first prompt after the agent window starts it anew instead of typing `/clear`.
+
 ## Permissions and questions
 
 `dispatch/asks.py`. `Agent.start` adds `--settings` with a `PermissionRequest` hook (`asks.py hook <session> <folder>`, run by the
@@ -323,6 +338,17 @@ did what to `POST /v1/hold-key/press`: `down` at once, with the time of the pres
   35 s over). When another pipeline finds a wake phrase, or finishes a phrase while listening, it transcribes the held blocks of the same
   moments with the main model and lines the two texts up (`echo.Match`). The wake phrase in both, or 60% of the words, means it is the held speech: it is passed over, and
   on the record as `ignored`. A listening room shows no partial text during another's hold. The extra transcription runs only then.
+
+## Sending what an endpoint hears from the page
+
+The Agent page's text box shows what any endpoint hears for its agent, and its round button then sends it (`static/heard-send.js`).
+
+- **Each listening has an id** (`VoiceInput.listen`, from `wake` to `sleep`), which its `voice`, `transcript` and `submitted` events carry. The
+  pages get one voice state for all endpoints, so a `voice` event also has `listens`, every listening under way: the words of one that isn't in it go.
+- **A tap names the id** it was shown with. `Service.send_heard` puts `send-heard` in that endpoint's commands and waits for the outcome. The pipeline goes
+  on for `RELEASE_TAIL_SEC` and until the queued blocks are read, as for a key let go, and then does `submit(by_hand=True)`. If the id isn't the
+  one under way any more (the submit word came first, or a newer wake) nothing is done: the answer is `over`.
+- **Several at once**: the page stays with the one whose words it shows until that one is over. On a phone its own endpoint comes first, and keeps its microphone button.
 
 ## House agent
 
@@ -410,9 +436,21 @@ A web page whose link stands alone in a reply is a card (`alone` in `agent-files
 at 0.16 of its size. A frame and not a picture made on the Mac: the browser that shows it is one already, inside its own sandbox, while the companion site has
 none, and would have to run one on files it doesn't trust and keep the pictures up to date. `/api/agent-files/links` says beforehand what the card
 needs (`thumbs.py`: title, and whether anything shows without scripts), as the page can't look into the frame; for the same reason it asks with HEAD before it
-makes one, and the thumbnail is the top of the page, not all of it (its height isn't known). At most 6 frames are live, the ones nearest to the
+makes one, and the thumbnail is the top of the page, not all of it (its height isn't known). At most 6 frames are live (12 with a mouse), the ones nearest to the
 screen, made within 300 px of it and taken away beyond 1200. `redraw` leaves the cards that are the same in their place when a
 conversation is drawn again, as a frame loads anew when it is moved.
+
+Which of those files the Artifacts tab shows is worked out from the same list (`agent_files.to_look_at`, by the rules in `for_viewing.py`): an agent made it,
+pointed to it, and it is something to look at, with one entry for a set. Made is Claude Code's word (Write's result says `create`), or a shell command that wrote the file's
+name, or else the file's birth after the session began; once Edit has changed it, its folder's birth, as Edit puts a new file in the old one's place. In Downloads,
+Documents and Desktop only the first two count. What may be opened goes by the whole list.
+
+The Artifacts tab (`artifacts.js`, its pages in `app.js`) draws its list from the listings in memory (`/api/tree?texts=0`, without the notes' texts) and the
+agents' list, a part at a time (60 rows, 24 cards, more as the end comes near), and a preview when it comes within 400 px of the screen: three are asked for at once,
+the newest first, so the browser's few connections stay free. `previews.py` makes them (`/api/preview` for a note, `/api/agent-files/preview` for the
+others): the first 1800 characters of a text, which the page draws as Markdown or colours; a JPEG at most 480 px wide of a picture or a PDF's first page,
+made by macOS's `sips` in a process of its own (about 20 ms, kept in memory up to 24 MB); for a web page only whether it has a thumbnail,
+which is the card's from above. Anything that fails is a 404, and the card keeps its icon.
 
 `viewer.js` shows a picture over the page in a modal `<dialog>`, which leaves the page under it as it is and gives the focus
 back. It has an entry of its own in the history at the same address, so Back closes it and `route()` hears nothing; `leave()`
@@ -424,6 +462,18 @@ one is asked for once more, and is never kept or given from the cache. A worker 
 the pictures still loading when a new version took over. Keeping the copy is under `waitUntil`. Files over 30 MB pass through
 and are not kept. `list_dir` reads a picture's size from its first bytes (`picture_size`), so the page leaves its room, and
 `/api/raw` answers 304 to its ETag.
+
+## 3D models and links
+
+`model.js` draws an `.stl` with WebGL 2 by itself, with no library: one list of triangles, each lit by the side it shows (worked out in the shader, as the
+normals in the files are often wrong). `agent-files.js` loads it with the first model that is opened. `stl.js` reads the file in a worker, as it
+arrives, so the file and the model are never both in memory; the page gives the triangles to the graphics card and keeps none.
+Nothing is drawn while nothing changes. When its element leaves the page the worker and the graphics memory go with it.
+
+Agents write links to the companion site with its public address. The page may be open at another (the Mac's window is at 127.0.0.1), so `server.py`
+puts the address on the page (`data-site`) and `ownLink` in `agent-files.js` makes such a link one of the app's own. The rest open a new window
+(`target=_blank`). A web view has none, and by itself does nothing at all on such a click, nor with a download: `window_links.py`
+opens those in the browser, and saves these.
 
 ## Touch layout
 
@@ -473,6 +523,7 @@ The phone never reaches the service directly: the companion site relays its call
 | `dispatch/service.py` | wires the audio engine, TTS and each endpoint's voice input together; the event bus |
 | `dispatch/audio.py`, `devices.py` | the audio engine (watchdog, reopening, output, chimes); device list and IDs from CoreAudio |
 | `dispatch/endpoints.py` | endpoints: permissions, presets, and the check every action goes through |
+| `dispatch/agent_list.py`, `claude_options.py` | the agents of Settings, which one an action goes to, and their routes; the model, effort and prompt cache a session starts with |
 | `dispatch/config.py` | settings in `~/.config/dispatch/config.json` |
 | `dispatch/places.py` | the folders and addresses a user sets: the notes folder, its public address and token file, and Home Assistant's address |
 | `dispatch/tts.py` | Kokoro generation and playback |
@@ -504,10 +555,12 @@ The phone never reaches the service directly: the companion site relays its call
 | `dispatch/watchdog.py` | the watchdog: probes each job, judges failures (grace, thresholds, backoff, deferral while speaking), restarts or resets audio, writes its last check for the Status tab and its events for the Activity tab (`watchdog-events.jsonl`) |
 | `dispatch/supervisor.py` | the app's children: starting, stopping and watching them, and the socket the others ask on |
 | `dispatch/bundle.py` | the app's executable: the UI (menu bar, window, single instance) or the service (`--service`) |
+| `dispatch/window_links.py` | the window's links to other sites (the browser opens them) and its downloads |
 | `dispatch/window_glass.py` | the window's glass: the native view, the page's mark and messages (its page half: `notes_viewer/static/mac-window.{css,js}`) |
-| `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `transcriber.py` (Canary), `parakeet.py`, `cohere_nano.py`, `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `session_commands.py` ("clear context" and the rest), `launch.py` (`claude:` windows), `keys.py` |
+| `dispatch/voice/` | voice input: `pipeline.py` (wake phrases, dictation flow), `dictation.py`, `wake_pattern.py` (wake phrases that hear several wordings: read, checked, and made into one regex), `transcriber.py` (Canary), `parakeet.py`, `cohere_nano.py`, `loading.py`, `speaker.py` (speaker check and enrolled voices), `targets.py` (where dictation goes), `agent.py` (the `screen` sessions and sub-agent reader), `session_commands.py` ("clear context" and the rest), `launch.py` (`claude:` windows), `keys.py` |
 | `dispatch/held.py` | what is said while an endpoint's keys are held, so the other rooms leave it out |
 | `dispatch/notes_viewer/` | the companion site: `server.py`, `auth.py`, `files.py`, `passes.py`, `agent_view.py`, `voice_control.py`, `push.py` (notifications: the devices, and what is worth one), `webpush.py` (their encryption, signature and sending), `static/` (`push.js`: the card that turns notifications on; `hold-key.js`: the Voice input tab's hold to talk; `phone.js` and `phone-worklet.js`: the phone's mic button; `glass.js` and `glass.css`: the touch layout) |
+| `dispatch/notes_viewer/ar/` | the camera page: `store.py` (its settings, the roles and what each can never have), `panels.py` (every view and action of both sites), `house.py` (Home Assistant: states and the few calls there are), `sources.py` (printer, server), `mac.py` (this Mac), `routes.py` (the owner's side), `guest.py` (the guest site, its certificate and renewal), `page.py`. In `static/ar/`: `ar.js` (camera, codes, where panels go; both sites), `scan.js` (reading codes, in a worker), `owner.js` (Set up; not on the guest site), `sheet.js` (the codes to print), `vendor/` (zxing-wasm and its licences) |
 | `bin/dispatch` | the `dispatch` command: schedule, `work`, `heard`, `voices`, `notify` and `hook` |
 | `menubar.py` | the menu bar item (rumps) and the HUD panel, in the UI process. Runs alone too (`python menubar.py`) |
 | `app/` | `build.sh`, `launcher.c`, `entry.py`, `Info.plist`, `make_icon.py` |

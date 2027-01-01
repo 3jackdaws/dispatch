@@ -24,6 +24,7 @@
 <link rel="stylesheet" href="/static/viewer.css">
 <link rel="stylesheet" href="/static/agent-files.css">
 <link rel="stylesheet" href="/static/asks.css">
+<link rel="stylesheet" href="/static/artifacts.css">
 <link rel="stylesheet" href="/static/vendor/hl-light.css" media="(prefers-color-scheme: light)">
 <link rel="stylesheet" href="/static/vendor/hl-dark.css" media="(prefers-color-scheme: dark)">
 </head>
@@ -41,6 +42,10 @@
     <input id="search-q" type="search" placeholder="Search" aria-label="Search notes" autocomplete="off" enterkeyhint="search">
     <kbd>⌘K</kbd>
   </form>
+  <!-- pauses what Dispatch says, on every endpoint, and plays it again (speaking.js). Not a microphone's mute -->
+  <button id="speaking" class="speaking" type="button" aria-label="Pause speaking output" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="body" d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.3a8 8 0 0 1 0 11.4"/><path class="gap" d="M4 3.5 20.5 20"/><path class="off" d="M4 3.5 20.5 20"/></svg>
+  </button>
 </header>
 <main id="app" class="app" aria-live="polite">
   <p class="muted pad">Loading&hellip;</p>
@@ -62,6 +67,11 @@
     <button id="prompt-send" class="prompt-send" type="submit" aria-label="Send" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.58L20 12l-8-8z"/></svg>
     </button>
+    <!-- in its place while the box shows what another endpoint hears: that endpoint sends it now (heard-send.js) -->
+    <button id="heard-send" class="prompt-send heard-send" type="button" aria-label="Send what was heard" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.58L20 12l-8-8z"/></svg>
+      <span class="spin" aria-hidden="true"></span>
+    </button>
     <button id="phone-mic" class="phone-mic" type="button" data-state="offline" aria-pressed="false"
             aria-label="Phone microphone: hold to talk, tap to keep listening">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>
@@ -70,19 +80,19 @@
 </div>
 <!-- on a phone the sections are tabs at the bottom; on the Mac itself, Mac opens the menu with its tabs (app.js) -->
 <nav id="tabbar" class="tabbar" aria-label="Sections">
-  <a href="#/files/" data-tab="files"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span></a>
+  <a href="#/files/" data-tab="artifacts"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.8-9 4.8-9-4.8z"/><path d="m3 12.2 9 4.8 9-4.8M3 16.4l9 4.8 9-4.8"/></svg><span>Artifacts</span></a>
   <a href="#/agent" data-tab="agent"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18 16l.7 1.8 1.8.7-1.8.7L18 21l-.7-1.8-1.8-.7 1.8-.7z"/></svg><span>Agent</span></a>
   <a href="#/voice" data-tab="voice"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voice</span></a>
-  <a href="#/schedule" data-tab="schedule"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Schedule</span></a>
+  <a href="/ar" data-tab="camera"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><rect x="8.5" y="8.5" width="7" height="7" rx="1.5"/></svg><span>Camera</span></a>
   <button id="mac-tab" type="button" class="mac-only" aria-controls="menu" aria-expanded="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Mac</span></button>
 </nav>
 <div id="scrim" class="scrim" aria-hidden="true"></div>
 <nav id="menu" class="menu" aria-label="Sections">
   <p class="brand"><span class="logo"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18 16l.7 1.8 1.8.7-1.8.7L18 21l-.7-1.8-1.8-.7 1.8-.7z"/></svg></span>Dispatch</p>
-  <a href="#/files/" data-tab="files"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span></a>
+  <a href="#/files/" data-tab="artifacts"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.8-9 4.8-9-4.8z"/><path d="m3 12.2 9 4.8 9-4.8M3 16.4l9 4.8 9-4.8"/></svg><span>Artifacts</span></a>
   <a href="#/agent" data-tab="agent"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18 16l.7 1.8 1.8.7-1.8.7L18 21l-.7-1.8-1.8-.7 1.8-.7z"/></svg><span>Agent</span><b id="agent-badge" class="nbadge" hidden></b></a>
   <a href="#/voice" data-tab="voice"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voice</span></a>
-  <a href="#/schedule" data-tab="schedule"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Schedule</span></a>
+  <a href="/ar" data-tab="camera"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><rect x="8.5" y="8.5" width="7" height="7" rx="1.5"/></svg><span>Camera</span></a>
   <!-- the desktop's tabs (desk.js): shown on the Mac itself only (server.py marks the body), checked on every call -->
   <p class="menu-head mac-only">On this Mac</p>
   <a href="#/transcripts" data-tab="transcripts" class="mac-only"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>Transcripts</span></a>
@@ -109,9 +119,12 @@
 <script src="/static/memory.js"></script>
 <script src="/static/moves.js"></script>
 <script src="/static/viewer.js"></script>
-<script src="/static/agent-files.js"></script>
+<script src="/static/agent-files.js" data-model="/static/model.js" data-stl="/static/stl.js"></script>
+<script src="/static/artifacts.js"></script>
 <script src="/static/push.js"></script>
+<script src="/static/heard-send.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/speaking.js"></script>
 <script src="/static/mac-window.js"></script>
 <script src="/static/phone.js"></script>
 </body>

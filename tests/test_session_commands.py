@@ -243,6 +243,11 @@ class Doing(SessionCase):
         self.assertEqual(self.run_it("switch to the default model").title, "Model: Opus 5.6")
         self.assertEqual(self.claude.typed, [("/model claude-opus-5-6", "idle")] * 2)
 
+    def test_a_newer_model_that_this_claude_code_does_not_support_is_passed_over(self):
+        rows = [sc.Row(1, "Sonnet 5.5", "Most efficient"), sc.Row(2, "Sonnet 5.6", "Not supported in this version of Claude Code")]
+        self.assertEqual(sc.pick(rows, sc.Command("model", "sonnet")).n, 1)
+        self.assertIsNone(sc.pick(rows, sc.Command("model", "sonnet", "5.6")))
+
     def test_a_model_that_is_not_in_the_menu_fails_and_closes_it(self):
         self.fails("switch to opus 4.1", "Opus 4.1 isn't in Claude Code's model menu")
         self.assertIsNone(self.claude.menu)
@@ -328,7 +333,7 @@ class Target(unittest.TestCase):
     def setUp(self):
         self.events, self.spoken, self.sent, self.ended = [], [], [], threading.Event()
         self.go = threading.Event()
-        agent_ = SimpleNamespace(path="/x/notes", name="dispatch-notes", asks="/nonexistent", info=lambda: {"sessionId": "s2"},
+        agent_ = SimpleNamespace(place="/x/notes", path="/x/notes", name="dispatch-notes", asks="/nonexistent", info=lambda: {"sessionId": "s2"},
                                  send=lambda text: self.sent.append(text))
         self.target = AgentTarget(agent_, lambda ev: None)
 

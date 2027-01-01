@@ -85,10 +85,11 @@
   & .gbtn svg.i { width: 21px; height: 21px; } & .gbtn.word { padding: 0 15px; }
   /* the top buttons are drawn like the glass but not blurred: they sit on the fade, where almost nothing shows through */
   & :is(.gbtn, .topbar .icon-btn, .side-head .icon-btn) { background: color-mix(in srgb, var(--well) 90%, transparent); box-shadow: var(--g-edge); }
+  & .speaking { width: 44px; height: 44px; border-radius: 50%; }
+  & .speaking:not([aria-pressed="true"]) { --under: color-mix(in srgb, var(--well) 90%, transparent); box-shadow: var(--g-edge); }
   & .micbar, & .tabbar { background: var(--g-page); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); box-shadow: var(--g-edge); }
 
   & .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; border-radius: 14px; } & .btn.primary { color: light-dark(#fff, #06201e); }
-  & .s-foot .btn { height: 44px; margin: -6px 0 -8px -8px; }
   & .switch { min-width: 44px; min-height: 44px; justify-content: flex-end; }
   & .step, & details.step > summary { min-height: 44px; }
   & .search { height: 44px; border-radius: 22px; } & .search input { font-size: 16px; } /* iOS zooms the page into a smaller one */
@@ -169,6 +170,8 @@
     & .side-head, & .panel-head, & body:has(.at-list) .topbar { left: var(--side-l); right: auto; width: calc(var(--mid) - var(--side-l) - var(--gut)); }
     & .side-head { display: flex; }
     & .preview, & .agent-log { left: var(--mid); padding-left: var(--gut); }
+    /* the list's top bar is over the left column only: the speaker stays at the page's right end all the same */
+    & body:has(.at-list) .speaking { position: absolute; top: 0; right: calc(var(--mid) - var(--gut) - 100vw + var(--side-r)); }
     & body:has(.at-note, .agent-page) .topbar { left: calc(var(--mid) + var(--gut)); }
     & body:has(.at-note) .topbar .icon-btn, & .subs { display: none !important; }
     & :is(.topbar, .side-head) h1 { font-size: 22px; }
@@ -211,12 +214,15 @@
   &[data-high] .topbar h1 { max-width: calc(100% - 112px); }
   &[data-high] .edge { height: calc(var(--sat) + 2px); --fade: #000 calc(var(--sat) - 20px), rgba(0, 0, 0, 0.86) calc(var(--sat) - 10px), transparent; }
   &[data-high] :is(.topbar, .side-head) .icon-btn { position: absolute; left: 0; top: 55px; }
-  &[data-high] .topbar .overflow { position: absolute; right: 0; top: 55px; }
+  &[data-high] .topbar .overflow { position: absolute; right: 54px; top: 55px; }
+  &[data-high] body .topbar .speaking { position: absolute; right: 0; top: 55px; }
+  &[data-high] body:has(.at-list) .topbar .speaking { right: calc(var(--mid) - var(--gut) - 100vw + var(--side-r)); }
+  &[data-high] .app:not(.full, :has(> .split, > .agent-page)), &[data-high] .agent-log { padding-top: calc(var(--head) + 54px); } /* under the speaker */
   &[data-high] :is(body.has-back .at-list, .side-head.in ~ .fcol) .crumbs { min-height: 44px; margin-left: 0; padding-left: 54px; }
   &[data-high] body.has-back .app > .column > .search { margin-left: 54px; }
   &[data-high] body.has-back .worker-head { min-height: 56px; padding-left: 60px; }
   &[data-high] body:has(.worker-head) .topbar .icon-btn { left: 6px; top: 61px; }
-  &[data-high] .preview .file-path { min-height: 44px; padding-right: 52px; }
+  &[data-high] .preview .file-path { min-height: 44px; padding-right: 106px; }
   &[data-high] .preview:not(.none, :has(.reader)) { padding-top: calc(var(--head) + 54px); }
   &[data-high] .app.full > .fill { top: calc(var(--head) + 54px); height: calc(100% - var(--head) - 54px - var(--dock, 90px)); }
 

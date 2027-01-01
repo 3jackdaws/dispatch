@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HUD Glass Slab</title>
+<style>
+/* ---------- page chrome (the desktop the HUD floats on) ---------- */
+:root {
+  --page-bg: #e4e9e4; --page-ink: #1c2320; --page-muted: #5c6862; --page-line: rgba(0,0,0,.1);
+  --wall: radial-gradient(70% 90% at 12% 8%, #b7c6bb 0%, transparent 60%),
+          radial-gradient(60% 80% at 88% 12%, #6f8b88 0%, transparent 65%),
+          radial-gradient(90% 70% at 55% 105%, #a8bf8c 0%, transparent 60%), #82978c;
+
+  /* the HUD: a translucent outer slab around an almost-opaque inner well */
+  --slab: rgba(236, 240, 236, .38);
+  --slab-rim: rgba(255, 255, 255, .62);
+  --well: rgba(247, 247, 244, .93);
+  --well-rim: rgba(255, 255, 255, .9);
+  --ink: #23231f;
+  --ink-2: rgba(35, 35, 31, .62);
+  --ink-3: rgba(35, 35, 31, .40);
+  --on-slab: #1f2420;
+  --on-slab-2: rgba(31, 36, 32, .66);
+  --tile: rgba(255, 255, 255, .34);
+  --tile-on: rgba(255, 255, 255, .7);
+  --caret: #128a87;
+  --teal: #0f7f7b;
+  --ok: #1f8a4c;
+  --bad: #d23a30;
+  --warn: #b7791f;
+  --shadow: 0 26px 60px -20px rgba(20, 30, 25, .5), 0 2px 8px rgba(20, 30, 25, .12);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page-bg: #0e1210; --page-ink: #e7ebe8; --page-muted: #8d9892; --page-line: rgba(255,255,255,.1);
+    --wall: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%),
+            radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+            radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18;
+    --slab: rgba(26, 28, 27, .46);
+    --slab-rim: rgba(255, 255, 255, .16);
+    --well: rgba(52, 53, 51, .92);
+    --well-rim: rgba(255, 255, 255, .1);
+    --ink: #f2f2ef;
+    --ink-2: rgba(242, 242, 239, .62);
+    --ink-3: rgba(242, 242, 239, .38);
+    --on-slab: #eef1ee;
+    --on-slab-2: rgba(238, 241, 238, .64);
+    --tile: rgba(255, 255, 255, .06);
+    --tile-on: rgba(255, 255, 255, .14);
+    --caret: #4fd1c5;
+    --teal: #4fd1c5;
+    --ok: #4cd38a;
+    --bad: #ff6b61;
+    --warn: #f0b75a;
+    --shadow: 0 26px 60px -18px rgba(0, 0, 0, .75), 0 2px 8px rgba(0, 0, 0, .3);
+  }
+}
+:root[data-theme="dark"] {
+  --page-bg: #0e1210; --page-ink: #e7ebe8; --page-muted: #8d9892; --page-line: rgba(255,255,255,.1);
+  --wall: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%),
+          radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+          radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18;
+  --slab: rgba(26, 28, 27, .46);
+  --slab-rim: rgba(255, 255, 255, .16);
+  --well: rgba(52, 53, 51, .92);
+  --well-rim: rgba(255, 255, 255, .1);
+  --ink: #f2f2ef;
+  --ink-2: rgba(242, 242, 239, .62);
+  --ink-3: rgba(242, 242, 239, .38);
+  --on-slab: #eef1ee;
+  --on-slab-2: rgba(238, 241, 238, .64);
+  --tile: rgba(255, 255, 255, .06);
+  --tile-on: rgba(255, 255, 255, .14);
+  --caret: #4fd1c5;
+  --teal: #4fd1c5;
+  --ok: #4cd38a;
+  --bad: #ff6b61;
+  --warn: #f0b75a;
+  --shadow: 0 26px 60px -18px rgba(0, 0, 0, .75), 0 2px 8px rgba(0, 0, 0, .3);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page-bg); color: var(--page-ink);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+.page-head { max-width: 1320px; margin: 0 auto; padding: 28px 16px 8px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; }
+.page-head h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+.page-head p { margin: 4px 0 0; color: var(--page-muted); max-width: 70ch; }
+.page-head a { color: inherit; }
+.theme { margin-left: auto; display: flex; border: 1px solid var(--page-line); border-radius: 999px; padding: 2px; }
+.theme button { border: 0; background: none; color: var(--page-muted); font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+.theme button[aria-pressed="true"] { background: var(--page-line); color: var(--page-ink); }
+.board { max-width: 1320px; margin: 0 auto; padding: 16px 16px 48px; display: grid; gap: 28px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 620px), 1fr)); }
+.frame h2 { font-size: 13px; margin: 0 0 2px; }
+.frame .note { color: var(--page-muted); font-size: 12.5px; margin: 0 0 10px; }
+.stage { position: relative; min-height: 300px; border-radius: 14px; overflow: hidden; background: var(--wall);
+  padding: 34px 12px 24px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.stage::before { content: "Sat Dec 26  9:41 PM"; position: absolute; inset: 0 0 auto 0; height: 22px; padding: 0 14px;
+  display: flex; align-items: center; justify-content: flex-end; font-size: 11.5px; font-weight: 500; color: rgba(255,255,255,.9);
+  background: rgba(0,0,0,.12); backdrop-filter: blur(20px); }
+.stage::after { content: ""; position: absolute; left: -40px; top: 70px; width: 62%; height: 260px; border-radius: 12px; z-index: 0;
+  background: linear-gradient(#f5f5f3 0 26px, #fff 26px); opacity: .55; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+.stage > * { position: relative; z-index: 1; }
+code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .9em; }
+svg.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- direction 2: the slab and its well ---------- */
+.slab { width: 560px; max-width: 100%; padding: 8px; border-radius: 30px; background: var(--slab); color: var(--on-slab);
+  backdrop-filter: blur(26px) saturate(150%); -webkit-backdrop-filter: blur(26px) saturate(150%);
+  box-shadow: inset 0 0 0 1px var(--slab-rim), var(--shadow); }
+.well { display: flex; gap: 12px; align-items: flex-start; padding: 15px 16px; border-radius: 23px; background: var(--well); color: var(--ink);
+  box-shadow: inset 0 1px 0 var(--well-rim), 0 1px 3px rgba(0,0,0,.08); position: relative; }
+.well .glyph { flex: none; margin-top: 2px; color: var(--ink-2); }
+.well .glyph svg.i { width: 22px; height: 22px; }
+.well .txt { flex: 1; min-width: 0; font-size: 17px; line-height: 1.38; letter-spacing: -.005em; }
+.well .txt .partial { color: var(--ink-3); }
+.well .txt.sent { font-size: 14.5px; color: var(--ink-2); }
+.caret { display: inline-block; width: 2px; height: 1.1em; margin-left: 2px; vertical-align: -3px; border-radius: 1px; background: var(--caret);
+  animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.well.bad { box-shadow: inset 0 0 0 1.5px var(--bad), 0 1px 3px rgba(0,0,0,.08); }
+.trail { flex: none; align-self: center; display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: 12px; }
+.ring { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  background: conic-gradient(var(--caret) calc(var(--p) * 1turn), color-mix(in srgb, var(--caret) 18%, transparent) 0);
+  animation: count 3s linear infinite; }
+.ring::after { content: ""; width: 22px; height: 22px; border-radius: 50%; background: var(--well); }
+@property --p { syntax: "<number>"; inherits: false; initial-value: 1; }
+@keyframes count { from { --p: 1; } to { --p: 0; } }
+
+/* the row under the well: where Perplexity puts its tool icons, Dispatch puts what's going on */
+.bar { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 8px 4px; font-size: 12.5px; color: var(--on-slab-2); }
+.bar b { color: var(--on-slab); font-weight: 600; }
+.bar .sep { width: 1px; height: 16px; background: var(--slab-rim); }
+.wave { display: flex; gap: 3px; align-items: center; height: 18px; color: var(--teal); }
+.wave i { width: 2.5px; border-radius: 2px; background: currentColor; height: 6px; animation: wv .9s ease-in-out infinite; }
+.wave i:nth-child(2) { animation-delay: -.3s; } .wave i:nth-child(3) { animation-delay: -.55s; }
+.wave i:nth-child(4) { animation-delay: -.15s; } .wave i:nth-child(5) { animation-delay: -.7s; }
+@keyframes wv { 50% { height: 17px; } }
+.pill { padding: 3px 10px; border-radius: 999px; background: var(--tile); }
+
+.body { padding: 8px 10px 6px; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.steps li { display: flex; align-items: center; gap: 10px; padding: 4px; border-radius: 12px; font-size: 12.5px; color: var(--on-slab-2); min-width: 0; }
+.steps li .t { flex: none; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--tile); color: var(--on-slab); }
+.steps li .t svg.i { width: 16px; height: 16px; }
+.steps li .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.steps li .s { flex: none; font-size: 11px; }
+.steps li.done .s { color: var(--ok); }
+.steps li.now { background: var(--tile); color: var(--on-slab); }
+.steps li.now .t { background: var(--tile-on); color: var(--teal); }
+.steps li.now .s { color: var(--teal); }
+.spin { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: sp .8s linear infinite; vertical-align: -2px; }
+@keyframes sp { to { transform: rotate(1turn); } }
+
+/* sub-agents and workers: a row of tiles, like the slab's window thumbnails */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.tilecard { padding: 10px 12px; border-radius: 16px; background: var(--tile); font-size: 12px; min-width: 0; box-shadow: inset 0 0 0 .5px var(--slab-rim); }
+.tilecard.worker { box-shadow: inset 0 0 0 1px var(--slab-rim); background: transparent; border: 1px dashed var(--slab-rim); }
+.tilecard .top { display: flex; gap: 7px; align-items: center; font-weight: 600; color: var(--on-slab); }
+.tilecard .top span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tilecard .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.tilecard .meta { color: var(--on-slab-2); margin-top: 2px; }
+.tilecard .doing { margin-top: 6px; font: 11px/1.35 ui-monospace, "SF Mono", Menlo, monospace; color: var(--on-slab-2);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+.answer { padding: 4px 8px 6px; font-size: 14.5px; line-height: 1.52; color: var(--on-slab); }
+.answer p { margin: 0 0 8px; }
+.answer ul { margin: 0 0 8px; padding-left: 18px; }
+.answer code { background: var(--tile-on); padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+.answer pre { margin: 6px 0 0; padding: 8px 10px; border-radius: 12px; background: var(--tile); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; overflow-x: auto; }
+.earlier { padding: 2px 8px 8px; font-size: 12px; color: var(--on-slab-2); display: grid; gap: 3px; }
+.earlier div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.earlier b { font-weight: 600; color: var(--on-slab); }
+.done-btn { flex: none; font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.big { font: 600 34px/1 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.sched { display: flex; align-items: center; gap: 14px; padding: 6px 10px 8px; }
+.sched .meta { font-size: 12.5px; color: var(--on-slab-2); }
+.state { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; }
+.state.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.state.set { color: var(--teal); background: color-mix(in srgb, var(--teal) 14%, transparent); }
+.err { color: var(--bad); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="go" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 15l6-6M10 9h5v5"/></symbol>
+  <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+  <symbol id="doc" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></symbol>
+  <symbol id="pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
+  <symbol id="term" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7.5 10l3 2.5-3 2.5M12.5 15h4"/></symbol>
+  <symbol id="timer" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5"/></symbol>
+  <symbol id="repeat" viewBox="0 0 24 24"><path d="M17 3l3 3-3 3"/><path d="M4 12V10a4 4 0 0 1 4-4h12M7 21l-3-3 3-3"/><path d="M20 12v2a4 4 0 0 1-4 4H4"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+</svg>
+
+<header class="page-head">
+  <div>
+    <h1>2 · Glass Slab</h1>
+    <p>The task-bar anatomy: a translucent outer slab with a bright hairline, and a near-opaque inner well that holds what you
+      said, in large type with a teal caret. Underneath, a status row where the tool icons would be, then steps as icon tiles and
+      workers as side-by-side thumbnails. <a href="index.html">All directions</a></p>
+  </div>
+  <div class="theme" role="group" aria-label="Theme">
+    <button data-t="">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button>
+  </div>
+</header>
+
+<main class="board">
+  <section class="frame">
+    <h2>Listening</h2>
+    <p class="note">The well is the "input": words appear as typed text, the phrase still being spoken in lighter ink, caret after it.</p>
+    <div class="stage">
+      <div class="slab">
+        <div class="well">
+          <span class="glyph"><svg class="i"><use href="#mic"/></svg></span>
+          <div class="txt">Make the HUD look more like Perplexity's <span class="partial">overlay but keep</span><span class="caret"></span></div>
+        </div>
+        <div class="bar"><span class="wave"><i></i><i></i><i></i><i></i><i></i></span><b>Listening</b><span class="sep"></span><span>to dispatch</span><span class="sep"></span><span>Office mic</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>About to auto-send</h2>
+    <p class="note">A ring at the end of the well drains instead of the old bar; the status row says what's about to happen.</p>
+    <div class="stage">
+      <div class="slab">
+        <div class="well">
+          <span class="glyph"><svg class="i"><use href="#mic"/></svg></span>
+          <div class="txt">Make the HUD look more like Perplexity's overlay, but keep the tool call lines and the schedule cards</div>
+          <span class="trail"><span class="ring"></span></span>
+        </div>
+        <div class="bar"><b>Sending in 1.5s</b><span class="sep"></span><span>to dispatch</span><span class="sep"></span><span>keep talking to add more</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Working</h2>
+    <p class="note">Your prompt settles into the well at body size. Steps are icon tiles; the live one is lifted and spinning.</p>
+    <div class="stage">
+      <div class="slab">
+        <div class="well">
+          <span class="glyph"><svg class="i"><use href="#go"/></svg></span>
+          <div class="txt sent">Make the HUD look more like Perplexity's overlay but keep the tool call lines</div>
+          <span class="done-btn">Done</span>
+        </div>
+        <div class="bar"><span class="spin" style="color:var(--teal)"></span><b>dispatch is working</b><span class="sep"></span><span>Office · 96% agree</span></div>
+        <div class="body">
+          <ul class="steps">
+            <li class="done"><span class="t"><svg class="i"><use href="#doc"/></svg></span><span class="l">Read <code>dispatch/static/hud.css</code></span><span class="s">✓</span></li>
+            <li class="done"><span class="t"><svg class="i"><use href="#find"/></svg></span><span class="l">Grep <code>"sched-"</code> in chat.css</span><span class="s">✓</span></li>
+            <li class="done"><span class="t"><svg class="i"><use href="#pen"/></svg></span><span class="l">Edit <code>dispatch/static/hud.css</code></span><span class="s">✓</span></li>
+            <li class="now"><span class="t"><svg class="i"><use href="#term"/></svg></span><span class="l">pytest tests/test_chat_js.py -q</span><span class="s"><span class="spin"></span></span></li>
+          </ul>
+          <div class="tiles">
+            <div class="tilecard"><div class="top"><span class="dot"></span><span>Survey HUD states</span></div><div class="meta">Explore · running 42s</div><div class="doing">Read dispatch/static/chat.js</div></div>
+            <div class="tilecard worker"><div class="top"><span class="dot"></span><span>Research the overlay</span></div><div class="meta">worker · running 1m 12s</div><div class="doing">WebSearch "Personal Computer Mac overlay"</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Answer, continuing an earlier exchange</h2>
+    <p class="note">Earlier prompts sit as one-liners above the well; the answer reads straight off the glass, no bubble.</p>
+    <div class="stage">
+      <div class="slab">
+        <div class="earlier">
+          <div><b>You</b> · What does the HUD show while a worker runs?</div>
+          <div><b>dispatch</b> · Running sub-agents, then workers since the prompt.</div>
+        </div>
+        <div class="well">
+          <span class="glyph" style="color:var(--ok)"><svg class="i"><use href="#go"/></svg></span>
+          <div class="txt sent">Make the HUD look more like Perplexity's overlay but keep the tool call lines</div>
+          <span class="done-btn">Done</span>
+        </div>
+        <div class="bar"><span style="color:var(--ok)">✓</span><b>Done</b><span class="sep"></span><span>6 steps · 1 worker</span><span class="sep"></span><span>48s</span></div>
+        <div class="answer">
+          <p>The HUD now uses a slab-and-well layout. I kept the tool lines and the schedule cards.</p>
+          <ul><li><b>3 files changed:</b> <code>hud.css</code>, <code>hud.js</code>, <code>chat.css</code></li><li>All tests pass</li></ul>
+          <pre>$ pytest tests/test_chat_js.py -q
+41 passed in 2.3s</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Failed</h2>
+    <p class="note">The well gets a red outline and keeps your words; the reason sits in the status row.</p>
+    <div class="stage">
+      <div class="slab">
+        <div class="well bad">
+          <span class="glyph err"><svg class="i"><use href="#x"/></svg></span>
+          <div class="txt sent">Make the HUD look more like Perplexity's overlay but keep the tool call lines</div>
+          <span class="done-btn">Done</span>
+        </div>
+        <div class="bar"><b class="err">Not sent</b><span class="sep"></span><span>dispatch's tmux session isn't running</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Notices</h2>
+    <p class="note">A schedule event uses the same slab: the title in the well, the time or result large underneath.</p>
+    <div class="stage">
+      <div class="slab">
+        <div class="well">
+          <span class="glyph" style="color:var(--ok)"><svg class="i"><use href="#timer"/></svg></span>
+          <div class="txt">Tea timer rang</div>
+          <span class="done-btn">Done</span>
+        </div>
+        <div class="sched"><span class="state ok">rang</span><span class="meta">Timer · Kitchen · 5 min · 4:05 PM</span></div>
+      </div>
+      <div class="slab">
+        <div class="well">
+          <span class="glyph"><svg class="i"><use href="#timer"/></svg></span>
+          <div class="txt">Pasta</div>
+          <span class="trail"><span class="state set">set</span></span>
+        </div>
+        <div class="sched"><span class="big">7:42</span><span class="meta">Timer · Kitchen<br>rings at 9:49 PM</span></div>
+      </div>
+      <div class="slab">
+        <div class="well">
+          <span class="glyph" style="color:var(--ok)"><svg class="i"><use href="#repeat"/></svg></span>
+          <div class="txt sent">Morning brief → notes: summarise today's calendar and mail</div>
+        </div>
+        <div class="sched"><span class="state ok">ran</span><span class="meta">Scheduled request · repeats weekdays 7:30 · next Mon 7:30 AM</span></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  const btns = document.querySelectorAll('.theme button')
+  const setTheme = t => {
+    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme
+    btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === t)))
+    try { localStorage.setItem('hud-mock-theme', t) } catch (e) {}
+  }
+  btns.forEach(b => b.onclick = () => setTheme(b.dataset.t))
+  let saved = ''
+  try { saved = localStorage.getItem('hud-mock-theme') || '' } catch (e) {}
+  setTheme(saved)
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+/* the desktop under the panel's dark HUD blur, and the native Done button menubar.py puts at the well's top right */
+html { background: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%), radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+  radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18 !important; }
+html::before { content: ""; position: fixed; inset: 0; background: rgba(30, 30, 30, .55); }
+.mock-done { position: fixed; right: 24px; width: 52px; height: 20px; border-radius: 5px; z-index: 9;
+  background: rgba(255,255,255,.2); color: #eee; font: 12px/20px -apple-system, sans-serif; text-align: center; }
+body { position: relative; z-index: 1; }

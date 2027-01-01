@@ -87,17 +87,14 @@ class PipelineEnforcement(unittest.TestCase):
     """The pipeline with an endpoint's permissions: a refused phrase runs nothing and is said once, on that endpoint."""
 
     def setUp(self):
-        self.said, self.hooks = [], []
-        patch = mock.patch.object(pipeline, "run_hook", lambda command, emit: self.hooks.append(command))
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.said, self.stops = [], []
 
     def vi(self, enabled_caps, wake="Computer=agent:/tmp"):
         perms = {k: k in enabled_caps for k in endpoints.CAPABILITIES}
         ep = endpoints.normalise({"id": "lobby", "name": "Lobby", "permissions": perms})
         vi = make_vi()
         vi.commands = Commands([wake_phrase(wake)], "submit")
-        vi.on_wake = "notify-the-room"
+        vi.stop_speech = lambda: self.stops.append("stop")
         vi.name = "Lobby"
         vi.say = self.said.append
         vi.permit = lambda action: endpoints.check(ep, action)
@@ -109,7 +106,7 @@ class PipelineEnforcement(unittest.TestCase):
             hear(vi, Speech.blocks("Computer list the pull requests") + Speech.silence())
         self.assertFalse(vi.listening)
         self.assertEqual(vi.target.text, "")
-        self.assertEqual(self.hooks, [], "the on-wake hook must not run for a refused phrase")
+        self.assertEqual(self.stops, [], "a refused phrase must not stop what is being said")
         self.assertEqual(self.said, [endpoints.REFUSALS["agent"]])
         self.assertTrue(any("refused on Lobby" in line for line in logs.output), logs.output)
         self.assertTrue(any(e.get("event") == "refused" for e in vi.events))
@@ -121,14 +118,14 @@ class PipelineEnforcement(unittest.TestCase):
         self.assertTrue(vi.listening)
         self.assertEqual(vi.target.text, "what time is it")
         self.assertEqual(self.said, [])
-        self.assertEqual(self.hooks, ["notify-the-room"])
+        self.assertEqual(self.stops, ["stop"])
 
     def test_the_dial_types_only_when_the_endpoint_may_type(self):
         vi = self.vi({"home"})
         vi.command({"cmd": "listen"})
         self.assertFalse(vi.listening)
         self.assertEqual(self.said, [endpoints.REFUSALS["type"]])
-        self.assertEqual(self.hooks, [])
+        self.assertEqual(self.stops, [])
         vi.command({"cmd": "press"})
         self.assertFalse(vi.listening)
         allowed = self.vi({"type"})
@@ -265,7 +262,7 @@ class FakeTTS:
         self.jobs.append(job)
         job.done.set()
 
-    def stop_all(self):
+    def stop_all(self, captures=True):
         return 0
 
     def queued(self):
@@ -518,8 +515,7 @@ class WakeTargets(unittest.TestCase):
                                "submit")
         vi.name, vi.say = "Kitchen", lambda text: None
         vi.permit = lambda action: endpoints.check(kitchen, action)
-        with mock.patch.object(pipeline, "run_hook", lambda command, emit: None):
-            hear(vi, Speech.blocks("Computer what time is it") + Speech.silence())
+        hear(vi, Speech.blocks("Computer what time is it") + Speech.silence())
         self.assertTrue(vi.listening)
         self.assertEqual(vi.action, "home")
         self.assertEqual(vi.target.text, "what time is it")

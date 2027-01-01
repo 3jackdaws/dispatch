@@ -59,8 +59,7 @@ def main():
     cfg = Config(os.path.join(SCRATCH, "pipeline-test-config.json"))
     events = queue.Queue()
     engine = AudioEngine(cfg, lambda ch, ev: events.put(ev) if ch == "voice" else None, input_file=args.wav)
-    vargs = SimpleNamespace(name="test", wake=[args.wake], submit_word="submit", terminal=None, agent_window=30, on_wake="",
-                            auto_submit="off", partial_every=0.6, end_silence=0.8, idle_timeout=20,
+    vargs = SimpleNamespace(name="test", wake=[args.wake], submit_word="submit", terminal=None, agent_window=30, auto_submit="off", partial_every=0.6, end_silence=0.8, idle_timeout=20,
                             vad_threshold=0.5, device=None)
     t0 = time.time()
     models = pipeline.Models(LoadProgress(lambda ev: None))

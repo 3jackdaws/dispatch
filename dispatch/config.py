@@ -6,7 +6,6 @@ explicit choice, not a fallback. An endpoint is a microphone and a speaker with 
 import copy
 import json
 import os
-import shlex
 import shutil
 import threading
 
@@ -16,7 +15,6 @@ from .log import get as get_log
 log = get_log("config")
 
 PATH = os.environ.get("DISPATCH_CONFIG") or os.path.expanduser("~/.config/dispatch/config.json")
-SPEAK = os.path.expanduser("~/.local/bin/speak")  # the speech command, if it is installed: a wake phrase stops it
 SPEAKERPHONE = "EMEET OfficeCore M0 Plus"
 
 NOTES_FOLDER = "~/notes"  # unless notes.folder is set
@@ -30,7 +28,10 @@ def default_phrases(folder):
 DEFAULTS = {
     # The first endpoint is the one the dial's commands, the menu bar's devices and speech without an endpoint use.
     "endpoints": [endpoints.new("Office", SPEAKERPHONE, SPEAKERPHONE, "private", id="office")],
-    "muted": False,
+    "muted": False,  # the microphones
+    # Speaking output is paused, on every endpoint: nothing is spoken (tts.TTS.submit). Not the microphones' mute above, nor an
+    # endpoint's (its enabled): Dispatch goes on listening and working, and chimes still play.
+    "speaking_muted": False,
     "tts": {"voice": "bm_george", "speed": 1.1},
     # Voice input, edited in the web UI. terminal: where claude: wake phrases open Claude Code (a bundle ID from
     # voice/launch.py's TERMINALS), None for the system's default terminal.
@@ -38,7 +39,8 @@ DEFAULTS = {
         "enabled": True, "wake": True,
         "wake_phrases": default_phrases(NOTES_FOLDER),
         "submit_word": "submit", "auto_submit": "smart", "agent_window": 30, "submit_sound": "Blow",
-        "on_wake": f"{shlex.quote(SPEAK)} --stop" if os.access(SPEAK, os.X_OK) else "", "terminal": None,
+        # stop_on_wake: what Dispatch is saying stops when listening starts (Service.stop_speaking)
+        "stop_on_wake": True, "terminal": None,
         # home_mode: what a home wake phrase asks. "agent": the house agent (house.py), which falls back to "assist"
         # (Home Assistant's Assist) when it can't answer. "assist": Assist only.
         "home_mode": "agent",
@@ -52,6 +54,8 @@ DEFAULTS = {
         # Claude Haiku's check of the prompts those rules mark (judge.py): "off", "log" (only recorded) or "drop".
         "haiku_check": "log",
     },
+    # The agents defined in Settings, and the default one, an action (agent_list.py). None: those the wake phrases' folders make.
+    "agents": {"list": [], "default": ""},
     # The speech models (speech_models.py): main listens, backup ("" for none) gives an agent a second opinion when it asks.
     # keep_minutes: how long a prompt's audio is kept for that, in memory only; 0: not at all.
     "speech": speech_models.SETTINGS,
@@ -91,6 +95,7 @@ class Config:
             self._keep_unreadable(e)
         self.data["endpoints"] = [endpoints.normalise(e) for e in self.data["endpoints"]]
         hold_key.move_old(self.data)
+        self.data["voice"].pop("on_wake", None)  # a command it ran on a wake phrase, `speak --stop` at first: stop_on_wake now
         self._follow_folder()
 
     def _follow_folder(self):

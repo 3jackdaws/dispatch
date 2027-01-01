@@ -80,10 +80,15 @@ class Kinds(unittest.TestCase):
                     ("#/files/", "#/search/a", None), ("#/search/a", "#/search/ab", None), ("#/search/a", "#/files/", None)])
 
     def test_one_column_slides_in_and_out(self):
-        self.check([("#/files/", "#/files/a", "in"), ("#/files/a", "#/files/a%2Fb", "in"), ("#/files/a%2Fb", "#/files/", "out"),
+        self.check([("#/files/", "#/files/a", None), ("#/files/a", "#/files/a%2Fb", "in"), ("#/files/a%2Fb", "#/files/", "out"),
                     ("#/files/a", "#/files/ab", None), ("#/files/a", "#/view/a%2Fn.md", "in"), ("#/view/a%2Fn.md", "#/files/a", "out"),
                     ("#/view/n.md", "#/view/m.md", "in"), ("#/view/m.md", "#/view/n.md", "out", {"back": True}),
                     ("#/search/x", "#/view/n.md", "in")])
+
+    def test_the_filters_over_the_list_change_in_place(self):
+        cases = [("#/files/", "#/files/a", None), ("#/files/a", "#/files/", None), ("#/files/a", "#/files/b", None), ("#/files/", "#/agent-files", None)]
+        self.check(cases)
+        self.check(cases, beside=True, cols=True)
 
     def test_a_group_of_the_settings_slides_in_from_their_list_unless_it_is_beside_it(self):
         cases = [("#/settings", "#/settings/voices", "in"), ("#/settings/voices", "#/settings", "out"),
@@ -95,9 +100,9 @@ class Kinds(unittest.TestCase):
     def test_beside_its_list_only_the_note_fades(self):
         cases = [("#/files/a", "#/view/a%2Fn.md", "note"), ("#/view/a%2Fn.md", "#/files/a", "note"),
                  ("#/view/a%2Fn.md", "#/view/a%2Fm.md", "note")]
-        self.check([*cases, ("#/files/", "#/files/a", "in cols"), ("#/files/a", "#/files/", "out cols"),
-                    ("#/view/a%2Fn.md", "#/files/", "out cols")], beside=True, cols=True)
-        self.check([*cases, ("#/files/", "#/files/a", "in"), ("#/view/a%2Fn.md", "#/files/", "note")], beside=True)
+        self.check([*cases, ("#/files/a", "#/files/a%2Fb", "in cols"), ("#/files/a%2Fb", "#/files/a", "out cols"),
+                    ("#/view/a%2Fn.md", "#/files/", "note")], beside=True, cols=True)
+        self.check([*cases, ("#/files/a", "#/files/a%2Fb", "in"), ("#/view/a%2Fn.md", "#/files/", "note")], beside=True)
 
 
 @unittest.skipUnless(NODE, "node is not installed")

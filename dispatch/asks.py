@@ -111,12 +111,12 @@ def _folder(root, *more):
 
 # -- the sessions' side: the hook
 
-def claude_args(name, python="/usr/bin/python3"):
+def claude_args(name, python="/usr/bin/python3", settings=None, hooks=None):
     """claude's arguments that give the session named name (its screen's) the hook. --settings adds to the user's own settings
-    for that session only: nothing is installed in them."""
+    for that session only: nothing is installed in them. settings, hooks: more of them (claude_options.py), as claude takes --settings once."""
     import shlex
     command = " ".join(shlex.quote(a) for a in (python, "-I", os.path.abspath(__file__), "hook", name, os.path.abspath(ROOT)))
-    return ["--settings", json.dumps({"hooks": {"PermissionRequest": [
+    return ["--settings", json.dumps({**(settings or {}), "hooks": {**(hooks or {}), "PermissionRequest": [
         {"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT}]}]}})]
 
 
@@ -439,8 +439,10 @@ def worker_name(row):
 
 
 def _has_phrase(text, phrases):
+    from .voice import wake_pattern  # here, as Claude Code runs this file by itself for its hook
     text = f" {_words(text)} "
-    return any(f" {_words(p)} " in text for p in phrases if _words(p))
+    return any(re.search(wake_pattern.regex(p), text, re.I) if wake_pattern.is_pattern(p) else f" {_words(p)} " in text
+               for p in phrases if _words(p))
 
 
 def sentence(a, phrases=()):

@@ -7,7 +7,7 @@ types one into a session (agent.Agent.send), split() takes the tags off and writ
 prompt's own words and the session's directory. Only the words are typed, so the user's message is what they said.
 
 Claude Code then runs the UserPromptSubmit hook (`dispatch hook prompt`, in ~/.claude/settings.json) with the prompt
-as JSON on stdin. hook() finds the record for that prompt (the same words, whitespace aside, in the same directory,
+as JSON on stdin. hook() finds the record for that prompt (the same words, whitespace aside, in the same directory or a folder in it,
 written in the last MAX_AGE_SEC; each is used once) and prints its context, which reaches Claude next to the prompt:
 
   Dispatch: from Office · heard 4c26f5 · unchecked · second opinion: dispatch heard 4c26f5 --second
@@ -86,8 +86,12 @@ def _norm(text):
     return " ".join(str(text or "").split())
 
 
-def _same_dir(a, b):
-    return not a or not b or os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
+def _in_dir(directory, cwd):
+    """cwd is the session's directory or a folder in it: a `cd` in the session moves the cwd its hook is given."""
+    if not directory or not cwd:
+        return True
+    top, here = (os.path.realpath(os.path.expanduser(d)) for d in (directory, cwd))
+    return here == top or here.startswith(top.rstrip(os.sep) + os.sep)
 
 
 class _Locked:
@@ -133,7 +137,7 @@ def take(prompt, cwd=None, path=None, now=None):
     words = _norm(prompt)
     with _Locked(path or PENDING) as p:
         live = [r for r in p.records if now - r.get("at", 0) < MAX_AGE_SEC]
-        hit = next((r for r in live if r.get("prompt") == words and _same_dir(r.get("dir"), cwd)), None)
+        hit = next((r for r in live if r.get("prompt") == words and _in_dir(r.get("dir"), cwd)), None)
         if hit is not None:
             live.remove(hit)
         if hit is not None or len(live) != len(p.records):

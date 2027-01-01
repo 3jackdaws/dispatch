@@ -144,6 +144,8 @@ def tts_check(svc):
         return item("Service", "Kokoro (speech)", WARN, "loading")
     voice = svc.config.get()["tts"]["voice"]
     mute = " · muted (KOKORO_MUTE)" if tts.mute else ""
+    if svc.config.get().get("speaking_muted"):
+        mute += " · speaking output is muted"
     return item("Service", "Kokoro (speech)", OK, f"ready · {tts.queued()} queued · voice {voice}{mute}")
 
 

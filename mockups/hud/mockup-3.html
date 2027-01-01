@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HUD Status Stack</title>
+<style>
+/* ---------- page chrome (the desktop the HUD floats on) ---------- */
+:root {
+  --page-bg: #e4e9e4; --page-ink: #1c2320; --page-muted: #5c6862; --page-line: rgba(0,0,0,.1);
+  --wall: radial-gradient(70% 90% at 12% 8%, #b7c6bb 0%, transparent 60%),
+          radial-gradient(60% 80% at 88% 12%, #6f8b88 0%, transparent 65%),
+          radial-gradient(90% 70% at 55% 105%, #a8bf8c 0%, transparent 60%), #82978c;
+
+  /* the HUD: separate glass capsules hanging from the menu bar */
+  --glass: rgba(250, 250, 248, .76);
+  --glass-2: rgba(250, 250, 248, .58);
+  --rim: rgba(255, 255, 255, .75);
+  --edge: rgba(0, 0, 0, .09);
+  --ink: #1c1c1e;
+  --ink-2: rgba(28, 28, 30, .58);
+  --ink-3: rgba(28, 28, 30, .36);
+  --teal: #0f817d;
+  --teal-glow: rgba(15, 129, 125, .35);
+  --rec: #e0443a;
+  --ok: #1f8a4c;
+  --bad: #d23a30;
+  --warn: #b7791f;
+  --chip: rgba(0, 0, 0, .055);
+  --shadow: 0 18px 40px -16px rgba(20, 30, 25, .45), 0 1px 4px rgba(20, 30, 25, .12);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page-bg: #0e1210; --page-ink: #e7ebe8; --page-muted: #8d9892; --page-line: rgba(255,255,255,.1);
+    --wall: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%),
+            radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+            radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18;
+    --glass: rgba(46, 46, 44, .78);
+    --glass-2: rgba(46, 46, 44, .58);
+    --rim: rgba(255, 255, 255, .13);
+    --edge: rgba(0, 0, 0, .45);
+    --ink: #f5f5f3;
+    --ink-2: rgba(245, 245, 243, .6);
+    --ink-3: rgba(245, 245, 243, .36);
+    --teal: #4fd1c5;
+    --teal-glow: rgba(79, 209, 197, .4);
+    --rec: #ff6158;
+    --ok: #4cd38a;
+    --bad: #ff6b61;
+    --warn: #f0b75a;
+    --chip: rgba(255, 255, 255, .08);
+    --shadow: 0 20px 44px -14px rgba(0, 0, 0, .7), 0 1px 4px rgba(0, 0, 0, .3);
+  }
+}
+:root[data-theme="dark"] {
+  --page-bg: #0e1210; --page-ink: #e7ebe8; --page-muted: #8d9892; --page-line: rgba(255,255,255,.1);
+  --wall: radial-gradient(70% 90% at 12% 8%, #34463e 0%, transparent 60%),
+          radial-gradient(60% 80% at 88% 12%, #1f3436 0%, transparent 65%),
+          radial-gradient(90% 70% at 55% 105%, #3b4a2b 0%, transparent 60%), #151c18;
+  --glass: rgba(46, 46, 44, .78);
+  --glass-2: rgba(46, 46, 44, .58);
+  --rim: rgba(255, 255, 255, .13);
+  --edge: rgba(0, 0, 0, .45);
+  --ink: #f5f5f3;
+  --ink-2: rgba(245, 245, 243, .6);
+  --ink-3: rgba(245, 245, 243, .36);
+  --teal: #4fd1c5;
+  --teal-glow: rgba(79, 209, 197, .4);
+  --rec: #ff6158;
+  --ok: #4cd38a;
+  --bad: #ff6b61;
+  --warn: #f0b75a;
+  --chip: rgba(255, 255, 255, .08);
+  --shadow: 0 20px 44px -14px rgba(0, 0, 0, .7), 0 1px 4px rgba(0, 0, 0, .3);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page-bg); color: var(--page-ink);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+.page-head { max-width: 1320px; margin: 0 auto; padding: 28px 16px 8px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; }
+.page-head h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+.page-head p { margin: 4px 0 0; color: var(--page-muted); max-width: 70ch; }
+.page-head a { color: inherit; }
+.theme { margin-left: auto; display: flex; border: 1px solid var(--page-line); border-radius: 999px; padding: 2px; }
+.theme button { border: 0; background: none; color: var(--page-muted); font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+.theme button[aria-pressed="true"] { background: var(--page-line); color: var(--page-ink); }
+.board { max-width: 1320px; margin: 0 auto; padding: 16px 16px 48px; display: grid; gap: 28px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 620px), 1fr)); }
+.frame h2 { font-size: 13px; margin: 0 0 2px; }
+.frame .note { color: var(--page-muted); font-size: 12.5px; margin: 0 0 10px; }
+.stage { position: relative; min-height: 300px; border-radius: 14px; overflow: hidden; background: var(--wall);
+  padding: 36px 12px 24px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.stage::after { content: ""; position: absolute; left: -40px; top: 70px; width: 62%; height: 260px; border-radius: 12px; z-index: 0;
+  background: linear-gradient(#f5f5f3 0 26px, #fff 26px); opacity: .55; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+.stage > * { position: relative; z-index: 1; }
+/* the menu bar, with Dispatch's item lit while the HUD is up */
+.mb { position: absolute !important; inset: 0 0 auto 0; height: 24px; padding: 0 14px; display: flex; align-items: center; justify-content: flex-end; gap: 16px;
+  font-size: 11.5px; font-weight: 500; color: rgba(255,255,255,.92); background: rgba(0,0,0,.14); backdrop-filter: blur(20px); }
+.mb .item { display: grid; place-items: center; width: 34px; height: 19px; border-radius: 999px; }
+.mb .item.on { background: radial-gradient(circle at 30% 50%, var(--teal-glow), transparent 70%), rgba(255,255,255,.16); }
+.mb svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .92em; }
+
+/* ---------- direction 3: a stack of capsules ---------- */
+.stack { width: 560px; max-width: 100%; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.cap { color: var(--ink); background: var(--glass); border-radius: 30px; max-width: 100%;
+  backdrop-filter: blur(28px) saturate(170%); -webkit-backdrop-filter: blur(28px) saturate(170%);
+  box-shadow: inset 0 0 0 .5px var(--rim), inset 0 1px 0 var(--rim), 0 0 0 .5px var(--edge), var(--shadow); }
+/* the head capsule: icon, bold title, grey subtitle (the shape of a "doing X / checking Y" status) */
+.lead { width: 100%; display: flex; align-items: center; gap: 16px; padding: 14px 18px 14px 16px; }
+.lead .ic { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; position: relative; color: var(--ink); background: var(--chip); }
+.lead .ic svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.lead .tx { flex: 1; min-width: 0; }
+.lead .t { font-size: 15px; font-weight: 600; line-height: 1.3; letter-spacing: -.005em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.lead .t .partial { color: var(--ink-3); font-weight: 500; }
+.lead .s { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.lead .x { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-3); background: var(--chip); font-size: 14px; }
+
+/* listening: a soft red ring breathes around the mic */
+.rec .ic { color: var(--rec); }
+.rec .ic::before { content: ""; position: absolute; inset: -3px; border-radius: 50%; box-shadow: 0 0 0 2px var(--rec); opacity: .5; animation: breathe 1.4s ease-in-out infinite; }
+@keyframes breathe { 50% { transform: scale(1.12); opacity: 0; } }
+/* auto-send: the ring is the countdown */
+.counting .ic::before { animation: none; opacity: 1; box-shadow: none; inset: -4px;
+  background: conic-gradient(var(--rec) calc(var(--p) * 1turn), transparent 0); -webkit-mask: radial-gradient(circle, transparent 21px, #000 22px); mask: radial-gradient(circle, transparent 21px, #000 22px);
+  animation: count 3s linear infinite; }
+@property --p { syntax: "<number>"; inherits: false; initial-value: 1; }
+@keyframes count { from { --p: 1; } to { --p: 0; } }
+/* working: a teal arc orbits the icon */
+.busy .ic { color: var(--teal); }
+.busy .ic::before { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--teal); border-right-color: var(--teal); animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+.good .ic { color: var(--ok); }
+.bad .ic { color: #fff; background: var(--bad); }
+.shimmer { background: linear-gradient(90deg, var(--ink-2) 0 40%, var(--ink) 50%, var(--ink-2) 60% 100%) 0 0 / 250% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent; animation: shim 2.2s linear infinite; }
+@keyframes shim { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+
+/* the trail: small one-line capsules for what happened, older ones fading */
+.chip { display: flex; align-items: center; gap: 8px; padding: 7px 14px 7px 12px; font-size: 12px; color: var(--ink-2); background: var(--glass-2); border-radius: 999px; max-width: 92%; }
+.chip > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip .k { flex: none; font-size: 11px; width: 14px; text-align: center; }
+.chip .k.ok { color: var(--ok); }
+.chip code { font-size: 11.5px; color: var(--ink); }
+.chip.age1 { opacity: .78; } .chip.age2 { opacity: .55; transform: scale(.97); transform-origin: right; } .chip.age3 { opacity: .35; transform: scale(.94); transform-origin: right; }
+.chip.run { color: var(--ink); }
+.chip.run .k { color: var(--teal); }
+
+/* sub-agents and workers: a capsule each, with a progress ring */
+.agent { display: flex; align-items: center; gap: 12px; padding: 10px 16px 10px 12px; font-size: 12.5px; width: 88%; }
+.agent .ring { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--chip); border-top-color: var(--warn); animation: spin 1.4s linear infinite; }
+.agent.worker { border: 1px dashed var(--ink-3); }
+.agent .tx { min-width: 0; flex: 1; }
+.agent b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent small { display: block; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.agent .tag { flex: none; font-size: 10.5px; font-weight: 600; color: var(--ink-2); background: var(--chip); border-radius: 999px; padding: 1px 8px; }
+
+/* the answer: the one capsule that opens up */
+.reply { width: 100%; border-radius: 24px; padding: 14px 18px 16px; font-size: 14.5px; line-height: 1.5; }
+.reply p { margin: 0 0 8px; }
+.reply ul { margin: 0 0 8px; padding-left: 18px; }
+.reply :last-child { margin-bottom: 0; }
+.reply code { background: var(--chip); padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+.from { font-size: 11px; color: var(--ink-3); padding-right: 16px; margin-top: -4px; }
+.left { font: 600 18px/1 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; flex: none; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+  <symbol id="go" viewBox="0 0 24 24"><path d="M5 12h12M13 7l5 5-5 5"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
+  <symbol id="timer" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5"/></symbol>
+  <symbol id="repeat" viewBox="0 0 24 24"><path d="M17 3l3 3-3 3"/><path d="M4 12V10a4 4 0 0 1 4-4h12M7 21l-3-3 3-3"/><path d="M20 12v2a4 4 0 0 1-4 4H4"/></symbol>
+  <symbol id="bars" viewBox="0 0 24 24"><path d="M12 6v12M15.5 8v8M8.5 8v8M5 11v2M19 11v2"/></symbol>
+  <symbol id="wifi" viewBox="0 0 24 24"><path d="M4 9.5a12 12 0 0 1 16 0M7 13a7.5 7.5 0 0 1 10 0M10 16.5a3 3 0 0 1 4 0"/></symbol>
+</svg>
+
+<header class="page-head">
+  <div>
+    <h1>3 · Status Stack</h1>
+    <p>Not one window but a short stack of glass capsules hanging under Dispatch's lit menu bar item. The top capsule is always
+      “what's happening” (bold title, grey live step); tool calls drip below it as small pills that fade with age; workers get
+      their own capsules; only the answer opens into a card. <a href="index.html">All directions</a></p>
+  </div>
+  <div class="theme" role="group" aria-label="Theme">
+    <button data-t="">Auto</button><button data-t="light">Light</button><button data-t="dark">Dark</button>
+  </div>
+</header>
+
+<main class="board">
+  <section class="frame">
+    <h2>Listening</h2>
+    <p class="note">The transcript is the title (two lines, newest words kept); a red ring breathes round the mic.</p>
+    <div class="stage">
+      <div class="mb"><span class="item on"><svg><use href="#bars"/></svg></span><svg><use href="#wifi"/></svg><span>Sat Dec 26  9:41 PM</span></div>
+      <div class="stack">
+        <div class="cap lead rec">
+          <span class="ic"><svg><use href="#mic"/></svg></span>
+          <div class="tx"><div class="t">Make the HUD look more like Perplexity's <span class="partial">overlay but keep</span></div><div class="s">Listening · to dispatch</div></div>
+          <span class="x">✕</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>About to auto-send</h2>
+    <p class="note">The ring stops breathing and drains as the countdown.</p>
+    <div class="stage">
+      <div class="mb"><span class="item on"><svg><use href="#bars"/></svg></span><svg><use href="#wifi"/></svg><span>Sat Dec 26  9:41 PM</span></div>
+      <div class="stack">
+        <div class="cap lead rec counting">
+          <span class="ic"><svg><use href="#mic"/></svg></span>
+          <div class="tx"><div class="t">…overlay, but keep the tool call lines and the schedule cards</div><div class="s">Sending to dispatch in 1.5s</div></div>
+          <span class="x">✕</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Working</h2>
+    <p class="note">Head capsule: your prompt and the live step. Below, the last few tool calls fade out; workers sit in their own capsules.</p>
+    <div class="stage">
+      <div class="mb"><span class="item on"><svg><use href="#bars"/></svg></span><svg><use href="#wifi"/></svg><span>Sat Dec 26  9:41 PM</span></div>
+      <div class="stack">
+        <div class="cap lead busy">
+          <span class="ic"><svg><use href="#go"/></svg></span>
+          <div class="tx"><div class="t">Make the HUD look more like Perplexity's overlay but keep the tool call lines</div><div class="s shimmer">dispatch · running pytest tests/test_chat_js.py</div></div>
+        </div>
+        <div class="from">Office · 96% agree</div>
+        <div class="cap chip run"><span class="k">●</span><span>Bash <code>pytest tests/test_chat_js.py -q</code></span></div>
+        <div class="cap chip age1"><span class="k ok">✓</span><span>Edit <code>dispatch/static/hud.css</code></span></div>
+        <div class="cap chip age2"><span class="k ok">✓</span><span>Grep <code>"sched-"</code> in chat.css</span></div>
+        <div class="cap chip age3"><span class="k ok">✓</span><span>Read <code>dispatch/static/hud.css</code></span></div>
+        <div class="cap agent"><span class="ring"></span><div class="tx"><b>Survey HUD states</b><small>Explore · 42s · Read chat.js</small></div></div>
+        <div class="cap agent worker"><span class="ring"></span><div class="tx"><b>Research the overlay</b><small>1m 12s · WebSearch "Personal Computer overlay"</small></div><span class="tag">worker</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Answer</h2>
+    <p class="note">The head capsule turns green; the trail folds into one pill; the reply opens as the only card.</p>
+    <div class="stage">
+      <div class="mb"><span class="item on"><svg><use href="#bars"/></svg></span><svg><use href="#wifi"/></svg><span>Sat Dec 26  9:41 PM</span></div>
+      <div class="stack">
+        <div class="cap lead good">
+          <span class="ic"><svg><use href="#check"/></svg></span>
+          <div class="tx"><div class="t">Make the HUD look more like Perplexity's overlay but keep the tool call lines</div><div class="s">dispatch · done in 48s</div></div>
+          <span class="x">✕</span>
+        </div>
+        <div class="cap chip"><span class="k ok">✓</span><span>6 tool calls · 1 worker finished</span></div>
+        <div class="cap reply">
+          <p>Done. Each part of the HUD is now its own glass capsule, and the tool calls show as small pills that fade with age.</p>
+          <ul><li><b>3 files changed:</b> <code>hud.css</code>, <code>hud.js</code>, <code>chat.css</code></li><li>Tests pass (<code>41 passed</code>)</li></ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Failed</h2>
+    <p class="note">The capsule goes red and says why; what you said stays as the title.</p>
+    <div class="stage">
+      <div class="mb"><span class="item on"><svg><use href="#bars"/></svg></span><svg><use href="#wifi"/></svg><span>Sat Dec 26  9:41 PM</span></div>
+      <div class="stack">
+        <div class="cap lead bad">
+          <span class="ic"><svg><use href="#x"/></svg></span>
+          <div class="tx"><div class="t">Make the HUD look more like Perplexity's overlay but keep the tool call lines</div><div class="s" style="color:var(--bad)">Not sent · dispatch's tmux session isn't running</div></div>
+          <span class="x">✕</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="frame">
+    <h2>Notices</h2>
+    <p class="note">Each schedule event is its own capsule, newest on top, like stacked notifications.</p>
+    <div class="stage">
+      <div class="mb"><span class="item on"><svg><use href="#bars"/></svg></span><svg><use href="#wifi"/></svg><span>Sat Dec 26  9:41 PM</span></div>
+      <div class="stack">
+        <div class="cap lead good">
+          <span class="ic"><svg><use href="#timer"/></svg></span>
+          <div class="tx"><div class="t">Tea timer rang</div><div class="s">Timer · Kitchen · 4:05 PM</div></div>
+          <span class="x">✕</span>
+        </div>
+        <div class="cap lead">
+          <span class="ic"><svg><use href="#timer"/></svg></span>
+          <div class="tx"><div class="t">Pasta</div><div class="s">Timer · Kitchen · rings 9:49 PM</div></div>
+          <span class="left">7:42</span>
+        </div>
+        <div class="cap lead good" style="opacity:.8">
+          <span class="ic"><svg><use href="#repeat"/></svg></span>
+          <div class="tx"><div class="t">Morning brief ran</div><div class="s">→ notes · summarise today's calendar and mail · weekdays 7:30</div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  const btns = document.querySelectorAll('.theme button')
+  const setTheme = t => {
+    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme
+    btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === t)))
+    try { localStorage.setItem('hud-mock-theme', t) } catch (e) {}
+  }
+  btns.forEach(b => b.onclick = () => setTheme(b.dataset.t))
+  let saved = ''
+  try { saved = localStorage.getItem('hud-mock-theme') || '' } catch (e) {}
+  setTheme(saved)
+</script>
+</body>
+</html>

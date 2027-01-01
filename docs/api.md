@@ -8,6 +8,8 @@ model failed to load.
 
 - `POST /v1/audio/play` `{input, voice?, speed?, wait?=true, endpoint?}`: synthesise and play. Returns
   `{status: "done"}`, or `"queued"` with `wait: false`. Without `endpoint` it plays on the first endpoint.
+  While speaking output is muted it plays nothing and returns at once, with 200:
+  `{status: "muted", muted: true, message}`.
 - `POST /v1/audio/speech` `{input, voice?, speed?, response_format: pcm|wav}`: returns the audio and plays nothing.
 - `POST /v1/audio/stop`, `POST /v1/audio/chime` `{sound}`, `GET /v1/audio/voices`, `GET /health`.
 
@@ -20,13 +22,14 @@ Speech to a missing speaker fails with HTTP 500; it is never sent to another dev
 - `GET /v1/watchdog?limit=N`: the Activity tab's watchdog part (`watchdog.py`): its last check (`state`), its events oldest
   first (`events`, each `{t, level, kind, text}`, with `label` and `what` for an action), and `restarts` per job in the
   last day. Read from the files the watchdog writes, so it works without the service's own state.
-- `POST /v1/config` `{muted?, tts?, hud?, notes?: {folder, site}, home?: {url}}`. An endpoint's devices are changed with `POST /v1/endpoints/<id>`.
+- `POST /v1/config` `{muted?, speaking_muted?, tts?, hud?, notes?: {folder, site}, home?: {url}}`. An endpoint's devices are changed with `POST /v1/endpoints/<id>`.
+  `muted` is the microphones; `speaking_muted` (true or false) is what Dispatch says, on every endpoint (also in `/health`, and in `/status` under `tts`).
 - `POST /v1/audio/restart` (reopens all streams), `POST /v1/service/restart` (the service exits; the app starts it), `POST /v1/notes/restart` (the app restarts the companion site).
 
 ## Endpoints
 
 - `GET /v1/endpoints`
-- `POST /v1/endpoints` `{name, input?, output?, enabled?, echo_cancel?, preset? | permissions?, wake_phrases?}` (201). With no
+- `POST /v1/endpoints` `{name, input?, output?, enabled?, echo_cancel?, agent?, preset? | permissions?, wake_phrases?}` (201). With no
   preset or permissions, the endpoint is Public.
 - `POST /v1/endpoints/<id>`: permissions are merged. Refuses to save a listed wake phrase whose target the
   permissions don't allow, and says which.
@@ -35,21 +38,35 @@ Speech to a missing speaker fails with HTTP 500; it is never sent to another dev
 `echo_cancel` (false at first) turns [echo cancellation](architecture.md#echo-cancellation) on; a phone's endpoint refuses it. An
 endpoint's `state.echo` is `{state, message}`: `off`, `starting`, `on` or `error`.
 
-A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config.
+`agent` is the agent it uses, an action (`agent:@deep`), or empty. An action can name an agent (below): `agent:@deep`, `claude:@deep`, and
+`agent:@` for the default one.
+
+A `wake_phrases` entry is a phrase or `{phrase, action}`, as in the config. A pattern (`(hey|okay) claude`) is named as it is written.
 
 ## Voice
 
-- `GET` and `POST /v1/voice/settings` `{voice: {...}}`: checked before saving, 400 with `errors` if a value is bad.
+- `GET` and `POST /v1/voice/settings` `{voice: {...}}`: checked before saving, 400 with `errors` if a value is bad
+  (a wake phrase that can't be read as a pattern, say). `GET /status` has `voice.wake_hears`: for each wake phrase, a wording to `say` and what a pattern `hears`.
 - `POST /v1/voice/command` `{cmd}`: `toggle`, `listen`, `sleep`, `press`, `release`, `submit`, `cancel`,
   `wake-toggle`, and `mute` with `on`. While voice input is off, dictation commands return `{ok: false, ignored}`.
   Settings (auto-submit, sounds, the on-wake command) are changed with `POST /v1/voice/settings`.
+- `POST /v1/voice/send-heard` `{endpoint, listen, expect?}`: what that endpoint has heard is sent now, without its pause or submit word, as
+  if its talk button were let go. `listen` is the id of the listening, as its `voice`, `transcript` and `submitted` events have it (a `voice` event's
+  `listens` are all those under way). `expect`: the directory its agent must run in, 403 otherwise. Answers once it is done, with `{outcome}`: `sent`,
+  `command` (a session command), `empty` (nothing was heard), `dropped`, or `over` (that listening had ended: nothing was done). 504 when the endpoint's voice input doesn't answer.
 - `GET /v1/hold-key` (also `hold_key` in `/status`): hold to talk from the keyboard: `recording`, and `endpoints`, those with a microphone on this Mac: `id`,
   `name`, `enabled`, `keys` and their `label`, `alone` (modifiers only), `action`, the `actions` it can have and the `default`, `problem`,
   and `app` (`{state, message}`: what the menu bar's process says; `ready`, `off`, `permission` or `taken`; null: nothing).
   `POST /v1/hold-key` `{endpoint, enabled?, keys?, action?}` changes one's, 400 with `error` for what can't be, such as keys that
   another endpoint has on.
   `POST /v1/hold-key/record` `{on}`: the page is recording keys, so for 15 s a press starts nothing.
-- `GET /v1/agents` (each agent's directory, screen name and messages), `GET /v1/subagents` (the Agent tool's runs in
+- `GET /v1/agent-list` (also `agents` in `/status`): the agents of Settings: `agents`, each with `id`, `name`, `folder`, `model`, `effort`, `cache`,
+  `default`, `used` (what goes to it, in words), `target` (the action that sends to it), `place` (its `directory` everywhere else here), and
+  `found` for one that only a wake phrase's folder makes. `POST /v1/agent-list` `{name, folder, model?, effort?, cache?, default?}` adds one, `POST
+  /v1/agent-list/<id>` changes one (any of the same), and `DELETE /v1/agent-list/<id>` removes one and closes its session. 400 with `error` for what
+  can't be, 409 for one that is in use, works, or is the default of more than one, 404 for one that is gone.
+- `GET /v1/claude/models`: the models Claude Code offers, `{models: [{value, name, about, efforts}], default}`; 503 when it doesn't answer.
+- `GET /v1/agents` (each agent's directory, screen name and messages, and `places`: every agent's directory, name and wake phrase), `GET /v1/subagents` (the Agent tool's runs in
   each agent's session), `GET /v1/workers?directory=` (the `dispatch work` workers reporting to that agent, newest
   first: `id`, `title`, `label`, `status`, `doing` (its latest tool call or text), `started`, `ended`, `error`, ...),
   `GET /v1/workers/<id>` (one, with its session's transcript as `messages`, read as an agent's are, and `busy`),

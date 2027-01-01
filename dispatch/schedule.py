@@ -583,7 +583,7 @@ def cli(argv=None):
     add.add_argument("--label", "-l", help="what it's for (said when it rings)")
     add.add_argument("--prompt", "-p", help="a request to run when it's due, instead of ringing")
     add.add_argument("--target", "-t", help="where --prompt goes: home, agent (the endpoint's agent session), or "
-                                            "agent:<dir> (default: agent if the endpoint may use one, else home)")
+                                            "agent:<dir>, agent:@<agent> (default: agent if the endpoint may use one, else home)")
     lst = sub.add_parser("list", help="the entries")
     lst.add_argument("--done", action="store_true", help="also the finished ones, with their results")
     lst.add_argument("--json", action="store_true")

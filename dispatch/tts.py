@@ -5,6 +5,10 @@ within about 10 ms, and a speak request with wait=true returns once its audio ha
 all MLX work (MLX streams are per-thread); one writer thread owns the output device. Two FIFO queues mean generating
 a later job can overlap playing an earlier one, while the audio reaches the device in request order.
 
+While speaking output is muted (the setting speaking_muted) a job to be played is skipped in submit(), the one way in for
+everything Dispatch says: it is done at once, with nothing generated, played or kept for later. Speech only written to a
+file (capture) and chimes (audio.py) are not affected.
+
 A job whose output device is missing fails with OutputUnavailable: nothing is played anywhere else. A job for a web
 endpoint (its output is endpoints.web_device) goes to that endpoint's page instead, through web_sink (browser.py).
 """
@@ -52,6 +56,7 @@ class Job:
         self.t_req = time.time()
         self.done = threading.Event()
         self.cancelled = False  # set by stop_all(): nothing more is generated or written for it
+        self.skipped = False  # speaking output was muted when it was asked for: it is never played
         self.error = None
         self.samples = 0
         self.t_first = None
@@ -119,25 +124,40 @@ class TTS:
 
     # -- requests
 
+    def speaking_muted(self):
+        return bool(self.config is not None and self.config.get().get("speaking_muted"))
+
     def submit(self, job):
         if job.output is None:
             job.output = self.audio.primary_output() if self.audio is not None else None
-        # under live_lock, so a stop either sees the job (and cancels it) or runs before it is queued
+        # under live_lock, so a stop either sees the job (and cancels it) or runs before it is queued. The mute is read there
+        # too: it is set before its stop, so no job gets in between
         with self.live_lock:
+            if not job.capture and self.speaking_muted():
+                job.skipped = True
+                job.done.set()
+                log.info("job %d skipped: speaking output is muted", job.id)
+                return
             self.live.add(job)
             self.jobs.put(job)
 
-    def stop_all(self):
+    def stop_all(self, captures=True):
+        """Cut what is playing and drop what is queued. captures: also the jobs that are only written to a file."""
         with self.live_lock:
-            cancelled = list(self.live)
-            self.live.clear()
+            cancelled = [job for job in self.live if captures or not job.capture]
+            self.live.difference_update(cancelled)
             for job in cancelled:
                 job.cancelled = True
+            kept = []
             while True:
                 try:
-                    self.jobs.get_nowait()
+                    job = self.jobs.get_nowait()
                 except queue.Empty:
                     break
+                if not job.cancelled:
+                    kept.append(job)
+            for job in kept:
+                self.jobs.put(job)
         for job in cancelled:
             job.done.set()
         log.info("stop: %d job(s) cancelled", len(cancelled))

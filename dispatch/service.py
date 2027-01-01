@@ -13,6 +13,7 @@ Environment (for tests; the app sets none of these):
 import asyncio
 import json
 import os
+import queue
 import re
 import secrets
 import threading
@@ -27,9 +28,10 @@ from .browser import Browser, WebSink
 from .config import Config
 from .log import get
 from . import check as compare
-from . import asks, heard, held, hold_key, house, judge, places, quick, schedule, transcripts
+from . import agent_list, asks, claude_options, heard, held, hold_key, house, judge, places, quick, schedule, transcripts
 from .home import ask
 from .tts import TTS, Job
+from .voice import wake_pattern
 from .voice.pipeline import BLOCK_SEC, WakeRace
 from .voice.speech import Speech
 from .voice.targets import AgentRegistry, HomeTarget, QuickTarget, Targets, origin_tag
@@ -50,6 +52,7 @@ COMMANDS_LOCK = threading.Lock()
 SCHEDULE_EVENTS_KEEP = 30  # schedule events kept for the pages (GET /v1/schedule)
 PIPE_RETRY_SEC, PIPE_RETRY_MAX_SEC = 1.0, 60.0  # an endpoint's voice input starts again this long after an error
 PIPE_WELL_SEC = 60.0  # run this long, a restarted voice input is well: Status says OK, and the next delay is short again
+SEND_HEARD_SEC = 12.0  # the Send button for what an endpoint heard: its voice input hears the last word and sends by then
 TYPED_MAX = 2000  # characters of a prompt typed on a web endpoint's page (the companion site's text box)
 
 
@@ -102,7 +105,7 @@ class Service:
         self.pipes_lock = threading.Condition()  # held to change the three above; notified when a voice input is stopped
         self.ep_voice = {}  # endpoint id -> the voice state its pipeline last reported
         self.voice_state = {"state": "loading", "reason": "starting"}  # what the pages show: one state for all endpoints
-        self.agent_targets = AgentRegistry()  # the agent sessions, shared by every endpoint
+        self.agent_targets = AgentRegistry(lambda place: agent_list.for_place(self.config.get(), place))  # the agent sessions, shared by every endpoint
         self.quick = quick.Asker()  # quick questions (ask wake phrases), shared by every endpoint
         self.haiku = judge.Judge()  # Claude Haiku's check of the prompts that look like false wakes, shared by the rooms
         self.race = WakeRace()  # the room endpoints' wakes of one phrase, at about the same time: the loudest keeps it
@@ -159,7 +162,7 @@ class Service:
     def _keep_command(self, ev):
         """Keep a session command's latest event for the agent's conversation (commands): in the order they ended, and a
         cleared or new session starts without the earlier ones. On a phone's endpoint it is what a recording became."""
-        d = os.path.realpath(ev["directory"])
+        d = claude_options.real(ev["directory"])
         with COMMANDS_LOCK:
             kept = self.__dict__.setdefault("session_commands", {})
             rows = [r for r in kept.get(d, []) if r["id"] != ev["id"]]
@@ -176,7 +179,7 @@ class Service:
     def commands(self, d):
         """The session commands of the agent in directory d (their latest "command" events), oldest first."""
         with COMMANDS_LOCK:
-            return list(self.__dict__.get("session_commands", {}).get(os.path.realpath(d), []))
+            return list(self.__dict__.get("session_commands", {}).get(claude_options.real(d), []))
 
     def typed_slash(self, ep, d, text, emit, mac=False):
         """What to do with text typed to the agent in directory d, when it is a slash command (voice/slash_commands.py) ->
@@ -236,13 +239,16 @@ class Service:
         if self.models is None:
             shown = dict(self.loader)
         else:
-            listening = next((s for s in self.ep_voice.values() if s.get("state") == "listening"), None)
-            shown = dict(listening or state)
+            listening = [s for s in self.ep_voice.values() if s.get("state") == "listening"]
+            shown = dict(listening[0] if listening else state)
+            if ids := [s["listen"] for s in listening if s.get("listen")]:
+                shown["listens"] = ids  # every listening under way: the pages drop the words of one that isn't in it
         cfg = self.config.get()
         if not cfg["voice"]["enabled"] or cfg["muted"]:
             if shown.get("state") in ("idle", "listening"):
                 shown["state"] = "off"  # the apps show "off" for voice input that is switched off or muted
                 shown["reason"] = "muted" if cfg["muted"] else "voice input off"
+                shown.pop("listens", None)
         self.voice_state = {k: v for k, v in shown.items() if k != "event"}
         return {"event": "voice", **shown}
 
@@ -278,9 +284,23 @@ class Service:
             time.sleep(AGENT_POLL_SEC)
 
     def wake_actions(self):
-        """Every action a wake phrase has on any endpoint: each endpoint's own target, else the global default."""
+        """Every action a wake phrase has on any endpoint: each endpoint's own target, else the global default, with the agent
+        session it goes to (agent_list.settle), and one for each agent defined in Settings."""
         cfg = self.config.get()
-        return {w["action"] for ep in cfg["endpoints"] for w in endpoints.wake_phrases_for(ep, cfg["voice"]["wake_phrases"])}
+        return {w["action"] for ep in cfg["endpoints"] for w in agent_list.phrases_for(cfg, ep)} | {
+            agent_list.settle(cfg, agent_list.target(a)) for a in agent_list.stored(cfg)}
+
+    def agent_places(self):
+        """Where the agents are, each with its name in Settings and the first phrase that goes there (None: none does):
+        [{directory, name, phrase}]."""
+        from .voice import agent
+        cfg, found = self.config.get(), {}
+        names = {agent.directory(agent_list.settle(cfg, agent_list.target(a))): a["name"] for a in agent_list.rows(cfg)}
+        for ep in cfg["endpoints"]:
+            for w in agent_list.phrases_for(cfg, ep):
+                if agent.is_agent(w["action"]):
+                    found.setdefault(agent.directory(w["action"]), w["phrase"])
+        return [{"directory": d, "name": names.get(d), "phrase": found.get(d)} for d in dict.fromkeys([*found, *names])]
 
     def check_transcripts(self):
         """Report what the agents' Claude Code sessions (agent: wake phrases) said since last time."""
@@ -395,7 +415,7 @@ class Service:
 
     def asks_of(self, d):
         """{asks, held} of the agent in directory d and its workers, as the last asks event has them."""
-        ev = next((e for k, e in self.ask_events.items() if os.path.realpath(k) == os.path.realpath(d)), {})
+        ev = next((e for k, e in self.ask_events.items() if claude_options.real(k) == claude_options.real(d)), {})
         return {"asks": ev.get("asks", []), "held": ev.get("held", [])}
 
     def answer_ask(self, aid, given, directory=None, endpoint=None):
@@ -403,7 +423,7 @@ class Service:
         endpoint: the one it is answered on, the first (the Mac's own, as for desk_prompt) by default. PermissionError when that
         endpoint is muted or may not use the agent."""
         place = self.ask_places.get(aid)
-        if place is None or directory and os.path.realpath(place[0]) != os.path.realpath(directory):
+        if place is None or directory and claude_options.real(place[0]) != claude_options.real(directory):
             raise LookupError("That question is no longer open.")
         ep = self.endpoint(endpoint) if endpoint else self.primary()
         ok, cap = endpoints.check(ep, f"agent:{place[0]}") if ep else (False, "an agent")
@@ -447,14 +467,14 @@ class Service:
     def voice_for(self, ep):
         """The voice settings one endpoint's pipeline runs with: the shared ones, with the wake phrases it responds to.
         A web endpoint's continuous listening is its page's switch (browser.py), not the shared wake setting, and it has
-        a talk action for hold-to-talk (endpoints.talk_target)."""
-        v = self.config.get()["voice"]
-        phrases = v["wake_phrases"]
-        out = {**v, "wake_phrases": endpoints.wake_phrases_for(ep, phrases)}
+        a talk action for hold-to-talk (agent_list.talk_target)."""
+        cfg = self.config.get()
+        v = cfg["voice"]
+        out = {**v, "wake_phrases": agent_list.phrases_for(cfg, ep)}
         if endpoints.is_web(ep):
             out.pop("wake", None)
             out["false_wake_rules"] = False  # a phone is held or switched on by hand, and cancels its own echo
-            out["talk"] = endpoints.talk_target(ep, phrases)
+            out["talk"] = agent_list.talk_target(cfg, ep)
         return out
 
     def reply_output(self):
@@ -515,7 +535,7 @@ class Service:
 
         args = SimpleNamespace(name=ep["name"], partial_every=0.6, end_silence=0.8, idle_timeout=20, vad_threshold=0.5,
                                device=None, wake=[], submit_word="submit", terminal=None, agent_window=30,
-                               on_wake="", auto_submit="smart")
+                               auto_submit="smart")
         def origin():
             return (self.endpoint(eid) or ep)["name"]
 
@@ -533,6 +553,7 @@ class Service:
         pipe = pipeline.VoiceInput(args, emit, self.audio.mic(eid), self.models, target=target, play=play, say=say,
                                    permit=permit, keep=keep, race=None if endpoints.is_web(ep) else self.race)
         pipe.spoken = self.tts.spoken.since  # Dispatch's own voice, on any speaker: this microphone may hear it
+        pipe.stop_speech = self.stop_speaking
         pipe.key_speech = self.key_speech
         pipe.haiku, pipe.note_check = self.haiku, self.note_check
         pipe.endpoint, pipe.kept_audio = eid, self.speech.audio
@@ -708,6 +729,27 @@ class Service:
         pipe.cmds.put(cmd)
         return True
 
+    def send_heard(self, eid, listen, expect=None):
+        """The companion site's Send button: what endpoint eid has heard in the listening with this id (the listen of its
+        events) is sent now, without waiting for its pause or submit word (VoiceInput.send_heard). One that has ended does
+        nothing. expect: the directory its agent must run in, the conversation the page shows. -> {"outcome"}; LookupError for no such endpoint,
+        PermissionError for another agent, TimeoutError if its voice input doesn't answer."""
+        ep = self.endpoint(eid)
+        if ep is None:
+            raise LookupError(f"no endpoint {eid!r}")
+        state, pipe = self.ep_voice.get(eid) or {}, self.pipes.get(eid)
+        if pipe is None or state.get("state") != "listening" or state.get("listen") != listen:
+            return {"outcome": "over"}
+        where = state.get("agent")
+        if expect is not None and (not where or claude_options.real(where) != claude_options.real(expect)):
+            raise PermissionError(f"{ep['name']} isn't talking to the agent shown here")
+        answer = queue.Queue()
+        pipe.cmds.put({"cmd": "send-heard", "listen": listen, "done": answer.put})
+        try:
+            return {"outcome": answer.get(timeout=SEND_HEARD_SEC)}
+        except queue.Empty:
+            raise TimeoutError(f"{ep['name']} didn't say whether it was sent") from None
+
     # -- enrolled voices (voice/speaker.py): speech in another voice doesn't keep a prompt open
 
     def voices(self):
@@ -786,7 +828,7 @@ class Service:
     # -- a prompt typed on a web endpoint's page (the companion site's text box)
 
     def typed_target(self, eid, expect=None):
-        """Where text typed on a web endpoint's page goes: the endpoint's hold-to-talk action (endpoints.talk_target),
+        """Where text typed on a web endpoint's page goes: the endpoint's hold-to-talk action (agent_list.talk_target),
         which must be an agent the endpoint may use now (enabled, with the agent permission). The page can't choose
         another session. expect: the directory that agent must run in (the companion site only sends to the notes folder's
         agent). -> (endpoint, action, directory); LookupError for no such web endpoint, PermissionError if refused."""
@@ -794,7 +836,7 @@ class Service:
         ep = self.endpoint(eid)
         if ep is None or not endpoints.is_web(ep):
             raise LookupError(f"no web endpoint {eid!r}")
-        action = endpoints.talk_target(ep, self.config.get()["voice"]["wake_phrases"])
+        action = agent_list.talk_target(self.config.get(), ep)
         if not action or not agent.is_agent(action):
             raise PermissionError(f"{ep['name']} has no agent to send to")
         if not ep.get("enabled"):
@@ -803,8 +845,10 @@ class Service:
         if not ok:
             raise PermissionError(f"{ep['name']} may not use {cap}")
         d = agent.directory(action)
-        if expect is not None and os.path.realpath(d) != os.path.realpath(os.path.expanduser(str(expect))):
-            raise PermissionError(f"{ep['name']}'s agent doesn't run in {expect}")
+        if expect is not None and claude_options.real(d) != claude_options.real(expect):
+            other = agent_list.stored(self.config.get()) if ep.get("agent") else []
+            other = next((a["name"] for a in other if ep["agent"] == agent_list.target(a)), None)
+            raise PermissionError(f"{ep['name']}'s agent is {other}, not the one shown here" if other else f"{ep['name']}'s agent doesn't run in {expect}")
         return ep, action, d
 
     def typed_info(self, eid, expect=None):
@@ -869,8 +913,8 @@ class Service:
         LookupError for no such agent, PermissionError when refused."""
         from .voice import agent
         from .voice.launch import in_home
-        d = os.path.realpath(in_home(str(d or "")))
-        known = {os.path.realpath(agent.directory(a)) for a in self.wake_actions() if agent.is_agent(a)}
+        d = claude_options.real(in_home(str(d or "")))
+        known = {claude_options.real(agent.directory(a)) for a in self.wake_actions() if agent.is_agent(a)}
         if d not in known:
             raise LookupError(f"no agent runs in {d}")
         ep = self.primary()
@@ -1049,13 +1093,20 @@ class Service:
             return "home"
         if t.lower() == "agent":
             cfg = self.config.get()
-            phrases = endpoints.wake_phrases_for(ep, cfg["voice"]["wake_phrases"]) if ep else []
+            phrases = agent_list.phrases_for(cfg, ep) if ep else []
             found = next((w["action"] for w in phrases + cfg["voice"]["wake_phrases"] if agent.is_agent(w["action"])), None)
-            if not found:
+            if found:
+                return agent_list.written(found)
+            usual = agent_list.default(cfg)
+            if usual is None:
                 raise ValueError("no agent wake phrase to send it to: give the target as agent:<dir>")
-            return found
+            return agent_list.target(usual)
         if agent.is_agent(t):
-            if not os.path.isdir(agent.directory(t)):
+            what = t.split(":", 1)[1].strip()
+            if what.startswith("@"):
+                if agent_list.find(self.config.get(), t) is None:
+                    raise ValueError(f"there is no agent {what}")
+            elif not os.path.isdir(agent.directory(t)):
                 raise ValueError(f"no directory {t.split(':', 1)[1]}")
             return t
         raise ValueError(f"a scheduled prompt goes to home or agent, not {t!r}")
@@ -1136,12 +1187,15 @@ class Service:
         listening. An action runs its prompt as if said on the endpoint, if the endpoint may still do that. Returns the
         result, or None when a home request's reply comes later (recorded then)."""
         ep = self.endpoint(e.get("endpoint"))
+        if e.get("target"):  # the session it goes to by the settings as they are now
+            e = {**e, "target": agent_list.settle(self.config.get(), e["target"])}
         output = (ep or self.primary() or {}).get("output")
         if e["action"] != "prompt":
             label = e.get("label")
             if label:  # a wake phrase said aloud would wake the mic that hears it
                 for w in self.config.get()["voice"]["wake_phrases"]:
-                    label = re.sub(rf"\b{re.escape(w['phrase'])}\b", "", label, flags=re.I)
+                    p = w["phrase"]
+                    label = re.sub(wake_pattern.regex(p) if wake_pattern.is_pattern(p) else rf"\b{re.escape(p)}\b", "", label, flags=re.I)
                 label = " ".join(label.split()) or None
             text = schedule.done_text({**e, "label": label}, late)
             log.info("schedule %s: %s (%.0f s late) on %s", e["id"], text, late, output)
@@ -1227,6 +1281,24 @@ class Service:
 
     # -- TTS
 
+    def stop_speaking(self, captures=True):
+        """Stop what is being said and drop what is queued, on every speaker and phone: for a wake phrase, Stop speaking and the
+        mute alike. It only marks the jobs, and the speech engine's own threads cut the sound, so it doesn't hold up listening.
+        captures: also speech that is only written to a file. -> how many jobs it stopped."""
+        return self.tts.stop_all(captures)
+
+    def set_speaking_muted(self, on):
+        """Pause speaking output on every endpoint, or play it again. What is being said stops at once, and nothing said while
+        it is paused is kept for later: tts.TTS.submit skips it. A phone's speech is dropped too, also what is held for a page
+        that isn't open, or was just sent to it."""
+        self.config.update({"speaking_muted": bool(on)})  # first: from here on submit refuses
+        if on:
+            self.stop_speaking(captures=False)
+            for sink in list(self.web_sinks.values()):
+                sink.cut()
+        log.info("speaking output %s", "muted" if on else "unmuted")
+        self.settings_changed()
+
     def speaking(self):
         return any(not j.capture for j in list(self.tts.live))
 
@@ -1246,9 +1318,12 @@ class Service:
             "service": {"version": __version__, "pid": os.getpid(), "started": self.started,
                         "uptime": round(time.time() - self.started, 1)},
             "tts": {"ready": self.tts.ready.is_set(), "mute": self.tts.mute, "queued": self.tts.queued(),
-                    "speaking": self.speaking(), "voice": cfg["tts"], "load_error": str(self.tts.load_error or "") or None},
+                    "speaking": self.speaking(), "speaking_muted": cfg["speaking_muted"], "voice": cfg["tts"], "load_error": str(self.tts.load_error or "") or None},
             "voice": {**self.voice_state, "loaded": self.models is not None, "enabled": v["enabled"],
                       "muted": cfg["muted"], "wake_phrases": v["wake_phrases"],
+                      # for the Settings page, in the same order: a wording to say, and what a pattern hears (none: a plain phrase)
+                      "wake_hears": [{"say": wake_pattern.example(p), "hears": wake_pattern.spoken(p) if wake_pattern.is_pattern(p) else []}
+                                     for p in (w["phrase"] for w in v["wake_phrases"])],
                       "submit_word": v["submit_word"], "auto_submit": v["auto_submit"],
                       "agent_window": v["agent_window"], "terminal": v["terminal"],
                       "terminals": launch_terminals(), "sounds": SYSTEM_SOUNDS},
@@ -1256,13 +1331,15 @@ class Service:
             "audio": audio,
             "permissions": permissions(),
             "hold_key": self.hold_key.info(),
+            "agents": agent_list.info(cfg, self.__dict__["schedule"].list() if "schedule" in self.__dict__ else ()),
             "speech": self.speech.info(),
             "config": cfg,
         }
 
     def health(self):
         return {"ready": self.tts.ready.is_set(), "mute": self.tts.mute, "queued": self.tts.queued(),
-                "voice": self.voice_state.get("state"), "muted": self.config.get()["muted"]}
+                "voice": self.voice_state.get("state"), "muted": self.config.get()["muted"],
+                "speaking_muted": self.config.get()["speaking_muted"]}
 
 
 SYSTEM_SOUNDS = sorted(f[:-len(".aiff")] for f in os.listdir("/System/Library/Sounds") if f.endswith(".aiff")) \

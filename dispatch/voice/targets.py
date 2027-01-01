@@ -6,6 +6,8 @@ import secrets
 import threading
 import time
 
+from .. import claude_options
+
 
 def origin_tag(name):
     """The words that open a prompt sent to Claude, naming the endpoint (room) it was said on; "" when unknown."""
@@ -31,10 +33,11 @@ class AppTarget:
         """Type into the app the action names from now on: TYPE (or None) is the app in front, "claude:<dir>"
         a new Claude Code window there. True if that's somewhere new, so what was dictated stays behind."""
         if self.launch.is_launch(action or ""):
+            options = claude_options.given(claude_options.split(action)[1])
             self.app = self.terminal or self.launch.system_terminal()
             self.launched = True
             try:
-                self.opening = self.launch.open_session(self.launch.directory(action), self.app)
+                self.opening = self.launch.open_session(self.launch.directory(action), self.app, *([options] if options else []))
             except OSError as e:
                 self.emit({"event": "error", "message": f"can't open a terminal: {e}"})
                 self.app = None
@@ -144,7 +147,7 @@ class AgentTarget:
         def report(state, title=None, spoken=None, detail="", session=None):
             emit({"event": "command", "id": cid, "step": next(steps), "command": cmd.kind, "state": state,
                   "title": title or spec.doing, "detail": detail, "spoken": spoken or "", "said": said,
-                  "directory": self.agent.path, "session": session, "at": time.time()})
+                  "directory": self.agent.place, "session": session, "at": time.time()})
             if spoken:
                 say(spoken)
 
@@ -200,10 +203,11 @@ class AgentTarget:
 
 
 class AgentRegistry:
-    """The agent sessions dictation can go to: one AgentTarget per directory, shared by every endpoint, since a session
-    is one conversation however many endpoints talk to it."""
+    """The agent sessions dictation can go to: one AgentTarget per directory (or place, claude_options.py), shared by every endpoint, since a
+    session is one conversation however many endpoints talk to it. options: see agent.Agent."""
 
-    def __init__(self):
+    def __init__(self, options=None):
+        self.options = options
         self.targets = {}  # directory -> AgentTarget, kept so each keeps its thread
         self.lock = threading.Lock()
 
@@ -211,7 +215,7 @@ class AgentRegistry:
         from . import agent
         with self.lock:
             if path not in self.targets:
-                self.targets[path] = AgentTarget(agent.Agent(path, window), emit)
+                self.targets[path] = AgentTarget(agent.Agent(path, window, options=self.options), emit)
             self.targets[path].agent.window = window  # the setting may have changed since the session's first prompt
             return self.targets[path]
 
@@ -356,9 +360,9 @@ class Targets:
         return self.current is self.quick
 
     def agent_dir(self):
-        """The directory of the agent session dictation goes to, or None."""
+        """The directory (place) of the agent session dictation goes to, or None."""
         target = getattr(self.current, "agent", None)
-        return target.path if target is not None else None
+        return target.place if target is not None else None
 
     def command(self, cmd, **how):
         """Do a session command on the agent dictation goes to (AgentTarget.command)."""

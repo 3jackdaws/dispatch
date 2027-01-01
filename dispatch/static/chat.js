@@ -64,6 +64,12 @@
       .filter(Boolean).join(' · ')
   }
 
+  // What an agent is called here: its folder's name, or its own when it is another one in that folder ("/x/notes [agent=sonnet]")
+  function agentName (dir) {
+    const own = / \[agent=([^\]]+)\]$/.exec(dir)
+    return own ? own[1] : dir.replace(/\/+$/, '').split('/').pop() || dir
+  }
+
   // The HUD for dictating to an agent: null (hidden) or {state, where, dir, endpoint, text, partial, sendAt, from,
   // replies, earlier, cards, picked, busy, session, message}. session: the agent's Claude Code session its replies are
   // from; endpoint: the id of the endpoint (room) it's said in, whose voice level the HUD shows; from: where the
@@ -83,7 +89,7 @@
     switch (ev.event) {
       case 'voice':
         if (ev.state === 'listening' && ev.agent) {
-          const where = ev.agent.replace(/\/+$/, '').split('/').pop() || ev.agent
+          const where = agentName(ev.agent)
           if (state === 'listening') return { ...hud, where }
           const before = hud || closed
           const same = before && sameDir(before.dir, ev.agent)
@@ -148,7 +154,7 @@
     const e = ev.entry || {}
     const idle = !hud || hud.state === 'notice' || hud.state === 'failed' || (hud.state === 'sent' && !hudThinking(hud))
     if (ev.event === 'ran' && ev.directory && idle) {
-      const where = ev.directory.replace(/\/+$/, '').split('/').pop()
+      const where = agentName(ev.directory)
       const keep = hud && hud.state === 'sent' && sameDir(hud.dir, ev.directory)
       return {
         state: 'sent', where, dir: ev.directory, text: e.prompt || '', partial: '', replies: [], picked: false,
@@ -176,7 +182,7 @@
     const earlier = !same ? [] : [...before.earlier, ...(before.state === 'sent' && before.text
       ? [{ role: 'user', text: before.text, time: before.at }, ...before.replies] : [])]
     return {
-      state: 'command', command: ev, where: ev.directory.replace(/\/+$/, '').split('/').pop() || ev.directory, dir: ev.directory,
+      state: 'command', command: ev, where: agentName(ev.directory), dir: ev.directory,
       endpoint: ev.endpoint || null, text: '', partial: '', replies: [], earlier: commandEarlier(earlier, ev), cards: [],
       session: same ? before.session : null, at: new Date(ev.at * 1000).toISOString()
     }
@@ -202,7 +208,7 @@
   function hudAsks (hud, asks, dir) {
     if (hud && hud.state === 'asks') return asks.length ? hud : null
     if (hud || !asks.length) return hud
-    return { state: 'asks', where: dir.replace(/\/+$/, '').split('/').pop(), dir, text: '', partial: '', replies: [], earlier: [], cards: [] }
+    return { state: 'asks', where: agentName(dir), dir, text: '', partial: '', replies: [], earlier: [], cards: [] }
   }
 
   // How long the HUD stays up as it is, in ms (null: until something changes): long enough to read the reply.

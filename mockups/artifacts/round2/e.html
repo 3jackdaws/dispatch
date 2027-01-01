@@ -1,0 +1,335 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Artifacts E: Filmstrip</title><style>/* the site's own colours and glass (app.css, glass.css, mac-window.css) */
+:root { color-scheme: light dark;
+  --bg: light-dark(#f1f2ee, #121514); --well: light-dark(#fff, #1b1f1d); --well-2: light-dark(#f7f8f5, #171a19);
+  --rim: light-dark(rgba(20,30,25,.09), rgba(255,255,255,.07)); --rim-2: light-dark(rgba(20,30,25,.14), rgba(255,255,255,.12));
+  --ink: light-dark(#1b2320, #e8ece9); --ink-2: light-dark(#4f5b56, #a5b0ab); --ink-3: light-dark(#626d67, #97a29d);
+  --teal: light-dark(#0b6f6a, #4fd1c5); --teal-soft: light-dark(#dff1ee, rgba(79,209,197,.13)); --on-teal: light-dark(#fff, #06201e);
+  --bad: light-dark(#b52f26, #ff7d74); --warm: light-dark(#a8500f, #ffb076); --warm-soft: light-dark(#fdebdb, rgba(255,160,90,.14));
+  --violet: light-dark(#6a48b5, #b9a2f0); --violet-soft: light-dark(#ece6f9, rgba(170,140,240,.15));
+  --g-page: light-dark(rgba(255,255,255,.62), rgba(46,52,50,.64)); --g-rim: light-dark(rgba(255,255,255,.75), rgba(255,255,255,.26));
+  --g-line: light-dark(rgba(20,30,25,.13), rgba(255,255,255,.1)); --g-shade: light-dark(rgba(20,30,25,.16), rgba(0,0,0,.45));
+  --g-sel: light-dark(rgba(255,255,255,.78), rgba(255,255,255,.13)); --g-blur: blur(14px) saturate(1.7);
+  --g-edge: inset 0 0 0 1px var(--g-line), inset 0 1.5px 1px -.5px var(--g-rim), inset 0 0 10px -3px var(--g-rim), 0 3px 12px var(--g-shade);
+  --card: color-mix(in srgb, var(--well) 92%, transparent); --lift: inset 0 0 0 1px var(--rim), 0 1px 2px light-dark(rgba(20,30,25,.05), transparent), 0 8px 22px -12px light-dark(rgba(20,30,25,.22), rgba(0,0,0,.6));
+  --mono: ui-monospace, "SF Mono", Menlo, monospace; }
+:root[data-theme="light"] { color-scheme: light; } :root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; } html, body { height: 100%; margin: 0; }
+body { position: relative; overflow: hidden; background: var(--bg); color: var(--ink); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.num { font-variant-numeric: tabular-nums; } h2, h3, p { margin: 0; }
+.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.meta { font-size: 12.5px; color: var(--ink-3); }
+.scene { position: absolute; inset: 0; z-index: -1; background:
+  radial-gradient(110% 46% at 0% 100%, light-dark(#8fd6c9, #145a54), transparent 72%),
+  radial-gradient(90% 40% at 100% 74%, light-dark(#f7c79f, #5c3a20), transparent 72%),
+  radial-gradient(85% 42% at 0% 48%, light-dark(#c9bdf3, #37306a), transparent 74%); }
+.sys { position: absolute; z-index: 9; top: 0; left: 0; right: 0; height: 54px; padding: 20px 34px 0 44px; display: flex; justify-content: space-between; font: 600 16px/20px -apple-system, system-ui; pointer-events: none; }
+.sys::after { content: ""; width: 25px; height: 12px; margin-top: 4px; border-radius: 4px; background: currentColor; }
+.sys i { position: absolute; left: 50%; top: 13px; width: 120px; height: 35px; margin-left: -60px; border-radius: 20px; background: #000; }
+#page { position: absolute; inset: 0; overflow: auto; scrollbar-width: none; padding: 116px 16px 112px; }
+.edge { position: absolute; z-index: 2; left: 0; right: 0; top: 0; height: 122px; pointer-events: none; background: var(--bg); -webkit-mask: linear-gradient(#000 84px, rgba(0,0,0,.85) 102px, transparent); mask: linear-gradient(#000 84px, rgba(0,0,0,.85) 102px, transparent); }
+.top { position: absolute; z-index: 3; left: 16px; right: 16px; top: 62px; height: 44px; display: flex; align-items: center; gap: 10px; }
+.top h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -.02em; flex: 1; }
+.round { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--well) 90%, transparent); box-shadow: var(--g-edge); flex: none; }
+.glass { background: var(--g-page); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); box-shadow: var(--g-edge); }
+.find { display: none; }
+.tabs { position: absolute; z-index: 5; left: 16px; right: 16px; bottom: 22px; height: 60px; padding: 4px; border-radius: 30px; display: flex; }
+.tabs span { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; border-radius: 26px; font-size: 10.5px; font-weight: 600; color: light-dark(#36413c, #d3dbd7); }
+.tabs svg.i { width: 24px; height: 24px; } .tabs .on { background: var(--g-sel); color: light-dark(#07625e, #7feadf); box-shadow: inset 0 0 0 .5px var(--g-line); }
+.side { display: none; }
+.well { background: var(--card); border-radius: 20px; box-shadow: var(--lift); overflow: hidden; }
+.sec { display: flex; align-items: baseline; gap: 8px; margin: 22px 4px 9px; font-size: 16px; font-weight: 680; letter-spacing: -.01em; }
+.sec .meta { font-weight: 450; letter-spacing: 0; } .sec button { margin-left: auto; font-size: 13.5px; font-weight: 600; color: var(--teal); }
+.x { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-3); flex: none; } .x svg.i { width: 15px; height: 15px; } .x:hover { background: var(--teal-soft); color: var(--bad); }
+/* rings */
+.ring { position: relative; flex: none; width: var(--d); height: var(--d); display: grid; place-items: center; color: var(--k); }
+.ring > svg.r { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); fill: none; stroke-width: var(--w, 3); }
+.ring svg.r circle { stroke: color-mix(in srgb, var(--k) 18%, transparent); } .ring svg.r circle + circle { stroke: var(--k); stroke-linecap: round; }
+.timer { --k: var(--teal); --s: var(--teal-soft); } .alarm { --k: var(--violet); --s: var(--violet-soft); } .action { --k: var(--warm); --s: var(--warm-soft); }
+/* little drawings of what is in a file */
+.th { position: relative; overflow: hidden; background: light-dark(#fbfbf8, #232826); color: light-dark(#2b3531, #ccd5d0); display: block; container-type: size; }
+.th.md > span, .th.pdf > span { display: block; padding: 9cqw 9cqw 0; font-size: 5.4cqw; line-height: 1.5; } .th b { display: block; font-size: 8.4cqw; line-height: 1.2; margin-bottom: 3cqw; letter-spacing: -.01em; }
+.th u { display: block; text-decoration: none; white-space: nowrap; } .th u::before { content: ""; display: inline-block; width: 4cqw; height: 4cqw; margin-right: 2.6cqw; border: .6cqw solid currentColor; border-radius: 1.2cqw; opacity: .5; vertical-align: -.4cqw; } .th u.d::before { background: var(--teal); border-color: var(--teal); opacity: 1; }
+.th.pdf > span { border-top: 3cqw solid #c8463d; } .th.pdf s { display: block; height: 2.2cqw; margin: 3.2cqw 0; border-radius: 2cqw; background: currentColor; opacity: .2; }
+.th.code { background: light-dark(#26302c, #0e1211); color: #cfe0d8; } .th.code > span { display: block; padding: 8cqw; font: 4.9cqw/1.6 var(--mono); white-space: pre; } .th.code em { font-style: normal; color: #7feadf; } .th.code i { font-style: normal; color: #ffb98a; }
+.th > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.th.mini.md > span, .th.mini.code > span, .th.mini.pdf > span { zoom: 1.7; } .th .plan { display: none; }
+.th.mini { width: 46px; height: 46px; border-radius: 11px; box-shadow: inset 0 0 0 1px var(--rim-2); flex: none; } .th.mini::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--rim-2); }
+/* a file, opened */
+.reader { font-size: 16px; line-height: 1.6; } .reader h2 { font-size: 27px; line-height: 1.2; letter-spacing: -.02em; margin: 2px 0 12px; } .reader h3 { font-size: 18px; margin: 22px 0 6px; }
+.reader .where { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 14px; } .reader .big { width: 100%; aspect-ratio: 4/3; border-radius: 16px; box-shadow: inset 0 0 0 1px var(--rim-2); margin: 4px 0 14px; }
+.reader li { list-style: none; display: flex; gap: 10px; padding: 3px 0; } .reader ul { margin: 0; padding: 0; } .reader li::before { content: ""; width: 17px; height: 17px; margin-top: 4px; border-radius: 5px; border: 1.5px solid var(--ink-3); flex: none; } .reader li.d::before { background: var(--teal); border-color: var(--teal); } .reader li.d { color: var(--ink-3); }
+#over { position: absolute; inset: 0; z-index: 4; overflow: auto; background: var(--bg); padding: 116px 16px 112px; } #over[hidden] { display: none; } #over .reader { padding: 18px; } #over .back { position: absolute; top: 62px; left: 16px; z-index: 3; }
+#toast { position: absolute; z-index: 20; left: 16px; right: 16px; bottom: 94px; max-width: 380px; margin: 0 auto; height: 50px; padding: 0 20px; border-radius: 25px; display: flex; align-items: center; gap: 12px; background: var(--ink); color: var(--bg); box-shadow: 0 6px 24px rgba(0,0,0,.25); } #toast[hidden] { display: none; } #toast button { margin-left: auto; font-weight: 650; color: light-dark(#7fe3da, #075e5a); }
+.ringing { animation: shake .5s ease-in-out infinite alternate; } @keyframes shake { from { transform: rotate(-.5deg); } to { transform: rotate(.5deg); } }
+@media (prefers-reduced-motion: reduce) { .ringing { animation: none; } }
+/* an unfolded phone */
+@media (min-width: 640px) { .sys { display: none; }
+  .edge { height: 76px; -webkit-mask: linear-gradient(#000 38px, rgba(0,0,0,.85) 54px, transparent); mask: linear-gradient(#000 38px, rgba(0,0,0,.85) 54px, transparent); } .top { top: 10px; }
+  #page { padding-top: 66px; } .tabs { right: auto; width: 368px; bottom: 14px; } #over { padding-top: 66px; } #over .back { top: 10px; } }
+/* Dispatch.app's window: the menu is the Mac's own glass, the page under the toolbar */
+@media (min-width: 1000px) {
+  .tabs, .scene { display: none; }
+  body::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 248px; }
+  .side { position: absolute; z-index: 5; left: 8px; top: 8px; bottom: 8px; width: 232px; border-radius: 18px; padding: 44px 10px 14px; display: flex; flex-direction: column; gap: 2px; font-size: 14px; font-weight: 500; color: light-dark(#2f3935, #dde4e0); overflow: hidden; isolation: isolate; box-shadow: 0 2px 10px var(--g-shade), inset 0 0 0 .5px var(--g-line);
+    background: linear-gradient(165deg, light-dark(#fbe3cc, #43301f), light-dark(#f8d3e6, #3f2738) 38%, light-dark(#dcd6fb, #2b2750) 64%, light-dark(#c8ebe6, #14403c)); }
+  .side::before { content: ""; position: absolute; left: 16px; top: 17px; width: 12px; height: 12px; border-radius: 6px; background: #ff5f57; box-shadow: 20px 0 #febc2e, 40px 0 #28c840; }
+  .side p { display: flex; align-items: center; gap: 10px; padding: 10px 8px 16px; font-size: 15px; font-weight: 700; } .side p b { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: light-dark(#07625e, #7feadf); color: light-dark(#fff, #06201e); } .side p svg { width: 16px; height: 16px; }
+  .side span { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border-radius: 9px; } .side span svg { width: 17px; height: 17px; } .side .on { background: light-dark(rgba(255,255,255,.66), rgba(255,255,255,.13)); box-shadow: inset 0 0 0 .5px var(--g-line); color: var(--ink); } .side .on svg { color: light-dark(#07625e, #7feadf); }
+  .side small { padding: 18px 10px 6px; font-size: 11.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; } .side .end { margin-top: auto; } .side .foot { font-size: 12.5px; border-top: 1px solid var(--g-line); border-radius: 0; padding-top: 6px; } .side .foot::before { content: ""; width: 7px; height: 7px; margin: 0 5px; border-radius: 4px; background: #1d8a4e; }
+  .edge { left: 248px; } .top { left: 272px; right: 20px; top: 12px; height: 36px; } .top h1 { font-size: 18px; font-weight: 650; letter-spacing: 0; }
+  .round { width: 36px; height: 36px; } .round svg { width: 18px; height: 18px; } .lens { display: none; }
+  .find { display: flex; align-items: center; gap: 8px; width: 238px; height: 36px; padding: 0 12px; border-radius: 18px; color: var(--ink-3); } .find svg { width: 16px; height: 16px; } .find kbd { margin-left: auto; font: 600 11px var(--mono); }
+  #page { left: 248px; padding: 66px 24px 28px; } #over { left: 248px; padding: 66px 24px 28px; } #over .reader { max-width: 820px; margin: 0 auto; padding: 28px; } #over .back { left: 20px; top: 12px; } #toast { left: 248px; bottom: 22px; }
+}
+.th.mini b { font-size: 8.4cqw !important; line-height: 1.2 !important; font-weight: 700 !important; }
+/* round two's shared parts: A's list, switch and right panel, B's cards */
+.switch { display: flex; padding: 4px; border-radius: 24px; background: light-dark(rgba(20,30,25,.07), rgba(255,255,255,.07)); }
+.switch button { flex: 1; height: 40px; border-radius: 20px; display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.switch .on { background: light-dark(#fff, #3a4340); color: var(--ink); box-shadow: 0 1px 2px var(--g-shade), 0 4px 12px -4px var(--g-shade); } .switch i { font-style: normal; font-weight: 600; font-size: 13.5px; color: var(--k); }
+.chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 10px -16px 0; padding: 4px 16px; } .chips button { flex: none; height: 36px; padding: 0 13px; border-radius: 18px; font-size: 14.5px; font-weight: 550; color: var(--ink-2); } .chips [aria-pressed="true"] { background: var(--teal-soft); color: var(--teal); font-weight: 620; }
+.fr { display: flex; align-items: center; gap: 13px; width: 100%; padding: 10px 14px 10px 11px; min-height: 66px; position: relative; } .fr + .fr::before, .sr + .sr::before { content: ""; position: absolute; top: 0; left: 70px; right: 0; border-top: 1px solid var(--rim); }
+.fr > span:nth-child(2) { flex: 1; min-width: 0; display: block; } .fr b, .sr b { display: block; font-weight: 580; font-size: 15.5px; } .fr .meta { display: block; } .fr > .meta { flex: none; } .fr.on { background: var(--teal-soft); } .fr:focus-visible { outline-offset: -3px; border-radius: 20px; }
+.sr { display: flex; align-items: center; gap: 13px; padding: 10px 6px 10px 11px; min-height: 68px; position: relative; } .sr .m { flex: 1; min-width: 0; } .sr .m .meta { display: block; } .sr .l { text-align: right; font-weight: 600; font-size: 17px; letter-spacing: -.01em; } .sr .l .meta { display: block; font-weight: 450; letter-spacing: 0; } .sr .x { width: 44px; height: 44px; margin-left: -8px; } .tile { width: 46px; height: 46px; border-radius: 11px; display: grid; place-items: center; background: var(--s); color: var(--k); flex: none; }
+.none { text-align: center; color: var(--ink-3); padding: 70px 0; }
+.gal { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.card { display: flex; flex-direction: column; background: var(--card); border-radius: 20px; box-shadow: var(--lift); overflow: hidden; min-width: 0; transition: transform .18s; } .card:active { transform: scale(.985); }
+.card .th { height: 124px; width: 100%; border-bottom: 1px solid var(--rim); } .card .c { display: block; padding: 10px 13px 12px; min-width: 0; width: 100%; } .card b { display: block; font-weight: 600; line-height: 1.3; } .card .meta { display: block; }
+.card.wide { grid-column: 1 / -1; } .card.wide .th { height: 168px; } .card.wide .th.md > span { font-size: 12px; padding: 18px 20px 0; line-height: 1.7; } .card.wide .plan { display: block; left: auto; right: 14px; top: 14px; width: 43%; height: calc(100% - 28px); } .card.wide .th.md b { font-size: 19px; margin-bottom: 6px; } .card.wide .th.md u::before { width: 11px; height: 11px; border-width: 1.5px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
+.reader h2 { margin: 0 0 4px; } .reader .where { display: block; margin-bottom: 18px; } .reader ul { margin: 14px 0; } .reader p + .th.big { margin-top: 0; }
+.src { margin: 0; padding: 20px; border-radius: 16px; background: light-dark(#26302c, #0e1211); color: #cfe0d8; font: 13.5px/1.7 var(--mono); overflow-x: auto; box-shadow: inset 0 0 0 1px var(--rim-2); } .src em { font-style: normal; color: #7feadf; } .src i { font-style: normal; color: #ffb98a; }
+.desk { padding: 26px 0 0; border-radius: 16px; background: var(--rim); overflow: hidden; } .desk .th { width: 240px; max-width: 70%; aspect-ratio: 4/5; margin: 0 auto; border-radius: 6px 6px 0 0; box-shadow: var(--lift); }
+.backto { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin: -6px 0 6px -4px; padding-right: 12px; font-weight: 600; color: var(--teal); }
+.in { animation: in .24s ease-out; } @keyframes in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .in { animation: none; } .card { transition: none; } }
+.scroll { scrollbar-width: none; }
+#over { padding: 0; overflow: hidden; } #over .scroll { position: absolute; inset: 0; overflow: auto; padding: 124px 20px 112px; } #over .reader { padding: 0; }
+/* alone on a real phone there is no drawn status bar */
+@media (max-width: 639px) { :root:not([data-frame]) { .sys { display: none; } .edge { height: 76px; -webkit-mask: linear-gradient(#000 42px, rgba(0,0,0,.85) 58px, transparent); mask: linear-gradient(#000 42px, rgba(0,0,0,.85) 58px, transparent); } .top { top: 12px; } #page { padding-top: 68px; } #over .back { top: 12px; } #over .scroll { padding-top: 76px; } .tabs { bottom: 14px; } }
+  .reading > .tabs { display: flex; } }
+@media (hover: hover) { .card:hover { transform: translateY(-2px); } .chips button:hover { background: var(--rim); } .chips [aria-pressed="true"]:hover { background: var(--teal-soft); } .fr:hover:not(.on) { background: color-mix(in srgb, var(--teal-soft) 45%, transparent); } }
+@media (min-width: 640px) {
+  #page { overflow: hidden; padding: 0; } .edge { z-index: 2; }
+  .top .switch { position: absolute; left: calc(42% + 2px - 16px); width: 250px; padding: 3px; } .top .switch button { height: 38px; font-size: 14.5px; }
+  .two { display: grid; height: 100%; grid-template-columns: 42% minmax(0, 1fr); } .list { overflow: auto; scrollbar-width: none; padding: 62px 14px 92px 16px; } .pane { position: relative; min-width: 0; } .pane > .scroll { height: 100%; overflow: auto; padding: 72px 16px 24px 2px; }
+  .list .chips { margin-top: 0; margin-right: -14px; } .list .fr > .meta { display: none; } .list .sec { margin-top: 16px; }
+  .pane .reader { background: var(--card); border-radius: 20px; box-shadow: var(--lift); padding: 24px 26px 28px; } .pane .card.wide .th, .pane .card .th { height: 144px; }
+  .one { height: 100%; overflow: auto; scrollbar-width: none; padding: 62px 16px 92px; } .one > div { max-width: 640px; margin: 0 auto; }
+}
+@media (min-width: 1000px) {
+  .top .switch { left: 400px; width: 240px; height: 36px; border-radius: 18px; } .top .switch button { height: 30px; font-size: 13.5px; } .top .switch i { font-size: 12.5px; }
+  .two { grid-template-columns: 400px minmax(0, 1fr); } .list { padding: 60px 20px 28px 24px; background: var(--well-2); box-shadow: inset -1px 0 0 var(--rim); } .list .chips { margin: 0 -20px 0 -24px; padding: 4px 24px; } .chips button { height: 32px; padding: 0 11px; font-size: 13.5px; } .fr { min-height: 62px; }
+  .files .edge { background: linear-gradient(to right, var(--well-2) 399px, var(--rim) 399px 400px, var(--bg) 0); }
+  .pane > .scroll { padding: 76px 32px 32px; } .pane .scroll > * { max-width: 900px; margin-left: auto; margin-right: auto; } .pane .reader { background: none; box-shadow: none; padding: 8px 0 30px; max-width: 720px; } .pane .gal { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; } .pane .card.wide { grid-column: span 2; } .pane .card .th, .pane .card.wide .th { height: 168px; }
+  .one { padding-top: 76px; } .one > div { max-width: 680px; }
+}
+.chips { -webkit-mask: linear-gradient(to right, #000 calc(100% - 44px), transparent); mask: linear-gradient(to right, #000 calc(100% - 44px), transparent); } .chips::after { content: ""; flex: none; width: 24px; }
+#over { background: var(--bg); isolation: isolate; } #over .edge { z-index: 2; }
+@media (min-width: 640px) and (max-width: 999px) { .pane .card:not(.wide) .th.md > span { font-size: 4.9cqw; padding-top: 7cqw; } }
+@media (min-width: 640px) { .two { grid-template-rows: minmax(0, 1fr); } .pane { min-height: 0; } }
+@media (min-width: 640px) { .tabs { width: calc(42% - 30px); max-width: 368px; } }
+.strip { position: absolute; z-index: 3; left: 12px; right: 12px; bottom: 14px; display: flex; gap: 6px; padding: 8px; overflow-x: auto; scrollbar-width: none; border-radius: 24px; background: light-dark(rgba(255,255,255,.8), rgba(42,48,46,.82)); }
+.strip button { flex: none; width: 92px; padding: 4px 4px 5px; border-radius: 16px; font-size: 11.5px; line-height: 1.3; font-weight: 550; color: var(--ink-2); } .strip .th { height: 58px; border-radius: 12px; box-shadow: 0 0 0 1px var(--rim-2); margin-bottom: 5px; } .strip .cut { display: block; text-align: center; padding: 0 2px; }
+.strip [aria-current] { background: var(--teal-soft); color: var(--teal); font-weight: 650; } .strip [aria-current] .th { box-shadow: 0 0 0 2px var(--teal); }
+#over .scroll { padding-bottom: 140px; }
+@media (max-width: 639px) { .e.reading > .tabs { display: none; } }
+@media (min-width: 640px) { .strip { left: 2px; right: 16px; } .pane > .scroll { padding-bottom: 136px; } }
+@media (min-width: 1000px) { .strip { left: 32px; right: 32px; bottom: 20px; max-width: 900px; margin: 0 auto; } .strip button { width: 118px; font-size: 12.5px; } .strip .th { height: 74px; } .pane > .scroll { padding-bottom: 160px; } }
+</style></head><body><script>const I = { layers: '<path d="m12 3 9 4.8-9 4.8-9-4.8z"/><path d="m3 12.2 9 4.8 9-4.8M3 16.4l9 4.8 9-4.8"/>',
+  agent: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18 16l.7 1.8 1.8.7-1.8.7L18 21l-.7-1.8-1.8-.7 1.8-.7z"/>',
+  mic: '<path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  cam: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><rect x="8.5" y="8.5" width="7" height="7" rx="1.5"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>', pulse: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  sliders: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>',
+  lens: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', alarm: '<circle cx="12" cy="13" r="7"/><path d="M12 10v3l2 1M5 4 3 6M19 4l2 2"/>',
+  x: '<path d="M5 5l14 14M19 5 5 19"/>', back: '<path d="m14.5 5-7 7 7 7"/>', go: '<path d="m9 5 7 7-7 7"/>', file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
+  say: '<path class="b" d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.3a8 8 0 0 1 0 11.4"/>' };
+const ic = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const KIND = { timer: ['Timer', 'clock'], alarm: ['Alarm', 'alarm'], action: ['Request', 'bolt'] };
+// everything here is made up. left and of: seconds to go, and of how many; at: when, for the eye
+let sched = [
+  { id: 'pasta', kind: 'timer', t: 'Pasta', ep: 'Kitchen', left: 161, of: 540, at: '3:44 PM', day: 'Today' },
+  { id: 'wash', kind: 'timer', t: 'Laundry', ep: 'Hallway', left: 2052, of: 3600, at: '4:16 PM', day: 'Today' },
+  { id: 'call', kind: 'alarm', t: 'Call the dentist', ep: 'Office', left: 2880, of: 14400, at: '4:30 PM', day: 'Today' },
+  { id: 'seed', kind: 'action', t: 'Check the seedling log', ep: 'to Notes agent', left: 8280, of: 28800, at: '6:00 PM', day: 'Today', about: 'Compare this week with last week and say what needs water.' },
+  { id: 'wake', kind: 'alarm', t: 'Wake up', ep: 'Bedroom · weekdays', left: 54180, of: 86400, at: '6:45 AM', day: 'Tomorrow' },
+  { id: 'brief', kind: 'action', t: 'Morning weather brief', ep: 'to Notes agent · daily', left: 55680, of: 86400, at: '7:10 AM', day: 'Tomorrow', about: 'Today\u2019s weather, and whether the beds need covering tonight.' }];
+const files = [
+  { id: 'beds', k: 'md', t: 'Garden bed plan', f: 'garden/bed-plan.md', by: 'Notes agent', ago: '12 min ago', at: '3:30 PM', day: 'Today', s: '2.1 KB', lines: ['Order compost', 'Move the beans', 'Label the rows', 'Mulch the south bed'], done: 2 },
+  { id: 'power', k: 'html', t: 'Electricity, last 30 days', f: '~/reports/electricity.html', by: 'Report worker', agent: 1, ago: '40 min ago', at: '3:02 PM', day: 'Today', s: '18 KB' },
+  { id: 'brack', k: 'stl', t: 'Shelf bracket', f: '~/models/shelf-bracket.stl', by: 'Design worker', agent: 1, ago: '1 h ago', at: '2:35 PM', day: 'Today', s: '640 KB' },
+  { id: 'photo', k: 'img', t: 'Balcony sketch', f: '~/sketches/balcony.png', by: 'Design worker', agent: 1, ago: '3 h ago', at: '12:48 PM', day: 'Today', s: '310 KB' },
+  { id: 'ragu', k: 'md', t: 'Mushroom ragu', f: 'recipes/mushroom-ragu.md', by: 'Notes agent', ago: '4 h ago', at: '11:20 AM', day: 'Today', s: '1.4 KB', lines: ['500 g mushrooms', '1 onion, 2 carrots', 'Red wine, a glass', 'Simmer 40 minutes'], done: 0 },
+  { id: 'lis', k: 'md', t: 'Lisbon trip ideas', f: 'trips/lisbon.md', by: 'Notes agent', ago: 'Yesterday', at: '8:14 PM', day: 'Yesterday', s: '3.0 KB', lines: ['Book the train', 'Apartment in Graça', 'Sintra on Saturday', 'Pastéis, obviously'], done: 1 },
+  { id: 'code', k: 'code', t: 'sort_photos.py', f: '~/scripts/sort_photos.py', by: 'Code worker', agent: 1, ago: 'Yesterday', at: '5:40 PM', day: 'Yesterday', s: '2.8 KB' },
+  { id: 'memo', k: 'audio', t: 'Bird song, morning', f: '~/recordings/bird-song.m4a', by: 'Notes agent', agent: 1, ago: 'Yesterday', at: '7:05 AM', day: 'Yesterday', s: '1.1 MB' },
+  { id: 'warr', k: 'pdf', t: 'Dishwasher manual', f: 'house/dishwasher.pdf', by: 'You', ago: 'Dec 28', at: 'Dec 28', day: 'Earlier', s: '4.2 MB' }];
+const folders = [['garden', 6], ['recipes', 14], ['trips', 9], ['house', 11], ['ideas', 5]];
+const PLAN = '<svg class="plan" viewBox="0 0 150 110" aria-hidden="true"><rect x="1" y="1" width="148" height="108" rx="8" fill="light-dark(#eaf3ea,#1d2b25)"/><g fill="#b98a63"><rect x="12" y="12" width="78" height="26" rx="4"/><rect x="12" y="70" width="78" height="28" rx="4"/><rect x="108" y="12" width="28" height="86" rx="4"/></g><g fill="#5fa777"><circle cx="24" cy="25" r="7"/><circle cx="42" cy="25" r="7"/><circle cx="60" cy="25" r="7"/><circle cx="78" cy="25" r="7"/></g><g fill="#d9574a"><circle cx="26" cy="84" r="6"/><circle cx="51" cy="84" r="6"/><circle cx="76" cy="84" r="6"/></g><g fill="#e0b04c"><circle cx="122" cy="26" r="6"/><circle cx="122" cy="46" r="6"/><circle cx="122" cy="66" r="6"/><circle cx="122" cy="86" r="6"/></g></svg>';
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+function th(f, cls = '') {
+  let b = '';
+  if (f.k === 'md') b = `<b>${f.t}</b>${f.lines.map((l, i) => `<u class="${i < f.done ? 'd' : ''}">${l}</u>`).join('')}`;
+  if (f.k === 'pdf') b = `<b>${f.t}</b>${[92, 80, 88, 60, 90, 74, 84, 50].map((w) => `<s style="width:${w}%"></s>`).join('')}`;
+  if (f.k === 'code') b = esc('§from§ pathlib §import§ Path\n\n§for§ p §in§ Path(¤"in"¤).glob(¤"*.jpg"¤):\n    day = taken(p)\n    out = Path(¤"out"¤) / day\n    out.mkdir(exist_ok=§True§)\n    p.rename(out / p.name)').replace(/§(.*?)§/g, '<em>$1</em>').replace(/¤(.*?)¤/g, '<i>$1</i>');
+  const sv = (x, bg, fit = 'slice') => `<svg viewBox="0 0 160 120" preserveAspectRatio="xMidYMid ${fit}" style="background:${bg}" aria-hidden="true">${x}</svg>`;
+  if (f.k === 'html') b = sv(`<g fill="light-dark(#0d7f7a,#4fd1c5)">${[34, 46, 40, 58, 52, 70, 62, 48, 56, 38, 44, 30].map((v, i) => `<rect x="${22 + i * 10}" y="${98 - v}" width="6.5" height="${v}" rx="2" opacity="${i === 5 ? 1 : .42}"/>`).join('')}</g><path d="M18 98.5h124" stroke="light-dark(#98a29d,#5f6a65)"/><rect x="18" y="12" width="44" height="5" rx="2.5" fill="light-dark(#2b3531,#dbe2de)"/>`, 'light-dark(#f3faf8,#1a2422)', 'meet');
+  if (f.k === 'stl') b = sv('<ellipse cx="82" cy="99" rx="46" ry="8" fill="#000" opacity=".12"/><path d="M50 30 66 22v54l38 18-16 8-38-18z" fill="#6f93d6"/><path d="M50 30v54l38 18V92L60 79V35z" fill="#4a6fb5"/><path d="M60 35v20l20 34 8 3L60 79z" fill="#3b5c9c"/><path d="M60 52 82 89" stroke="#8fb0ea" stroke-width="4"/><ellipse cx="58" cy="42" rx="2" ry="3.4" fill="#1e3257"/>', 'light-dark(#e9eef8,#1c2230)');
+  if (f.k === 'img') b = sv('<circle cx="118" cy="34" r="13" fill="#ffd08a"/><path d="M0 74q30-26 62-10t98-12v68H0z" fill="#8fbfa6"/><path d="M0 88h160v32H0z" fill="#c98a5f"/><g stroke="#4a3a30" stroke-width="2.4"><path d="M0 66h160M12 66v30M34 66v30M56 66v30M78 66v30M100 66v30M122 66v30M144 66v30"/></g><path d="M98 96h22l-3 17h-16z" fill="#a14f34"/><g stroke="#2f6b4c" stroke-width="3" fill="none" stroke-linecap="round"><path d="M109 96V70M109 84q-12-2-14-13M109 80q11-2 14-14"/></g>', '#f6dcc5');
+  if (f.k === 'audio') b = sv(`<g stroke="light-dark(#a8577e,#e39cbf)" stroke-width="4" stroke-linecap="round">${[6, 14, 24, 12, 30, 40, 22, 10, 28, 46, 34, 16, 8, 20, 12].map((v, i) => `<path d="M${24 + i * 8} ${60 - v / 2}v${v}"/>`).join('')}</g>`, 'light-dark(#f8eaf1,#2b1f26)');
+  return `<span class="th ${f.k} ${cls}">${b.startsWith('<svg') ? b : `<span>${b}</span>`}${f.id === 'beds' ? PLAN : ''}</span>`;
+}
+const T0 = Date.now(); let skip = 0;
+const leftOf = (e) => { const s = e.left - Math.floor((Date.now() - T0) / 1000) - (e.id === 'pasta' ? skip : 0); return e.id === 'pasta' && s < -20 ? ((s % 540) + 540) % 540 : s; };
+const txt = (s) => s <= 0 ? 'Ringing' : s >= 3600 ? `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const left = (e) => `<span class="num" data-left="${e.id}">${txt(leftOf(e))}</span>`;
+const off = (e) => 100 - Math.max(0, Math.min(100, leftOf(e) / e.of * 100));
+const ring = (e, d, w, inner) => `<span class="ring" style="--d:${d}px;--w:${w}"><svg class="r" viewBox="0 0 ${d} ${d}" aria-hidden="true"><circle cx="${d / 2}" cy="${d / 2}" r="${d / 2 - w / 2}"/><circle cx="${d / 2}" cy="${d / 2}" r="${d / 2 - w / 2}" pathLength="100" stroke-dasharray="100" data-ring="${e.id}" stroke-dashoffset="${off(e)}"/></svg>${inner}</span>`;
+const kill = (e) => `<button class="x" data-cancel="${e.id}" aria-label="Cancel ${e.t}">${ic('x')}</button>`;
+function reader(f) {
+  const where = `<div class="where meta"><span class="cut">${f.f}</span><span class="cut">${f.by} · ${f.ago}</span></div>`;
+  if (f.k === 'md') return `<article class="reader">${where}<h2>${f.t}</h2><p>${{ beds: 'The south bed goes to the tomatoes, the north one to leaves that like shade, and the new one by the fence to beans and squash.', ragu: 'Serves four, and better the day after. Good with wide pasta or over polenta.', lis: 'Four nights in late March, slow mornings and one day out of town.' }[f.id]}</p><h3>To do</h3><ul>${f.lines.map((l, i) => `<li class="${i < f.done ? 'd' : ''}">${l}</li>`).join('')}</ul><h3>Notes</h3><p>Two plants per metre was plenty last year. Leave a hand’s width along the edge, and keep the watering can by the door.</p></article>`;
+  return `<article class="reader">${where}<h2>${f.t}</h2>${th(f, 'big')}<p class="meta">${f.s}</p></article>`;
+}
+const S = { sel: 'beds', part: 'files', filter: 'all' };
+const wide = () => innerWidth >= 640;
+let draw = () => '', fixed = () => '', topx = () => '';
+function paint() {
+  const p = document.getElementById('page'), at = [...document.querySelectorAll('[data-keep]')].map((n) => n.scrollTop), y = p.scrollTop;
+  document.getElementById('topx').innerHTML = topx(); p.innerHTML = draw(); document.getElementById('fixed').innerHTML = fixed();
+  p.scrollTop = y; document.querySelectorAll('[data-keep]').forEach((n, i) => { n.scrollTop = at[i] || 0; }); tick();
+}
+function tick() {
+  for (const e of sched) { const s = leftOf(e);
+    document.querySelectorAll(`[data-left="${e.id}"]`).forEach((n) => { n.textContent = txt(s); });
+    document.querySelectorAll(`[data-ring="${e.id}"]`).forEach((n) => n.setAttribute('stroke-dashoffset', s <= 0 ? 0 : off(e)));
+    document.querySelectorAll(`[data-e="${e.id}"]`).forEach((n) => n.classList.toggle('ringing', s <= 0)); }
+}
+function boot(name) {
+  const tabs = [['layers', 'Artifacts'], ['agent', 'Agent'], ['mic', 'Voice'], ['cam', 'Camera']];
+  const row = ([i, n], k) => `<span class="${k ? '' : 'on'}">${ic(i)}<span style="all:unset">${n}</span></span>`;
+  document.body.insertAdjacentHTML('afterbegin', `<div class="scene"></div><div class="sys">3:42<i></i></div><main id="page"></main><div class="edge"></div>
+    <header class="top"><h1>Artifacts</h1><div id="topx" style="display:contents"></div><div class="find glass">${ic('lens')}Search<kbd>⌘K</kbd></div><button class="round lens" aria-label="Search">${ic('lens')}</button><button class="round" aria-label="Pause speaking output">${ic('say')}</button></header>
+    <nav class="tabs glass">${tabs.map(row).join('')}</nav>
+    <nav class="side"><p><b>${ic('agent')}</b>Dispatch</p>${tabs.map(row).join('')}<small>On this Mac</small>${[['list', 'Transcripts'], ['bolt', 'Activity'], ['pulse', 'Status']].map((t) => row(t, 1)).join('')}<span class="end">${ic('sliders')}Settings</span><span class="foot">Answering · 3 endpoints</span></nav>
+    <div id="fixed"></div><div id="over" hidden></div><div id="toast" hidden></div>`);
+  document.body.className = name;
+  document.addEventListener('click', (ev) => {
+    const b = ev.target.closest('button'); if (!b) return; const d = b.dataset;
+    if (d.part) { S.part = d.part; paint(); document.getElementById('page').scrollTop = 0; }
+    if (d.more) { S.more = !S.more; paint(); }
+    if ('down' in d) document.getElementById('folders').scrollIntoView({ block: 'center' });
+    if (d.filter) { S.filter = d.filter; paint(); document.getElementById('page').scrollTop = 0; }
+    if (d.file) { S.sel = d.file; if (document.querySelector('[data-pane]') && wide()) paint(); else { const o = document.getElementById('over'); o.innerHTML = `<button class="round back" data-back aria-label="Back">${ic('back')}</button><div class="well">${reader(files.find((f) => f.id === d.file))}</div>`; o.hidden = false; document.querySelector('.top h1').style.visibility = 'hidden'; } }
+    if ('back' in d) { document.getElementById('over').hidden = true; document.querySelector('.top h1').style.visibility = ''; }
+    if (d.cancel) { const was = sched, e = sched.find((x) => x.id === d.cancel), t = document.getElementById('toast'); sched = sched.filter((x) => x !== e); paint(); t.innerHTML = `${e.t} cancelled<button>Undo</button>`; t.hidden = false; clearTimeout(t.t); t.t = setTimeout(() => { t.hidden = true; }, 5000); t.lastChild.onclick = () => { sched = was; t.hidden = true; paint(); }; }
+  });
+  addEventListener('message', (m) => { if (m.data.theme) document.documentElement.dataset.theme = m.data.theme; if (m.data.part) { S.part = m.data.part; paint(); } if (m.data.ring) { const e = sched.find((x) => x.id === 'pasta'); if (e) { skip += leftOf(e); tick(); } } });
+  const q = new URLSearchParams(location.search); if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme'); if (q.get('part')) S.part = q.get('part'); if (q.get('filter')) S.filter = q.get('filter');
+  let w = innerWidth; addEventListener('resize', () => { if (w !== innerWidth) { w = innerWidth; paint(); } });
+  paint(); setInterval(tick, 1000);
+}
+// Round two's shared parts, on top of round one's common.js. Later functions of the same name replace round one's.
+const more = (o) => ({ by: 'Notes agent', k: 'md', done: 0, ...o });
+files.splice(files.findIndex((f) => f.id === 'warr'), 0,
+  more({ id: 'pack', t: 'Packing list', f: 'trips/packing.md', ago: 'Dec 30', day: 'Earlier', s: '0.9 KB', lines: ['Rain jacket', 'Walking shoes', 'Travel adapter', 'A good book'], done: 2 }),
+  more({ id: 'flat', t: 'Flatbread', f: 'recipes/flatbread.md', ago: 'Dec 29', day: 'Earlier', s: '0.8 KB', lines: ['300 g flour', '180 g yoghurt', 'Salt, olive oil', 'Rest 20 minutes'] }));
+files.splice(files.findIndex((f) => f.id === 'code'), 0, more({ id: 'seed', t: 'Seedling log', f: 'garden/seedling-log.md', ago: 'Yesterday', day: 'Yesterday', s: '1.2 KB', lines: ['Basil, two leaves', 'Chard, ready', 'Peppers, slow', 'Kale, thin out'], done: 2 }));
+files.push(more({ id: 'paint', t: 'Paint colours', f: 'house/paint-colours.md', ago: 'Dec 27', day: 'Earlier', s: '0.6 KB', lines: ['Hall: warm white', 'Kitchen: sage', 'Door: dark green', 'Shelf: leave as is'], done: 1 }));
+const INTRO = { beds: 'The south bed goes to the tomatoes, the north one to leaves that like shade, and the new one by the fence to beans and squash.', ragu: 'Serves four, and better the day after. Good with wide pasta or over polenta.', lis: 'Four nights in late March, slow mornings and one day out of town.', seed: 'Everything is on the kitchen sill, turned once a day.', pack: 'One small bag each, nothing checked in.', flat: 'Makes six, in a dry pan, two minutes a side.', paint: 'What is on which wall, for the next time it needs a touch-up.' };
+const LAST = { beds: 'Two plants per metre was plenty last year. Leave a hand’s width along the edge, and keep the watering can by the door.', ragu: 'Brown the mushrooms in two rounds so they don’t steam. A spoon of miso at the end does more than salt.', lis: 'The train along the coast is nicer than the fast one. Keep one evening free.' };
+I.rows = '<path d="M4 6h16M4 12h16M4 18h16"/>';
+S.open = null; S.fol = 'all'; S.part = 'files';
+const V = {}; // what each page says for itself: draw(), and maybe pane(), over(), go()
+const mini = () => innerWidth < 640;
+const byId = (id) => files.find((f) => f.id === id);
+const within = (f, n) => n === 'all' || (n === 'agents' ? !!f.agent : f.f.startsWith(n + '/'));
+const some = () => files.filter((f) => within(f, S.fol));
+const FOL = ['agents', 'garden', 'recipes', 'trips', 'house'], folName = (n) => n === 'agents' ? 'From agents' : n === 'all' ? 'All' : n;
+
+const sw = () => { const e = sched[0]; return `<div class="switch"><button data-part="files" class="${S.part === 'files' ? 'on' : ''}">Files</button><button data-part="sched" class="${S.part === 'sched' ? 'on' : ''}">Schedule${e ? `<i class="num ${e.kind}">${left(e)}</i>` : ''}</button></div>`; };
+const chips = () => `<div class="chips" data-keep="chips">${['all', ...FOL].map((n) => `<button data-fol="${n}" aria-pressed="${S.fol === n}">${folName(n)}</button>`).join('')}</div>`;
+const row = (f) => `<button class="fr ${S.open === f.id ? 'on' : ''}" data-file="${f.id}">${th(f, 'mini')}<span><b class="cut">${f.t}</b><span class="meta cut">${f.f}</span></span><span class="meta">${f.ago}</span></button>`;
+const days = (list, body) => ['Today', 'Yesterday', 'Earlier'].map((d) => { const l = list.filter((f) => f.day === d); return l.length ? `<h2 class="sec">${d}</h2>${body(l, d)}` : ''; }).join('');
+const rows = (l) => `<div class="well">${l.map(row).join('')}</div>`;
+const list = () => days(some(), rows);
+const broad = (f, i) => i === 0 && f.k !== 'audio' && (f.k !== 'md' || f.id === 'beds');
+const card = (f, i) => `<button class="card ${broad(f, i) ? 'wide' : ''}" data-file="${f.id}">${th(f)}<span class="c"><b class="cut">${f.t}</b><span class="meta cut">${f.ago}</span></span></button>`;
+const cards = (l) => `<div class="gal">${l.map(card).join('')}</div>`;
+const backTo = (n) => `<button class="backto" data-back>${ic('back')}${n}</button>`;
+const CODE = ['§from§ pathlib §import§ Path', '§from§ exif §import§ taken', '', '§for§ p §in§ Path(¤"in"¤).glob(¤"*.jpg"¤):', '    out = Path(¤"out"¤) / taken(p)', '    out.mkdir(exist_ok=§True§)', '    p.rename(out / p.name)'];
+const pic = (f) => f.k === 'code' ? `<pre class="src">${esc(CODE.join('\n')).replace(/§(.*?)§/g, '<em>$1</em>').replace(/¤(.*?)¤/g, '<i>$1</i>')}</pre>` : f.k === 'pdf' ? `<div class="desk">${th(f)}</div>` : th(f, 'big');
+const inside = (f, all = true) => f.k !== 'md' ? pic(f) : `<p>${INTRO[f.id]}</p><ul>${f.lines.map((l, i) => `<li class="${i < f.done ? 'd' : ''}">${l}</li>`).join('')}</ul>${LAST[f.id] && all ? `<h3>Notes</h3><p>${LAST[f.id]}</p>` : ''}`;
+function reader(f) { return `<article class="reader"><h2>${f.t}</h2><p class="where meta cut">${f.f} · ${f.ago}</p>${inside(f)}</article>`; }
+
+// the schedule: one calm list, the same in all four
+const sr = (e) => `<div class="sr ${e.kind}" data-e="${e.id}"><span class="tile">${ic(KIND[e.kind][1])}</span><span class="m"><b class="cut">${e.t}</b><span class="meta cut">${e.ep}</span></span><span class="l num">${e.day === 'Today' ? left(e) : e.at}${e.day === 'Today' ? `<span class="meta">${e.at}</span>` : ''}</span>${kill(e)}</div>`;
+const schedule = () => `<div class="one" data-keep="sched"><div>${mini() ? sw() : ''}${['Today', 'Tomorrow'].map((d) => { const l = sched.filter((e) => e.day === d); return l.length ? `<h2 class="sec">${d}</h2><div class="well">${l.map(sr).join('')}</div>` : ''; }).join('') || '<p class="none">Nothing scheduled</p>'}</div></div>`;
+const two = (l, r, key) => `<div class="two"><div class="list" data-keep="list">${l}</div><div class="pane"><div class="scroll" data-keep="${key}" data-show="${key}">${r}</div>${V.strip ? V.strip() : ''}</div></div>`;
+
+const kept = new Map(); let shown = '';
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function paint() {
+  const keep = () => document.querySelectorAll('[data-keep]'), $ = (i) => document.getElementById(i), had = document.activeElement?.dataset || {}, pg = $('page');
+  keep().forEach((n) => kept.set(n.dataset.keep, [n.scrollTop, n.scrollLeft])); kept.set('page' + (pg.dataset.at || ''), [pg.scrollTop, 0]);
+  const filesOn = S.part === 'files', over = filesOn && mini() && V.over ? V.over() : '';
+  document.body.className = `${V.name} ${S.part}${over ? ' reading' : ''}`;
+  pg.dataset.at = S.part;
+  $('topx').innerHTML = (mini() ? '' : sw()) + (filesOn && V.top ? V.top() : '');
+  pg.innerHTML = filesOn ? V.draw() : schedule();
+  $('over').hidden = !over; $('over').innerHTML = over && `<div class="scene"></div>${over}`; $('sheet').innerHTML = filesOn && mini() && V.sheet ? V.sheet() : '';
+  pg.scrollTop = (kept.get('page' + S.part) || [0])[0];
+  keep().forEach((n) => { const p = kept.get(n.dataset.keep); if (p) { n.scrollTop = p[0]; n.scrollLeft = p[1]; } });
+  const s = [...document.querySelectorAll('[data-show]')].map((n) => n.dataset.show).join() + S.part; // only what is new comes in softly
+  if (s !== shown && shown && !calm) document.querySelectorAll('[data-show]').forEach((n) => n.classList.add('in')); shown = s;
+  for (const k of ['file', 'fol', 'part']) if (had[k]) { document.querySelector(`button[data-${k}="${had[k]}"]`)?.focus({ preventScroll: true }); break; }
+  V.after?.(); tick();
+}
+const fresh = (...k) => k.forEach((x) => kept.delete(x));
+function forget(...k) { k.forEach((x) => document.querySelectorAll(`[data-keep="${x}"]`).forEach((n) => { n.scrollTop = 0; })); fresh(...k); }
+const reading = (f, extra = '') => `<div class="scroll" data-keep="f-${f.id}" data-show="f-${f.id}">${reader(f)}</div><div class="edge"></div><button class="round back" data-back aria-label="Back">${ic('back')}</button>${extra}`;
+V.go = (id) => { S.open = id; paint(); };
+V.pick = (n) => { S.fol = n; S.open = null; forget('list', 'board'); paint(); };
+V.back = () => { S.open = null; paint(); };
+function boot(name) {
+  V.name = name; const D = document, root = D.documentElement, q = new URLSearchParams(location.search), ask = (k) => q.get(k) || root.dataset[k];
+  const tabs = [['layers', 'Artifacts'], ['agent', 'Agent'], ['mic', 'Voice'], ['cam', 'Camera']], t = ([i, n], k) => `<span class="${k ? '' : 'on'}">${ic(i)}<span style="all:unset">${n}</span></span>`;
+  D.body.insertAdjacentHTML('afterbegin', `<div class="scene"></div><div class="sys">3:42<i></i></div><main id="page"></main><div class="edge"></div>
+    <header class="top"><h1>Artifacts</h1><div id="topx" style="display:contents"></div><div class="find glass">${ic('lens')}Search<kbd>⌘K</kbd></div><button class="round lens" aria-label="Search">${ic('lens')}</button><button class="round" aria-label="Pause speaking output">${ic('say')}</button></header>
+    <nav class="tabs glass">${tabs.map(t).join('')}</nav>
+    <nav class="side"><p><b>${ic('agent')}</b>Dispatch</p>${tabs.map(t).join('')}<small>On this Mac</small>${[['list', 'Transcripts'], ['bolt', 'Activity'], ['pulse', 'Status']].map((x) => t(x, 1)).join('')}<span class="end">${ic('sliders')}Settings</span><span class="foot">Answering · 3 endpoints</span></nav>
+    <div id="over" hidden></div><div id="sheet"></div><div id="toast" hidden></div>`);
+  D.addEventListener('click', (ev) => {
+    if (ev.target.classList.contains('scrim')) { S.sheet = false; paint(); return; }
+    const b = ev.target.closest('button'); if (!b) return; const d = b.dataset;
+    if (d.part) { S.part = d.part; S.sheet = false; paint(); }
+    if (d.fol) V.pick(d.fol);
+    if (d.file) V.go(d.file);
+    if ('back' in d) V.back();
+    if ('sheet' in d) { S.sheet = !S.sheet; paint(); }
+    if (d.cancel) { const was = sched, e = sched.find((x) => x.id === d.cancel), o = D.getElementById('toast'); sched = sched.filter((x) => x !== e); paint(); o.innerHTML = `${e.t} cancelled<button>Undo</button>`; o.hidden = false; clearTimeout(o.t); o.t = setTimeout(() => { o.hidden = true; }, 5000); o.lastChild.onclick = () => { sched = was; o.hidden = true; paint(); }; }
+  });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (S.sheet) { S.sheet = false; paint(); } else V.back(); } });
+  const set = (m) => { if (m.theme) root.dataset.theme = m.theme; if (m.part) { S.part = m.part; paint(); } if ('open' in m) { S.fol = 'all'; S.sheet = false; if (m.open) V.go(m.open); else { V.back(); V.home?.(); } } };
+  addEventListener('message', (m) => set(m.data || {}));
+  if (ask('frame')) root.dataset.frame = 1;
+  V.start?.(); paint();
+  set({ theme: ask('theme'), part: ask('part'), ...(ask('open') ? { open: ask('open') } : {}) }); if (ask('fol')) V.pick(ask('fol')); if (ask('sheet')) { S.sheet = true; paint(); }
+  let w = innerWidth; addEventListener('resize', () => { if (w !== innerWidth) { w = innerWidth; paint(); } }); setInterval(tick, 1000);
+}
+// E: a file is always open, with its neighbours as a strip of pictures under it. On a phone the strip comes with the file.
+const film = () => `<div class="strip glass" data-keep="strip">${some().map((f) => `<button data-file="${f.id}" ${f.id === S.open ? 'aria-current="true"' : ''}>${th(f)}<span class="cut">${f.t}</span></button>`).join('')}</div>`;
+V.draw = () => { if (mini()) return sw() + chips() + list(); S.open ||= some()[0].id; return two(chips() + list(), reader(byId(S.open)), 'f-' + S.open); };
+V.strip = film;
+V.over = () => S.open ? reading(byId(S.open), film()) : '';
+V.pick = (n) => { S.fol = n; S.open = mini() ? null : some()[0].id; forget('list', 'strip'); paint(); };
+V.after = () => { const s = document.querySelector('.strip'), c = s?.querySelector('[aria-current]'); if (c) s.scrollTo({ left: c.offsetLeft - (s.clientWidth - c.offsetWidth) / 2, behavior: calm ? 'auto' : 'smooth' }); };
+// a swipe across an open file goes to its neighbour
+let x0 = null, y0 = 0;
+addEventListener('touchstart', (e) => { x0 = S.part === 'files' && e.touches.length === 1 && e.target.closest('.reader') && !e.target.closest('.src') ? e.touches[0].clientX : null; y0 = e.touches[0].clientY; }, { passive: true });
+addEventListener('touchend', (e) => { if (x0 === null) return; const t = e.changedTouches[0], dx = t.clientX - x0, l = some(), to = l[l.findIndex((f) => f.id === S.open) + (dx < 0 ? 1 : -1)]; if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(t.clientY - y0) && to) V.go(to.id); });
+boot('e');
+</script></body></html>
