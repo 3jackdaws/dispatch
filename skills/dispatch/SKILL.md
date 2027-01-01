@@ -94,7 +94,8 @@ timer", "every weekday at 6:30 turn on the kitchen lights". It rings in the room
 tea -e <room>`, or `$D schedule add --at 7:30 -e <room>`. The Artifacts tab (Schedule side) lists and cancels them. (README: Schedule.)
 
 **Workers** do long tasks in the background and report back to the agent that started them, which says the result. Ask the agent for the task, for how it is
-going, or to stop it. The Agent page shows them. (README: Worker agents.)
+going, or to stop it. A worker runs on Claude Code's default model unless it was started with one chosen for the task
+(a quick, cheap model for routine work, a bigger one for hard work); `dispatch work show` says which. The Agent page shows them. (README: Worker agents.)
 
 **Procedures** are named lists of steps that Ian saved in the notes ("save a procedure called movie night: ..."). Say the wake phrase and the name to run one.
 

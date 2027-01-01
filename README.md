@@ -592,7 +592,15 @@ screen -r dispatch-worker-<id>     # watch it, or take over (ctrl-a d leaves it 
 
 - **Options**: `-d` the folder it works in (default: this one), `-l` a label, `-t`/`--title` a short human-readable
   title, `-e` the endpoint the report is for, `--report-to` the agent session the report goes to (default the notes folder's,
-  the notes agent), and `--close-after` the minutes idle before its session is closed (default 120).
+  the notes agent), `--close-after` the minutes idle before its session is closed (default 120), and `-m`/`--model` with
+  `--effort` the model it runs on (**Model**).
+- **Model**: without `-m`, the worker runs on Claude Code's default model. `-m` takes what `claude --model` takes — an
+  alias like `sonnet`, `opus` or `haiku`, or a full model name — checked by its form only, so a model your setup offers
+  that Dispatch doesn't know works too. The agent that starts the worker picks by the task's difficulty: a quick, cheap
+  model for routine work, a bigger one for hard work. `--effort` sets the reasoning level (`low` to `max`; the model's
+  own when left out). They are `--model`/`--effort` on the worker's `claude` command, recorded in `meta.json`
+  (`model`, `effort`), shown by `show` and in a worker's row; the title model stays Haiku and the prompt cache stays
+  5 minutes whatever the model is.
 - **Title**: without `--title`, the task's first sentence (clipped) stands in until the worker's supervisor has asked
   Claude Haiku for a 3 to 7 word one (`claude -p --model haiku`, no tools, a few seconds, before the worker starts). If
   that fails the first sentence stays. It is in `meta.json` (`title`) and `dispatch work show`.

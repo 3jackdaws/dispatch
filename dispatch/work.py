@@ -24,7 +24,7 @@ Per worker, in ~/.local/state/dispatch/workers/<id>/: meta.json (prompt, title, 
 Claude Code session id, its transcript and screen name, the supervisor's pid, start and end times, follow-ups, reports
 sent and whether the last was delivered) and supervisor.log.
 
-  dispatch work "task" [-d DIR] [-l label] [-t title] [-e endpoint] [--report-to DIR] [--close-after MIN]
+  dispatch work "task" [-d DIR] [-l label] [-t title] [-e endpoint] [--report-to DIR] [--close-after MIN] [-m MODEL] [--effort LEVEL]
   dispatch work list [--all] | show <id|label> | tell <id|label> "message" | cancel <id|label> | close <id|label>
   dispatch work dismiss <id|label> | dismiss --all-finished
 
@@ -81,7 +81,7 @@ TITLE_ASK = ("Reply with a short title (3 to 7 words) for the task the user give
 LIST_MAX = 200  # workers looked at for the Agent tab and the HUD, newest first
 ROWS_MAX = 30  # of them listed for one agent
 ROW_KEYS = ("id", "title", "label", "status", "prompt", "dir", "endpoint", "report_to", "started", "ended", "delivered",
-            "error", "session", "screen", "tells", "reports", "dismissed")
+            "error", "session", "screen", "tells", "reports", "dismissed", "model")
 TAIL_BYTES = 64 * 1024  # of a transcript, read from the end for a worker's latest activity and reply (more if needed)
 # Written before the task: the worker is unattended, and only the agent that started it may speak.
 BACKGROUND = ("You are a background worker that Dispatch started for another agent. Nobody is watching this terminal "
@@ -139,6 +139,14 @@ def screen_name(wid):
 
 # A worker runs straight through, so it has no use for an hour's prompt cache, which costs more to write.
 WORKER_OPTIONS = {"cache": "5m"}
+
+
+def worker_options(meta):
+    """What a worker's session starts with: the 5-minute cache always, and the model and effort it was started with
+    (--model, --effort) when they were asked for. A model is taken as it is written: any one Claude Code's --model takes."""
+    options = dict(WORKER_OPTIONS)
+    options.update({k: meta[k] for k in ("model", "effort") if meta.get(k)})
+    return options
 
 
 def worker_args(session):
@@ -416,15 +424,16 @@ def spawn_supervisor(wid, folder):
 def worker_agent(meta):
     """The worker's Claude Code session (agent.Agent under the worker's own screen name and arguments)."""
     return agents.Agent(meta["dir"], name=meta.get("screen") or screen_name(meta["id"]),
-                        args=worker_args(meta["session"]), options=lambda place: dict(WORKER_OPTIONS))
+                        args=worker_args(meta["session"]), options=lambda place: worker_options(meta))
 
 
-def launch(prompt, directory, endpoint=None, run=subprocess.run):
+def launch(prompt, directory, endpoint=None, run=subprocess.run, model=None, effort=None):
     """Start a worker from the service, as `dispatch work` from a shell: in directory, reporting to the agent there, for the
-    endpoint (its name) -> its meta. ValueError with the reason when it didn't start. Through the command, so that the
-    supervisor runs in the system's Python and not as a copy of the service."""
+    endpoint (its name), on model and effort when asked for -> its meta. ValueError with the reason when it didn't start.
+    Through the command, so that the supervisor runs in the system's Python and not as a copy of the service."""
     out = run(["/usr/bin/python3", "-I", SCRIPT, "--dir", claude_options.folder(directory), "--report-to", directory,
-               *(["--endpoint", endpoint] if endpoint else []), "--", prompt],
+               *(["--endpoint", endpoint] if endpoint else []),
+               *(["--model", model] if model else []), *(["--effort", effort] if effort else []), "--", prompt],
               capture_output=True, text=True, timeout=30, close_fds=False)
     m = re.search(r"started worker (\S+)", out.stdout)
     if out.returncode or not m:
@@ -455,17 +464,22 @@ class Workers:
     # -- the calling agent's side
 
     def start(self, prompt, directory, label=None, endpoint=None, report_to=None, title=None,
-              close_after=CLOSE_AFTER):
+              close_after=CLOSE_AFTER, model=None, effort=None):
         """Record the worker and start its supervisor. With no title, the task's first sentence stands in until the
-        supervisor has a model's (title_auto)."""
+        supervisor has a model's (title_auto). model and effort: what its Claude Code runs on (--model, --effort),
+        Claude Code's own when not asked for."""
         if not prompt.strip():
             raise ValueError("the task is empty")
         if not os.path.isdir(directory):
             raise ValueError(f"{directory} is not a folder")
+        model, effort = (model or "").strip() or None, (effort or "").strip() or None
+        said = claude_options.problem({"model": model, "effort": effort})
+        if said:
+            raise ValueError(said)
         wid = new_id()
         title = clip(title, TITLE_CLIP) if title and title.strip() else None
         meta = {"id": wid, "prompt": prompt, "title": title or fallback_title(prompt), "title_auto": not title,
-                "dir": directory, "label": label or None, "endpoint": endpoint or None,
+                "dir": directory, "label": label or None, "endpoint": endpoint or None, "model": model, "effort": effort,
                 "report_to": in_home(report_to or self.own_place() or places.folder()), "status": RUNNING, "pid": None,
                 "session": str(uuid.uuid4()), "transcript": None, "screen": screen_name(wid),
                 "close_after": close_after, "started": self.clock(), "ended": None, "error": None,
@@ -842,6 +856,9 @@ def format_show(m):
     lines = [f"{m['id']}  {m['status']}" + (f"  {m['label']}" if m.get("label") else ""),
              f"title: {m.get('title') or fallback_title(m['prompt'])}", f"task: {m['prompt'].strip()}",
              f"dir: {m['dir']}", f"started: {_when(m.get('started'))}"]
+    if m.get("model"):
+        lines.append(f"model: {m['model']}" + (f"  ({claude_options.EFFORT_NAMES.get(m['effort'], m['effort'])} effort)"
+                                               if m.get("effort") else ""))
     if m.get("ended") and m["status"] != RUNNING:
         lines.append(f"{'last turn ended' if m['status'] == IDLE else 'ended'}: {_when(m['ended'])}")
     if m.get("endpoint"):
@@ -932,10 +949,16 @@ def cli(argv=None, workers=None):
                    "starts it, when that is another agent in a folder)")
     p.add_argument("--close-after", type=float, default=CLOSE_AFTER / 60, metavar="MIN",
                    help="close its session after this many minutes idle (default: 120)")
+    p.add_argument("-m", "--model", metavar="MODEL",
+                   help="the model it runs on, as claude --model takes it (sonnet, opus, haiku, or a full name); "
+                        "default: Claude Code's own. Pick by the task: a quick, cheap one for routine work, a bigger "
+                        "one for hard work")
+    p.add_argument("--effort", choices=claude_options.EFFORTS, metavar="LEVEL",
+                   help="the reasoning effort for its model (default: the model's own)")
     a = p.parse_args(argv)
     try:
         meta = w.start(a.task, os.path.abspath(os.path.expanduser(a.dir)), a.label, a.endpoint, a.report_to, a.title,
-                       close_after=max(60, round(a.close_after * 60)))
+                       close_after=max(60, round(a.close_after * 60)), model=a.model, effort=a.effort)
     except ValueError as e:
         sys.exit(f"dispatch work: {e}")
     where = f" ({meta['label']})" if meta["label"] else ""

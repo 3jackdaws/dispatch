@@ -190,6 +190,14 @@ class ArgsTest(unittest.TestCase):
         front = agents.Agent("/tmp")
         self.assertEqual(claude_options.settings(front.options(front.place)), {})
 
+    def test_a_worker_runs_on_the_model_and_effort_it_was_started_with(self):
+        a = work.worker_agent({"id": "1226-1200-aaaa", "dir": "/tmp", "session": "s1", "model": "opus", "effort": "high"})
+        self.assertEqual(claude_options.args(a.options(a.place)), ["--model", "opus", "--effort", "high"])
+        self.assertEqual(claude_options.settings(a.options(a.place)), {"promptCacheTtl": "5m"})
+        b = work.worker_agent({"id": "1226-1200-bbbb", "dir": "/tmp", "session": "s2"})  # none asked for: Claude Code's own
+        self.assertEqual(claude_options.args(b.options(b.place)), [])
+        self.assertEqual(claude_options.settings(b.options(b.place)), {"promptCacheTtl": "5m"})
+
 
 class ReportTest(unittest.TestCase):
     def test_report_has_status_result_task_and_pointer(self):
@@ -241,6 +249,16 @@ class StartTest(WorkTest):
             w.start("   ", self.folder)
         with self.assertRaises(ValueError):
             w.start("x", os.path.join(self.tmp, "missing"))
+
+    def test_start_keeps_the_model_and_rejects_a_bad_one(self):
+        w = self.workers()
+        meta = w.start("x", self.folder, model="opus", effort="high")
+        self.assertEqual((meta["model"], meta["effort"]), ("opus", "high"))
+        self.assertIsNone(w.start("y", self.folder)["model"])  # none asked for: Claude Code's own
+        with self.assertRaisesRegex(ValueError, "there is no model"):
+            w.start("x", self.folder, model="not a model!")
+        with self.assertRaisesRegex(ValueError, "there is no effort"):
+            w.start("x", self.folder, effort="loud")
 
 
 class RunTest(WorkTest):
@@ -896,6 +914,15 @@ class CliTest(WorkTest):
         self.capture(["do it", "-d", self.folder, "--title", "Do the thing", "--report-to", self.notes], w)
         meta = self.store.load(self.spawned[0][0])
         self.assertEqual((meta["title"], meta["title_auto"]), ("Do the thing", False))
+
+    def test_model_flag_and_show_says_it(self):
+        w = self.workers()
+        self.capture(["do it", "-d", self.folder, "-m", "sonnet", "--effort", "low", "--report-to", self.notes], w)
+        meta = self.store.load(self.spawned[0][0])
+        self.assertEqual((meta["model"], meta["effort"]), ("sonnet", "low"))
+        code, text = self.capture(["show", meta["id"]], w)
+        self.assertEqual(code, 0)
+        self.assertIn("model: sonnet  (low effort)", text)
 
     def test_tell_close_and_cancel(self):
         w = self.workers()
